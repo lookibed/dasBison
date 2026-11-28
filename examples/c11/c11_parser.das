@@ -17,10 +17,11 @@ module c11_parser public
 // the parser instead: the innermost `declaration_specifiers` reduction (the last specifier of the
 // list, right recursion) pushes its bool on `p.specifiers`, each enclosing one widens the top,
 // `init_declarator` - reduced on the `,` or `;` that follows it, before the next token is read -
-// adds its name to `p.lexer.symbols` when the top is true, and the consumers of a specifier list
-// (`declaration`, `function_definition`, `parameter_declaration`) pop it. A parameter list inside
-// a declarator pushes and pops its own entries, so `typedef void (*handler)(int sig);` declares
-// `handler` and not `sig`. Block scope is not tracked: a typedef name stays one to the end.
+// makes its name's symbol in `p.lexer.syms` a TYPEDEF_NAME when the top is true, and the consumers
+// of a specifier list (`declaration`, `function_definition`, `parameter_declaration`) pop it. A
+// parameter list inside a declarator pushes and pops its own entries, so
+// `typedef void (*handler)(int sig);` declares `handler` and not `sig`. Block scope is not
+// tracked: a typedef name stays one to the end.
 //
 // Two conflicts are left. The dangling else shifts by yacc's default (`expected = 1`). `_Atomic (`
 // is the type specifier `_Atomic ( type-name )`, as C11 6.7.2.4 reads it, not the qualifier
@@ -68,8 +69,10 @@ def private close_specifiers(var p : C11Parser) {
 
 //! a declarator of the innermost open specifier list: under TYPEDEF its name lexes as a type next
 def private declare_name(var p : C11Parser; name : string) {
-    if (p.specifiers[length(p.specifiers) - 1] && !key_exists(p.lexer.symbols, name)) {
-        p.lexer.symbols[name] = 1
+    return if (!p.specifiers[length(p.specifiers) - 1])
+    let id = intern_name(p.lexer.syms, name)
+    if (symbol_kind(p.lexer.syms, id) == int(CTok.IDENTIFIER)) {
+        set_symbol_kind(p.lexer.syms, id, int(CTok.TYPEDEF_NAME))
         p.typedefs++
     }
 }
@@ -440,7 +443,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
 def parse_c11(src : string; file : string = "") : C11Result {
     var p : C11Parser
     parser_open(p, src, file)
-    p.lexer.symbols["__builtin_va_list"] = 1
+    c_typedef(p.lexer.syms, "__builtin_va_list")
     let decls = c11_parse(p)
     return C11Result(accepted = !p.failed, decls = decls, typedefs = p.typedefs, err = p.err)
 }
