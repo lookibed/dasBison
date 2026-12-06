@@ -236,11 +236,11 @@ symbol table under TYPEDEF, an IDENTIFIER otherwise.
 **Scopes.** `C11Lexer` keeps an undo log of the symbol kinds a scope changed; closing a scope puts
 them back. A block, struct body or initializer brace opens a scope when the scan reads `{`, and its
 production's action closes it; the `(` after `if`, `switch`, `while` or `for` opens the
-statement's scope, which its statement's action closes. A parameter list's scope opens at its first named
-parameter's action and closes once the token after its `)` is asked for, so the reduce of the
-function declarator still sees the names: it hands them to the next `{`, which declares them in the
-function body's scope (an identifier list's names wait through the K&R declarations; any other
-declaration drops them). Enumerators are declared in the scope around their `enum`. Every close
+statement's scope, which its statement's action closes. A parameter list's scope opens at the
+action of its first named parameter and closes once the token after its `)` is asked for, so the
+reduce of the function declarator still sees the names: it hands them to the next `{`, which
+declares them in the function body's scope (an identifier list's names wait through the K&R
+declarations; any other declaration drops them). Enumerators are declared in the scope around their `enum`. Every close
 of a statement or block that runs before the next token is read is a default reduction; the `if`
 without `else` reads the token to rule out ELSE, so `c11_reclassify`, the `reclassify` hook,
 re-decides that token's kind after the scope closed.
