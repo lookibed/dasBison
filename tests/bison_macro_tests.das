@@ -129,11 +129,17 @@ struct TnParser : ParserStatus {
     lexer : TnLexer
 }
 
-//! one word per call, its column its 1-based index
+//! one word per call, its column its 1-based index; `?` is the lexer's error
 def tn_scan(var lx : TnLexer) : bool {
     return false if (lx.pos >= length(lx.words))
     let w = lx.words[lx.pos]
     lx.pos++
+    if (w == "?") {
+        lx.failed = true
+        lx.col = lx.pos
+        lx.err = "1:{lx.pos}: no token starts with '?'"
+        return false
+    }
     lx.col = lx.pos + 1
     var kind = int(TnTok.NAME)
     if (w == ";") {
@@ -149,14 +155,15 @@ def tn_scan(var lx : TnLexer) : bool {
 }
 
 //! `src`'s tree through `parse`, or the error after the default value; the token kinds the lexer
-//! gave, and the tokens given when each declaring action ran
-def private tn_run(parse : function<(var p : TnParser) : string>; src : string) : tuple<out : string; kinds : array<int>; given : array<int>> {
+//! gave, the tokens given when each declaring action ran, and the parser's line:col
+def private tn_run(parse : function<(var p : TnParser) : string>; src : string) : tuple<out : string; kinds : array<int>; given : array<int>; at : string> {
     var p : TnParser
     p.lexer.words <- [for (w in split(src, " ")); w]
     p.lexer.line = 1
     p.lexer.col = 1
     let v = invoke(parse, p)
-    return <- (out = p.failed ? "{v}|{p.err}" : v, kinds <- p.lexer.kinds, given <- p.lexer.given_at_action)
+    return <- (out = p.failed ? "{v}|{p.err}" : v, kinds <- p.lexer.kinds, given <- p.lexer.given_at_action,
+               at = "{p.line}:{p.col}")
 }
 
 // the type-name language under bison's three lr.default-reduction values: `type NAME ;` declares
@@ -572,6 +579,21 @@ def test_reclassify_error(t : T?) {
                "|1:7: unexpected ELSE, expected one of: FN, NAME, TYPE, TYPENAME, IF, end of input")
     t |> equal(sc_run(@@sc_accepting, "if ( c ) x ; y ;", false, "y").out,
                "|1:8: unexpected ';', expected one of: NAME, TYPE, TYPENAME, IF")
+}
+
+[test(description = "a lexer error at the token after `type T ;` comes after the statement's defaulted reduces under most and consistent - the action has run, with 3 tokens given - and before them under accepting, which reads first; the error's text and position are the lexer's under every value")]
+def test_lexer_error_after_default_reduces(t : T?) {
+    let src = "type T ; ?"
+    for (parse in [@@tn_most, @@tn_consistent]) {
+        let r <- tn_run(parse, src)
+        t |> equal(r.out, "|1:4: no token starts with '?'")
+        t |> equal(r.at, "1:4")
+        t |> equal(r.given, [3])
+    }
+    let old <- tn_run(@@tn_accepting, src)
+    t |> equal(old.out, "|1:4: no token starts with '?'")
+    t |> equal(old.at, "1:4")
+    t |> equal(length(old.given), 0)
 }
 
 [bison(tokens = CTok, lexer = calc_lex, default_reduction = "consistent")]
