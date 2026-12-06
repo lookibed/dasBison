@@ -127,6 +127,21 @@ cells of a state. `LR_MAX_REDUCES` bounds the reductions between two shifts, so 
 primary actions cannot loop; at the bound the driver reads a token if it holds none, so every
 refusal names a token and its expected set.
 
+## State items {#state-items}
+
+A state is the set of items its kernel names: the items the start or a goto made, the dot just
+past the symbol the parser shifted or reduced into it. Their closure adds only dot-0 items, which
+say what may start next, not what is being parsed. `build_lalr` keeps each state's kernel in
+`kernels` as (table production, dot) pairs; `state_items(t, s)` returns them and `describe_item`
+words one as `expr ::= expr '+' . term` (a final dot as ` .`). A refused token's read-time top
+state therefore names the construct the token ended - what a production parser's error needs
+(clang's `expected ';' after expression`). The `[bison]` macro emits the words, not the pairs: with
+`state_items = "name"` the module gets the private global `name : array<array<string>>`, per state
+its kernel items in words, which the `on_error` hook reads by `r.read_states`' top; a grammar that
+does not ask gets no global and no other code. The C layer classifies states on the error path
+from those words (the left-hand side before ` ::=`, the symbol after the dot), so the emitted data
+is the one table it reads and nothing per shift or reduce.
+
 ## Default reductions {#default-reductions}
 
 A default reduction is the reduce a state takes on every lookahead that has no action of its

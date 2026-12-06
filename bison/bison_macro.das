@@ -43,6 +43,7 @@ struct private BisonSpec {
     err_site : Expression const?
     reclassify : string             //!< the `reclassify` hook's name, "" when absent
     on_error : string               //!< the `on_error` hook's name, "" when absent
+    state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
 }
 
@@ -722,6 +723,7 @@ struct private BisonArgs {
     lexer : string
     reclassify : string
     on_error : string
+    state_items : string
     expected : int
     expected_rr : int
     default_reduction : DefaultReduction
@@ -734,13 +736,15 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     var ba = BisonArgs(tokens = string_arg(args, "tokens", ""),
                        lexer = string_arg(args, "lexer", ""),
                        reclassify = string_arg(args, "reclassify", ""),
-                       on_error = string_arg(args, "on_error", ""))
+                       on_error = string_arg(args, "on_error", ""),
+                       state_items = string_arg(args, "state_items", ""))
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
     let rr_arg = find_arg(args, "expected_rr")
     ba.expected_rr = rr_arg is tInt ? rr_arg as tInt : -1
     let hook_arg = find_arg(args, "reclassify")
     let on_error_arg = find_arg(args, "on_error")
+    let items_arg = find_arg(args, "state_items")
     if (empty(ba.tokens) || empty(ba.lexer)) {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
@@ -751,6 +755,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] reclassify = fn names the function that re-decides the held token's kind"
     } elif (!(on_error_arg is nothing) && empty(ba.on_error)) {
         ba.err = "[bison] on_error = fn names the function that words a refused token's error"
+    } elif (!(items_arg is nothing) && empty(ba.state_items)) {
+        ba.err = "[bison] state_items = \"name\" names the global the state -> kernel items table is emitted as"
     }
     let dr_arg = find_arg(args, "default_reduction")
     let dr = dr_arg is tString ? dr_arg as tString : ""
@@ -929,6 +935,7 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     names[t.eof] = "end of input"
     let cols <- prod_columns(t)
     let no_default <- [for (c in keys(t.no_default)); c]
+    return false if (!add_state_items(spec, t, at, errors))
     return (table_global("{f}`bison`action", t.action, at, errors)
         && table_global("{f}`bison`goto", t.goto_nt, at, errors)
         && table_global("{f}`bison`kind_terms", kind_terms, at, errors)
@@ -938,6 +945,14 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
         && table_global("{f}`bison`defred", t.defred, at, errors)
         && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
         && table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
+}
+
+//! with `state_items = "name"` the private global `name`: per state, its kernel items in words
+[arch(at="../ARCHITECTURE.md#state-items")]
+def private add_state_items(spec : BisonSpec; t : LalrTables; at : LineInfo; var errors : das_string) : bool {
+    return true if (empty(spec.state_items))
+    var items <- [for (s in range(t.nstates)); [for (it in state_items(t, s)); describe_item(t, it)]]
+    return table_global(spec.state_items, items, at, errors)
 }
 
 //! the structure `t` names, null for any other type and for a name the parse left unresolved
@@ -989,7 +1004,7 @@ class BisonMacro : AstFunctionAnnotation {
             return false
         }
         var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name),
-                             reclassify = ba.reclassify, on_error = ba.on_error)
+                             reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]

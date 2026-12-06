@@ -1996,3 +1996,30 @@ def test_on_error_bound(t : T?) {
     t |> equal(oe_calls, 0)
     t |> success(starts_with(lexed, "calc.txt:1:5: "), lexed)
 }
+
+//! the on_error hook of `si_paren`: the construct the refused token ended, the left-hand side of the
+//! read-time top state's first kernel item, from the emitted `si_items`
+[unused_argument(p, expected)]
+def si_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    oe_calls++
+    let top = r.read_states[length(r.read_states) - 1]
+    let item = si_items[top][0]
+    let lhs = slice(item, 0, find(item, " ::="))
+    return BisonAnswer(text = "while parsing {lhs}: {join(si_items[top], "; ")}")
+}
+
+[bison(tokens = CTok, lexer = rf_lex, on_error = si_hook, state_items = "si_items")]
+def si_paren(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("term", "'(' expr ')'") <| $(e : string) => e
+    root("expr")
+}
+
+[test(description = "state_items = name emits every state's kernel items in words; an on_error hook names the construct of two different refusing states from the read-time top state's items")]
+def test_state_items_hook(t : T?) {
+    t |> equal(oe_run(@@si_paren, "", "1 + )"), "calc.txt:1:5: while parsing expr: expr ::= expr '+' . term | 1 | 3 | )")
+    t |> equal(oe_run(@@si_paren, "", "( 1 2"), "calc.txt:1:5: while parsing term: term ::= '(' expr . ')'; expr ::= expr . '+' term | 1 | 3 | 2")
+    t |> equal(si_items[0], ["<start> ::= . expr"])
+}
