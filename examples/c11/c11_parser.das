@@ -16,6 +16,9 @@ struct C11Nest {
     paren : bool
     scoped : bool                   //!< a parameter list's scope opened here, closed with the `)`
     names : int                     //!< the length of `params` when the level opened
+    list : bool                     //!< a parenthesis after a word or a `)`: a parameter list in a declarator
+    own : bool                      //!< a parenthesis right after a declarator's name: its function's own list
+    tail : bool                     //!< the level so far ends with a word, or a parenthesis that does
 }
 
 //! The parser's lexer: `c11_tokens` over dasFlex's C lexer, and the scopes its typedef answer reads.
@@ -34,7 +37,10 @@ struct C11Lexer {
     pending : array<string>         //!< the parameters the next `{` declares
     armed : bool                    //!< `pending` is waiting for a function body
     knr : bool                      //!< `pending` is an identifier list: its declarations keep it
-    knr_close : bool                //!< the `)` being closed ends an identifier list
+    held : array<string>            //!< an own list's names on their way out to the file level
+    held_knr : bool
+    held_at : int                   //!< the parenthesis level `held` waits in, 0 when none
+    closed_list : bool              //!< the token before is the `)` of a file-level declarator's list
     last : int                      //!< the kind of the token handed out last
     before : int                    //!< the kind of the token before it
     before2 : int
@@ -140,14 +146,32 @@ def private declare_param(var lx : C11Lexer; name : string) {
     lx.params |> push(name)
 }
 
-//! a function declarator's list is read: its names wait for a body; an identifier list's for the
-//! K&R declarations before it too, after which a typedef name starts a declaration
+//! a function declarator's list is read: a declarator name's own list carries its names out to the
+//! level the name was declared in
 def private arm_params(var lx : C11Lexer; knr : bool) {
-    let from = lx.nests[length(lx.nests) - 1].names
-    lx.pending := lx.params[from..length(lx.params)]
-    lx.armed = true
-    lx.knr = knr
-    lx.knr_close = knr
+    let top = length(lx.nests) - 1
+    return if (!lx.nests[top].own)
+    let from = lx.nests[top].names
+    lx.held := lx.params[from..length(lx.params)]
+    lx.held_knr = knr
+    lx |> hold_at(top - 1)
+}
+
+//! the own list's names reach `level`: at the file level they wait for a body (an identifier list's
+//! through the K&R declarations too, after which a typedef name starts a declaration); a block or
+//! struct body has no function definition; a parenthesis holds them until it closes
+def private hold_at(var lx : C11Lexer; level : int) {
+    lx.held_at = 0
+    if (level == 0) {
+        lx.pending := lx.held
+        lx.armed = true
+        lx.knr = lx.held_knr
+        if (lx.knr) {
+            lx.nests[0].typed = false
+        }
+    } elif (lx.nests[level].paren) {
+        lx.held_at = level
+    }
 }
 
 //! a declaration ended: a parameter list it read waits for no body, a K&R one excepted
@@ -231,16 +255,23 @@ def c11_word_kind(lx : C11Lexer; tok : FlexToken) : int {
 //! the effects of the token the parser is done with, once every action it was held for ran: a `)`
 //! closes its level (and a parameter list's scope), a `;` ends the level's declarator names
 def private settle(var lx : C11Lexer) {
+    lx.closed_list = false
     if (lx.last == ')') {
-        let n = lx.nests[length(lx.nests) - 1]
+        let level = length(lx.nests) - 1
+        let n = lx.nests[level]
         lx.nests |> pop()
         if (n.scoped) {
             lx |> close_scope()
         }
         lx.params |> resize(n.names)
-        if (lx.knr_close) {
-            lx.nests[length(lx.nests) - 1].typed = false
-            lx.knr_close = false
+        lx.nests[level - 1].tail = n.tail && !n.list
+        lx.closed_list = n.list && level == 1
+        if (lx.held_at == level) {
+            if (n.list) {
+                lx.held_at = 0
+            } else {
+                lx |> hold_at(level - 1)
+            }
         }
     } elif (lx.last == ';') {
         lx.nests[length(lx.nests) - 1].typed = false
@@ -254,8 +285,12 @@ def private settle(var lx : C11Lexer) {
 def private enter(var lx : C11Lexer) {
     let k = lx.tok.kind
     let b = lx.before
+    if (k != '(' && k != ')') {
+        lx.nests[length(lx.nests) - 1].tail = k == int(CTok.IDENTIFIER)
+    }
     if (k == '(') {
-        lx.nests |> push(C11Nest(paren = true, names = length(lx.params)))
+        let own = lx.nests[length(lx.nests) - 1].tail
+        lx.nests |> push(C11Nest(paren = true, names = length(lx.params), own = own, list = own || b == ')'))
         if (b == int(CTok.IF) || b == int(CTok.SWITCH) || b == int(CTok.WHILE) || b == int(CTok.FOR)) {
             lx |> open_scope()
         }
@@ -264,7 +299,7 @@ def private enter(var lx : C11Lexer) {
         lx.nests |> push(C11Nest(typed = in_enum, names = length(lx.params)))
         return if (in_enum)
         lx |> open_scope()
-        if (lx.armed) {
+        if (lx.armed && length(lx.nests) == 2 && (lx.closed_list || (lx.knr && b == ';'))) {
             for (name in lx.pending) {
                 lx |> declare_kind(name, int(CTok.IDENTIFIER))
             }

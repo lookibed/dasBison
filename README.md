@@ -238,12 +238,20 @@ them back. A block, struct body or initializer brace opens a scope when the scan
 production's action closes it; the `(` after `if`, `switch`, `while` or `for` opens the
 statement's scope, which its statement's action closes. A parameter list's scope opens at the
 action of its first named parameter and closes once the token after its `)` is asked for, so the
-reduce of the function declarator still sees the names: it hands them to the next `{`, which
-declares them in the function body's scope (an identifier list's names wait through the K&R
-declarations; any other declaration drops them). Enumerators are declared in the scope around their `enum`. Every close
-of a statement or block that runs before the next token is read is a default reduction; the `if`
-without `else` reads the token to rule out ELSE, so `c11_reclassify`, the `reclassify` hook,
-re-decides that token's kind after the scope closed.
+reduce of the function declarator still sees the names. The body's scope holds the parameters of
+the declarator's own list - the first list after the function's name (C11 6.7.6.3), the name
+possibly in parentheses - and no other: a `(` the scan reads right after a declarator's name, or
+after a `)` closing parentheses that end with the name, is the name's own list. The declarator's
+reduce on that list carries its names out through the enclosing parentheses; a list's `)` drops
+the names of the lists inside it (a parameter's own function-pointer list), and the lists after
+the own one (a returned function type's) carry nothing. At the file level the names wait for the
+body's `{` - the `{` after the declarator's last `)`, or after the K&R declarations an identifier
+list's names wait through - which declares them; any other declaration drops them, and a block
+or struct body holds no function definition, so its declarators carry nothing out. Enumerators
+are declared in the scope around their `enum`. Every close of a statement or block that runs
+before the next token is read is a default reduction; the `if` without `else` reads the token to
+rule out ELSE, so `c11_reclassify`, the `reclassify` hook, re-decides that token's kind after the
+scope closed.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level (each `(` and `{` is a
@@ -253,7 +261,5 @@ list end the names of a level), in an enumerator list, and after `struct`, `unio
 token after them is asked for, so the actions that token's reduces run see the level they belong
 to. The scan and the hook answer through one function, `c11_word_kind`.
 
-What the scopes do not track: the body of a function whose declarator has a second parameter list
-after the name's own (a function returning a function pointer) gets the last list's names.
-`tests/c11_typedef_scope_tests.das` holds the 19 typedef-scope cases with clang's reading of every
-word.
+`tests/c11_typedef_scope_tests.das` holds the 19 typedef-scope cases and the own-list cases with
+clang's reading of every word.

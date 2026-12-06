@@ -60,6 +60,50 @@ def test_scope_ends(t : T?) {
                "T:i g:i T:i T:t y:i")
 }
 
+//! a function definition's body holds the parameters of its declarator's own list - the first one
+//! after the name - and no other list's; each source and its words as clang reads them
+let private OWN_LIST_CASES <- [
+    ("typedef int T; typedef int U; int (*f(int T))(int U) \{ U x = T; return 0; \}",
+     "T:i U:i f:i T:i U:i U:t x:i T:i"),
+    ("typedef int T; typedef int U; int (*f(int U))(int T) \{ T y; return 0; \}",
+     "T:i U:i f:i U:i T:i T:t y:i"),
+    ("typedef int A; typedef int B; typedef int C; int (*(*f(int A))(int B))(int C) \{ B b = A; C c = b; return 0; \}",
+     "A:i B:i C:i f:i A:i B:i C:i B:t b:i A:i C:t c:i b:i"),
+    ("typedef int T; void g(int (*cb)(int T), int U) \{ T a = U; (void)a; (void)cb; \}",
+     "T:i g:i cb:i T:i U:i T:t a:i U:i a:i cb:i"),
+    ("typedef int T; typedef int (*FP)(int T); FP h(int U) \{ T z = U; (void)z; return 0; \}",
+     "T:i FP:i T:i FP:t h:i U:i T:t z:i U:i z:i"),
+    ("typedef int U; int (*k(a))(int U) int a; \{ U u = a; (void)u; return 0; \}",
+     "U:i k:i a:i U:i a:i U:t u:i a:i u:i"),
+    ("typedef int T; int (*p(int T))(int U); void q(void) \{ T t = 0; (void)t; \}",
+     "T:i p:i T:i U:i q:i T:t t:i t:i"),
+    ("typedef int T; void m(int (T)) \{ T t = 0; (void)t; \}", "T:i m:i T:t T:t t:i t:i"),
+    ("void n(int (x)) \{ x = 1; \}", "n:i x:i x:i"),
+    ("typedef int T; void r(int a[sizeof(int (*)(int T))], int (*cb)(int (*)(int T))) \{ T t = 0; (void)t; (void)a; (void)cb; \}",
+     "T:i r:i a:i T:i cb:i T:i T:t t:i t:i a:i cb:i"),
+    ("typedef int T; int ((f))(int T) \{ return T; \}", "T:i f:i T:i T:i"),
+    ("typedef int T; int (*f(int T))(void (*cb)(int Z)) \{ return 0; \} T w;", "T:i f:i T:i cb:i Z:i T:t w:i"),
+    ("typedef int T; int kr(a) int a; \{ T t = a; return t; \}", "T:i kr:i a:i a:i T:t t:i a:i t:i"),
+    ("typedef int T; int kr2(a) struct \{ int (*g)(int T); \} a; \{ T t = 0; (void)a; return t; \}",
+     "T:i kr2:i a:i g:i T:i a:i T:t t:i a:i t:i"),
+    ("typedef int T; struct s \{ int (*fp)(int T); struct \{ T y; \} z; \};", "T:i s:i fp:i T:i T:t y:i z:i"),
+    ("typedef int T; int (*fp)(int T) = \{ (int (*)(T))0 \};", "T:i fp:i T:i T:t")
+]
+
+[test(description = "a function definition's body declares the parameters of its own list only: a function returning a function pointer, three levels of it, a parameter's own function-pointer list, a typedef'd return, K&R, a declaration before another definition, parenthesized names and abstract declarators; a struct member's or an initialized declarator's list declares nothing in a later brace")]
+def test_function_own_parameter_list(t : T?) {
+    for (c in OWN_LIST_CASES) {
+        t |> equal(words_of(c._0), c._1, c._0)
+    }
+}
+
+[test(description = "a name of a list other than the function's own is no parameter of the body, and the own list's name is no type there: each use clang refuses is refused")]
+def test_other_list_refused(t : T?) {
+    t |> success(!parse_c11("typedef int T; typedef int U; int (*f(int T))(int U) \{ U = 1; return 0; \}").accepted)
+    t |> success(!parse_c11("typedef int T; typedef int U; int (*f(int T))(int U) \{ T x; return 0; \}").accepted)
+    t |> success(!parse_c11("typedef int T; void g(int (*cb)(int T)) \{ T = 1; \}").accepted)
+}
+
 [test(description = "inside its scope a name an ordinary declaration or a parameter shadows is an identifier, so a use of it as a type is refused")]
 def test_shadow_refuses_type_use(t : T?) {
     t |> success(!parse_c11("typedef int T; void g(void) \{ int T; T x; \}").accepted)
