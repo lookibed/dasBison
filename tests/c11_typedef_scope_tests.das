@@ -216,7 +216,8 @@ let private PARAM_DECLARATOR_CASES <- [
     ("void a(int (*[3])(T));", "a:i T:t"),
     ("void a(int x[(T)1]);", "a:i x:i T:t"),
     ("void g(void) \{ int a[(T)1]; (void)a; \}", "g:i a:i T:t a:i"),
-    ("void g(void) \{ int a[2 + (T)1], (*T)[2]; (void)a; \}", "g:i a:i T:t T:i a:i")
+    ("void g(void) \{ int a[2 + (T)1], (*T)[2]; (void)a; \}", "g:i a:i T:t T:i a:i"),
+    ("void g(void) \{ int (*a)[(T)1]; (void)a; \}", "g:i a:i T:t a:i")
 ]
 
 [test(description = "in a parameter list a typedef name after a pointer's star in parentheses is the parameter's name, a parenthesized typedef name alone is the type, and a cast in an array bound stays a cast, as clang reads each")]
