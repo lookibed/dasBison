@@ -214,3 +214,46 @@ rules a change must keep: `ARCHITECTURE.md`, `ARCHITECTURE_MACRO.md`, `REVIEW.md
 The C11 example (`examples/c11`, and `tests/c11_showcase_tests.das` through it) requires dasFlex's C
 lexer by a relative path, `../../../dasFlex/examples/c_lexer/c_lexer.das`: it assumes a dasFlex
 checkout beside the dasBison one (`<dir>/dasBison`, `<dir>/dasFlex`).
+
+## The C11 example
+
+`examples/c11/c11_parser.das` is the C11 grammar of Degener/Lee through `[bison]`, every yacc
+production one rule with its yacc right-hand side, over dasFlex's C lexer. It checks syntax; its
+other job is the kind of every word, which the actions and the scan keep together under bison's
+default `most`. Two conflicts are left: the dangling else shifts by default (`expected = 1`), and
+`_Atomic (` is the type specifier `_Atomic ( type-name )` (C11 6.7.2.4), two precedence lines
+putting `'('` above ATOMIC. `c11_tokens` drops GNU `__attribute__`, `__asm__` and `__typeof__`
+with their parenthesized arguments and `__extension__`, `__inline`, `__restrict`, and joins
+adjacent string literals.
+
+**Typedef names.** `storage_class_specifier` yields whether it is TYPEDEF; the innermost
+`declaration_specifiers` reduction (the list's last specifier, right recursion) pushes that flag on
+`p.specifiers`, each enclosing one widens it, and the consumers of a list (`declaration`,
+`function_definition`, `parameter_declaration`) pop it. `init_declarator` - reduced on the `,` or
+`;` after it, before the next token is read - makes its name a TYPEDEF_NAME in the lexer's
+symbol table under TYPEDEF, an IDENTIFIER otherwise.
+
+**Scopes.** `C11Lexer` keeps an undo log of the symbol kinds a scope changed; closing a scope puts
+them back. A block, struct body or initializer brace opens a scope when the scan reads `{`, and its
+production's action closes it; the `(` after `if`, `switch`, `while` or `for` opens the
+statement's scope, which its statement's action closes. A parameter list's scope opens at its first named
+parameter's action and closes once the token after its `)` is asked for, so the reduce of the
+function declarator still sees the names: it hands them to the next `{`, which declares them in the
+function body's scope (an identifier list's names wait through the K&R declarations; any other
+declaration drops them). Enumerators are declared in the scope around their `enum`. Every close
+of a statement or block that runs before the next token is read is a default reduction; the `if`
+without `else` reads the token to rule out ELSE, so `c11_reclassify`, the `reclassify` hook,
+re-decides that token's kind after the scope closed.
+
+**Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
+where a name is declared: after a type specifier of the same nesting level (each `(` and `{` is a
+level; `;`, a `,` inside parentheses, the end of a compound statement and the end of an identifier
+list end the names of a level), in an enumerator list, and after `struct`, `union`, `enum`, `.`,
+`->` and `goto`. A type specifier's action marks its level; the `;` and `)` effects wait until the
+token after them is asked for, so the actions that token's reduces run see the level they belong
+to. The scan and the hook answer through one function, `c11_word_kind`.
+
+What the scopes do not track: the body of a function whose declarator has a second parameter list
+after the name's own (a function returning a function pointer) gets the last list's names.
+`tests/c11_typedef_scope_tests.das` holds the 19 typedef-scope cases with clang's reading of every
+word.
