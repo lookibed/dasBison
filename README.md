@@ -82,6 +82,16 @@ def main() {
 - A refused token sets `p.failed`, `p.line`, `p.col` and `p.err`
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.
+- An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
+  recovery: the parse stops after the action, `p.err` is `file:line:col: text`, at the
+  production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
+  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`. Only a grammar whose actions call it pays
+  for it.
+- `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
+  array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
+  and the stack now, and the expected set when it asks; it answers a text and a position, or the
+  end of input in place of the token - the parse then accepts what it read and leaves the token in
+  `p.lexer.tok` - or another kind for it. Not called for a lexer error or an action's refusal.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
   with `ParserStatus`'s fields (`failed : bool`, `err : string`, `line`, `col : int`) and a `lexer`
   that `lexer = scan` advances - `scan(var lx) : bool`, the token in `lx.tok` (`kind : int`,
@@ -253,8 +263,11 @@ the enclosing parentheses; a list's `)` drops the names of the lists inside it (
 function-pointer list), and the lists after the own one (a returned function type's) carry
 nothing. Outside the parentheses the names wait for the `{` right after the list's `)`, which
 declares them; any declaration drops them. A K&R body declares nothing: an identifier list's names
-are identifiers already. `c11_reclassify`, the `reclassify` hook, re-decides the token held across
-an action that changed a scope.
+are identifiers already. A declaration list follows only a file-level declarator whose own list
+is an identifier list: the first declaration list's action refuses the parse otherwise, through
+`bison_refuse`, at the list's first token, in the example's own words (clang says `expected ';'
+after top level declarator`, at the end of the declarator). `c11_reclassify`, the `reclassify`
+hook, re-decides the token held across an action that changed a scope.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level and before the level's

@@ -1,7 +1,7 @@
 # dasBison Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (package root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md` and its companion `ARCHITECTURE_MACRO.md`.
+docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md` and `ARCHITECTURE_ERRORS.md`.
 
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
@@ -83,9 +83,13 @@ defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-dr
 or read a field of the lexer or its token the lexer contract does not name, is a defect** - another
 lexer plugs in by those field names alone (`ARCHITECTURE_MACRO.md#lexer-contract`).
 
-**A diff that makes a `[bison]` parse error report a position, a token name or an expected set
-other than the refused token's, the grammar's names, and the reduce chains' set, or return without
-setting `failed`, is a defect** (`ARCHITECTURE_MACRO.md#macro-errors`).
+**A diff that makes a `[bison]` parse error without an `on_error` hook report a position, a token
+name or an expected set other than the refused token's, the grammar's names, and the reduce chains'
+set, or return without setting `failed`, is a defect** (`ARCHITECTURE_ERRORS.md#macro-errors`).
+
+**A diff that makes the `[bison]` driver of a grammar no action of which calls `bison_refuse`, or
+of one without `on_error`, emit code for the feature it lacks is a defect** - both cost nothing
+where unused (`ARCHITECTURE_ERRORS.md#action-refusal`, `ARCHITECTURE_ERRORS.md#error-hook`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a

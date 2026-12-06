@@ -1,0 +1,92 @@
+# dasBison architecture: how the `[bison]` driver fails
+
+A companion of `ARCHITECTURE.md`, under the same contract (`ARCHITECTURE_COMMON.md`): the errors of
+the driver `ARCHITECTURE_MACRO.md#macro-driver` describes - a refused token, an action that refuses
+the parse, and the `on_error` hook that words a refusal. The core's `lr_parse` runs no actions and
+calls no hook, so all three are the `[bison]` driver's alone.
+
+## Parse errors {#macro-errors}
+
+A refused token - a zero cell, a kind the grammar does not know, the reduce bound - stops the
+parse: `p.failed` is set, `p.line` / `p.col` are the token's position (the lexer's at the end of
+input), the function returns a default-initialized value of its result type, and `p.err` is
+
+    file:line:col: unexpected TOKEN, expected one of: a, b, c
+
+with `file:` left out when the lexer has no file name. `TOKEN` and the expected names are the
+grammar's: an enum member's name, a quoted character as written, `end of input`; an unknown kind
+reads `token kind N`. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
+chain from the state stack the refused token was read on ends in a shift or accept for - the
+driver keeps the read-time states its reduces remove - computed by `bison_expected` from the
+emitted tables, so it is exact and in terminal order. An `on_error` hook (`#error-hook`) words the
+refusal instead, and may move it. A lexer error is the parser's
+error as the lexer worded it. A grammar error - an unknown name, a bad right-hand side, an action
+whose arguments do not match its values - fails the compile at the rule's line; a grammar that
+names no token fails it at its first rule, since the kind map would have no entry.
+
+## An action refuses the parse {#action-refusal}
+
+`bison_refuse(p, text)`, `bison_refuse(p, text, k)` and `bison_refuse(p, text, line, col)` are
+bison's `YYERROR` without error recovery: the action marks the parse failed and the driver stops it
+right after the action returns. The action itself goes on to its end and returns its value; the
+driver then pushes nothing - neither that value's goto state nor a position - runs no other action,
+calls neither the lexer nor the `reclassify` hook, and returns the default value with `p.failed`
+set, `p.line` / `p.col` the refusal's position and `p.err` `file:line:col: text`. The reduces of
+default states before it, under `most` and `consistent`, have run with their actions, as before any
+refusal (`ARCHITECTURE_MACRO.md#macro-driver`).
+
+The position is the action's choice. With `line, col` it is that position - an argument token's
+`line` and `col`, typically. With `k` it is the position of the `k`-th symbol of the production's
+right-hand side, counted from 1 (bison's `@k`). Without either, or with `k` 0 or past the
+right-hand side, it is the production's position: its first symbol's, and for an empty production
+the held token's, or the lexer's when no token is held or the held one is the end of input. A
+symbol's position is the position of its first token; an empty rule's is the one just given. This
+is bison's `YYLLOC_DEFAULT` with positions as points, not ranges: bison gives an empty rule the end
+of the symbol before it, which the lexer contract does not carry, so the next token's start stands
+in for it.
+
+Actions read positions through the tokens they take as arguments (a named token's `line` and `col`);
+a rule's value or a quoted character carries none, which is what `k` reaches. The driver keeps the
+positions on a stack of `int2` beside the state stack - one push per shift, a resize and a push per
+reduce - only when some action of the grammar calls `bison_refuse`: the macro finds the call in the
+action's body before inference (`block_refuses`), by its name, in nested blocks too. The check
+after the action - `p.failed`, then `bison_refused` - goes only in the arms of the actions that
+call it. A grammar no action of which calls it gets neither the stack nor a check, so its driver
+is the one without the feature. An action that writes `p.failed` itself, or calls a function that
+calls `bison_refuse`, is not seen: the parse goes on. With the feature, the hot loop gains a push
+per shift and a resize and push per reduce, and each refusing arm one `p.failed` test.
+
+## The `on_error` hook {#error-hook}
+
+`[bison(on_error = fn)]` names `def fn(p : P; r : BisonRefusal; expected : block<() : array<int>>)
+: BisonAnswer`, `P` the parser type; the driver calls it on every token it refuses - a zero cell, a
+kind the grammar does not know, the reduce bound - in place of writing the default message. Not on
+a lexer error, whose text is the lexer's, nor after an action's refusal, whose text is the
+action's. The text a production parser gives - clang's `expected ';' after expression` - depends on
+the construct being parsed and on the language, so the driver hands over the facts and the hook
+words them.
+
+`r` holds the refused terminal (`term`, `eof` the end of input, -2 an unknown kind) and its name in
+the default message, the default position (the token's; the lexer's at the end of input), whether
+the reduce bound refused it, every terminal's name, and two state stacks: `read_states`, the stack
+the token was read on (`lr_stack_at_read`, the one the expected set is computed from), and `states`,
+the stack now. They differ under `most` when the token was reduced on in a state with a default
+before a state with none refused it; the read-time stack shows the construct the token ended. The
+token itself, its text and anything the lexer keeps - a previous token's end, if the lexer records
+it - are `p.lexer`'s: the driver keeps no previous token, as that would cost a copy per shift.
+`expected` computes the expected set, the default message's, only when the hook invokes it.
+
+The answer is a text, with `""` the default message's; a position, `line` -1 the default one; and
+optionally a terminal to take in place of the refused token: `end_input` the end of input, or
+`kind` a token kind. A substitution is taken when the state the token was refused in acts on it
+and the reduce bound did not refuse: with `end_input` the driver goes on with the end of input
+held and never calls the lexer again, so a parse that accepts returns its root and leaves the
+refused token in `p.lexer.tok`, unread past - a parser reading one construct out of a longer
+stream stops there; with `kind` the token takes that kind, as the `reclassify` hook's kind does,
+and is shifted as it. A substitution the state does not act on is not taken, and the refusal is
+reported with the hook's text and position. A taken substitution is followed by a reduce, a shift
+or the accept, so between two shifts there are at most `LR_MAX_REDUCES` of them, and at the bound
+none is taken: a hook that answers a substitution on every refusal cannot loop.
+
+Without the argument the refusal is the one call of `bison_syntax_error`, as before: the hook adds
+nothing to the driver, and with it nothing outside the refusal's branch.

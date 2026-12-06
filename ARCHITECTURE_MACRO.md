@@ -1,8 +1,9 @@
 # dasBison architecture: the `[bison]` macro
 
 A companion of `ARCHITECTURE.md`, under the same contract (`ARCHITECTURE_COMMON.md`): the
-`[bison]` annotation over the core - its grammar, values, compile-time tables, generated driver and
-errors - and the `%bison~` reader, its text front end.
+`[bison]` annotation over the core - its grammar, values, compile-time tables and generated driver
+- and the `%bison~` reader, its text front end. How the driver fails - a refused token, an action's
+refusal, the `on_error` hook - is `ARCHITECTURE_ERRORS.md`.
 
 ## The `[bison]` macro {#macro}
 
@@ -203,24 +204,6 @@ Without the argument `make_retag` emits nothing: the arms are the ones above, wi
 branch. With it, each arm of an action production gains two comparisons of the held terminal
 (`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison of the returned
 kind with the token's; a changed kind costs the kind map's lookup and the error-state reset.
-
-## Parse errors {#macro-errors}
-
-A refused token - a zero cell, a kind the grammar does not know, the reduce bound - stops the
-parse: `p.failed` is set, `p.line` / `p.col` are the token's position (the lexer's at the end of
-input), the function returns a default-initialized value of its result type, and `p.err` is
-
-    file:line:col: unexpected TOKEN, expected one of: a, b, c
-
-with `file:` left out when the lexer has no file name. `TOKEN` and the expected names are the
-grammar's: an enum member's name, a quoted character as written, `end of input`; an unknown kind
-reads `token kind N`. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
-chain from the state stack the refused token was read on ends in a shift or accept for - the
-driver keeps the read-time states its reduces remove - computed by `bison_expected` from the
-emitted tables, so it is exact and in terminal order. A lexer error is the parser's
-error as the lexer worded it. A grammar error - an unknown name, a bad right-hand side, an action
-whose arguments do not match its values - fails the compile at the rule's line; a grammar that
-names no token fails it at its first rule, since the kind map would have no entry.
 
 ## Two front ends, one back end {#reader}
 
