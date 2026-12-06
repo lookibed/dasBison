@@ -116,9 +116,10 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack. With no lookahead held and the top
-state `defaulted`, it reduces by `defred` without calling the lexer. Otherwise, with no lookahead
-held, it calls the lexer: a token's kind goes through the kind map to its terminal, the lexer's
+The function's body becomes one loop over one state stack. With no lookahead held it takes
+`bison_no_read_action` (`lr_no_read_action`): in a `defaulted` state below the reduce bound, the
+reduce by `defred` without calling the lexer. Otherwise, with no lookahead held, it calls the
+lexer: a token's kind goes through the kind map to its terminal, the lexer's
 `false` becomes the `<end>` terminal, or a lexer error. It then takes the action through
 `bison_action` - `lr_action` over the emitted tables, the cell's action or the state's default
 reduce: a shift pushes the state and the token and drops the lookahead; accept pops the root's
@@ -128,22 +129,25 @@ so the arguments never depend on evaluation order), calls the action function, p
 on the rule's stack and the goto state on the state stack. An if chain keeps every arm an
 ordinary block the interpreter and LLVM both take as written; the arms are as many as the
 grammar's productions. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
-at the bound in a defaulted state the driver reads a token, so the refusal names one and its
-expected set, where `lr_parse` reports no token.
+at the bound the driver reads a token if it holds none, so the refusal names one and its expected
+set, as `lr_parse` does.
 
 When an action runs, relative to the lexer:
-- An action of a reduce in a `defaulted` state runs before the lexer is asked for the next token.
-  Under `most` and `consistent` the action of a production whose state is consistent - a
-  statement's last reduce, typically - runs when the lexer has given exactly the tokens it
-  derives, so what it records (a declared name the lexer consults) decides how the next token is
-  classified. This is bison's `yydefault`, taken before `yylex`.
-- An action of a reduce in any other state runs with the next token already scanned: it is in
-  `p.lexer.tok`, and the lexer's state is past it.
-- An action may rely on its own values and on the effects of every action of the reduces before it;
-  whether the next token is scanned yet is a property of the state, so a grammar that needs an
-  effect seen by the next token reduces it in a consistent state.
+- Whether the next token is scanned when an action runs depends on the path, not the state: the
+  action runs before the scan exactly when the driver holds no token, i.e. every state since the
+  last shift was `defaulted`. This is bison's `yydefault`, taken before `yylex`. `S: t X; X: n |
+  n l r` on `t n`: `S ::= t X .` is defaulted, yet the end token is already held when its action
+  runs, because `X ::= n` reduced in a state that shifts `l`.
+- Otherwise the next token is already scanned: it is in `p.lexer.tok`, and the lexer's state is
+  past it.
+- An action may rely on its own values and on the effects of every action of the reduces before
+  it. An action whose effect the lexer must see for the next token (a declared name the lexer
+  consults) needs every state between it and the previous shift defaulted; the tables'
+  `defaulted` says which are.
 - Under `most` a token with no action in an inconsistent state is reduced on until a state with
   no default refuses it, as in bison: the actions of those reduces have run when the parse fails.
+  Under `most` and `consistent` the reduces of defaulted states pending since the last shift run,
+  with their actions, before the lexer is called again, so also before a lexer error is reported.
   The refused token, its position and the expected set are those of `accepting`
   (`ARCHITECTURE.md#default-reductions`).
 - Under `accepting` every action runs after the next token is scanned.

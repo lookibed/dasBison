@@ -68,8 +68,10 @@ def main() {
   (`expected 1 shift/reduce conflicts, found 2`) and the cells.
 - `[bison(default_reduction = "most")]` is bison's `%define lr.default-reduction`: `most` (the
   default), `consistent` or `accepting`. Under `most` and `consistent` a state whose only action is
-  one reduce reduces without asking the lexer, so the action of a statement's last reduce runs
-  before the next token is scanned - a name it declares is seen by the lexer at that token.
+  one reduce reduces without asking the lexer. An action runs before the next token is scanned
+  exactly when every state since the last shift was such a state - then a name it declares is
+  seen by the lexer at that token; a reduce in a state that also shifts reads the next token
+  first (`S: t X; X: n | n l r` on `t n`: `S ::= t X` runs with the end already read).
 - A refused token sets `p.failed`, `p.line`, `p.col` and `p.err`
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.

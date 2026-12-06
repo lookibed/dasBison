@@ -35,10 +35,13 @@ defect** - every column layout, the byte adapter's included, assumes it
 the reduce chains from the stack, is a defect** (`ARCHITECTURE.md#driver`).
 
 **A diff that changes a cell of `action` or `no_default`, or `consistent`, after
-`set_default_reductions` without calling it again, or makes a driver read a token in a defaulted
-state with none held below the reduce bound, or take a default reduction other than through
-`lr_action`, is a defect** - `defred`, `defaulted` and the rows go out of step, and a sentence
-parses to another tree
+`set_default_reductions` without calling it again is a defect** - `defred` and `defaulted` go out
+of step with the rows, and a sentence parses to another tree (`ARCHITECTURE.md#default-reductions`).
+
+**A diff that makes a driver holding no token choose between a reduce and a read other than
+through `lr_no_read_action`, or take a default reduction on a token it holds other than through
+`lr_action`, is a defect** - a default taken elsewhere parses a sentence to another tree, a read
+decided elsewhere runs actions at another point of the lexer's input
 (`ARCHITECTURE.md#default-reductions`).
 
 **A diff that makes `build_lalr` or anything it calls choose between the actions of a cell by
