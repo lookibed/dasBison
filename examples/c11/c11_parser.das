@@ -77,6 +77,25 @@ struct C11Parser : ParserStatus {
     specifiers : array<bool>
     typedefs : int
     knr_list : bool                 //!< the last file-level declarator's own list is an identifier list
+    idents : array<C11Ident>        //!< the identifier list being read
+    own_ids : array<C11Ident>       //!< a declarator name's own identifier list no definition claimed yet
+    own_outer : bool                //!< `own_ids` is the list of a declarator no parameter list encloses
+    knr_ids : array<C11Ident>       //!< the file-level definition's identifier list
+    knr_seen : array<string>        //!< the names its declaration list declared
+    name_at : int2                  //!< the position of the declarator name read last
+    storage_at : int2               //!< a storage class but `register` read since the file-level declarator, line 0 none
+}
+
+//! A name of an identifier list and its position.
+struct C11Ident {
+    name : string
+    at : int2
+}
+
+//! An action's refusal: its text, "" for none, and its position.
+struct C11Refusal {
+    text : string
+    at : int2
 }
 
 //! The outcome of one parse: accepted or the error, external declarations and typedef names seen.
@@ -239,14 +258,110 @@ def private end_declaration(var p : C11Parser) {
 //! the declarator just reduced: at file level it says whether a declaration list may follow; with
 //! `=` held, an init-declarator, whose name is in scope from the end of the declarator, before its
 //! initializer
-def private declare_initialized(var p : C11Parser; name : string) {
+def private declare_initialized(var p : C11Parser; name : string) : C11Refusal {
+    var no : C11Refusal
     if (length(p.specifiers) == 1 && length(p.lexer.nests) == 1) {
         p.knr_list = p.lexer.armed && p.lexer.held_knr
+        p.storage_at = int2(0, 0)
+        p.knr_seen |> clear()
+        p.knr_ids |> clear()
+        if (p.own_outer) {
+            p.knr_ids <- p.own_ids
+        }
+    } elif (p |> in_knr_list()) {
+        no = p |> knr_declared(name)
     }
     if (p.lexer.last == '=') {
         p |> declare_name(name)
     }
+    return no
 }
+
+//! the declarator just read is one of a K&R definition's declaration list
+def private in_knr_list(p : C11Parser) : bool => p.knr_list && length(p.specifiers) == 2 && length(p.lexer.nests) == 1
+
+//! a declarator of a K&R definition's declaration list: refused as clang refuses it - a storage
+//! class but `register`, a name the identifier list lacks, a name declared twice
+def private knr_declared(var p : C11Parser; name : string) : C11Refusal {
+    if (p.storage_at.x > 0) {
+        return C11Refusal(text = "invalid storage class specifier in function declarator", at = p.storage_at)
+    }
+    if (!has_ident(p.knr_ids, name)) {
+        return C11Refusal(text = "parameter named '{name}' is missing", at = p.name_at)
+    }
+    if (find_index(p.knr_seen, name) >= 0) {
+        return C11Refusal(text = "redefinition of parameter '{name}'", at = p.name_at)
+    }
+    p.knr_seen |> push(name)
+    return C11Refusal()
+}
+
+def private has_ident(ids : array<C11Ident>; name : string) : bool {
+    for (id in ids) {
+        return true if (id.name == name)
+    }
+    return false
+}
+
+//! a function definition is read: an identifier list of a declarator in it that is not the
+//! definition's own is refused at its first name, and a name of its own identifier list its
+//! declaration list did not declare is refused, as clang refuses implicit int
+def private knr_undeclared(var p : C11Parser) : C11Refusal {
+    if (p.own_outer && !empty(p.own_ids)) {
+        p.knr_ids <- p.own_ids
+        p.knr_seen |> clear()
+    }
+    var no = p |> unclaimed_ids(false)
+    for (id in p.knr_ids) {
+        if (empty(no.text) && find_index(p.knr_seen, id.name) < 0) {
+            no = C11Refusal(text = "parameter '{id.name}' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int", at = id.at)
+        }
+    }
+    p.knr_ids |> clear()
+    p.knr_seen |> clear()
+    return no
+}
+
+//! an identifier list no definition claims - a declarator's own list, or in a declaration
+//! (`declared`) the file-level declarator's: refused at its first name
+def private unclaimed_ids(var p : C11Parser; declared : bool) : C11Refusal {
+    if (!empty(p.own_ids)) {
+        let at = p.own_ids[0].at
+        p.own_ids |> clear()
+        return C11Refusal(text = NO_TYPES, at = at)
+    }
+    if (declared && !empty(p.knr_ids) && length(p.specifiers) == 1 && length(p.lexer.nests) == 1) {
+        return C11Refusal(text = NO_TYPES, at = p.knr_ids[0].at)
+    }
+    return C11Refusal()
+}
+
+//! the parameter list just read sits in grouping parentheses only, not in another parameter list
+def private outer_list(lx : C11Lexer) : bool {
+    for (i in range(1, length(lx.nests) - 1)) {
+        return false if (!lx.nests[i].group)
+    }
+    return true
+}
+
+//! a name of an identifier list: a parameter of the list's scope, kept with its position
+def private read_ident(var p : C11Parser; t : FlexToken) {
+    let name = text(p.lexer.flex, t)
+    p.lexer |> declare_param(name)
+    p.idents |> push(C11Ident(name = name, at = int2(t.line, t.col)))
+}
+
+//! a storage class specifier but `register`: the first one's position is kept for a K&R
+//! declaration list, which allows only `register`
+def private saw_storage(var p : C11Parser; t : FlexToken; is_typedef : bool) : bool {
+    if (p.storage_at.x == 0) {
+        p.storage_at = int2(t.line, t.col)
+    }
+    return is_typedef
+}
+
+let private NO_TYPES = "a parameter list without types is only allowed in a function definition"
+
 
 let private GNU_WITH_ARGS <- fixed_array("__attribute__", "__asm__", "__asm", "__typeof__")
 let private GNU_DROPPED <- fixed_array("__extension__", "__inline", "__inline__", "__restrict", "__restrict__")
@@ -642,15 +757,21 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("declaration_specifiers", "alignment_specifier") <| $() => p |> open_specifiers(false)
     rule("init_declarator_list", "init_declarator")
     rule("init_declarator_list", "init_declarator_list ',' init_declarator")
-    rule("init_declarator", "declarator '=' initializer")
+    rule("init_declarator", "declarator '=' initializer") <| $() {
+        bison_refuse(p, "expected ';' at end of declaration", 2) if (p |> in_knr_list())
+        let no = p |> unclaimed_ids(true)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
+    }
     rule("init_declarator", "declarator") <| $(name : string) {
         p |> declare_name(name)
+        let no = p |> unclaimed_ids(true)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
     }
-    rule("storage_class_specifier", "TYPEDEF") <| $() => true
-    rule("storage_class_specifier", "EXTERN") <| $() => false
-    rule("storage_class_specifier", "STATIC") <| $() => false
-    rule("storage_class_specifier", "THREAD_LOCAL") <| $() => false
-    rule("storage_class_specifier", "AUTO") <| $() => false
+    rule("storage_class_specifier", "TYPEDEF") <| $(t : FlexToken) => p |> saw_storage(t, true)
+    rule("storage_class_specifier", "EXTERN") <| $(t : FlexToken) => p |> saw_storage(t, false)
+    rule("storage_class_specifier", "STATIC") <| $(t : FlexToken) => p |> saw_storage(t, false)
+    rule("storage_class_specifier", "THREAD_LOCAL") <| $(t : FlexToken) => p |> saw_storage(t, false)
+    rule("storage_class_specifier", "AUTO") <| $(t : FlexToken) => p |> saw_storage(t, false)
     rule("storage_class_specifier", "REGISTER") <| $() => false
     rule("type_specifier", "VOID") <| $() {
         p.lexer |> saw_type()
@@ -742,14 +863,19 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("alignment_specifier", "ALIGNAS '(' type_name ')'")
     rule("alignment_specifier", "ALIGNAS '(' constant_expression ')'")
     rule("declarator", "pointer direct_declarator") <| $(name : string) : string {
-        p |> declare_initialized(name)
+        let no = p |> declare_initialized(name)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
         return name
     }
     rule("declarator", "direct_declarator") <| $(name : string) : string {
-        p |> declare_initialized(name)
+        let no = p |> declare_initialized(name)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
         return name
     }
-    rule("direct_declarator", "IDENTIFIER") <| $(t : FlexToken) => text(p.lexer.flex, t)
+    rule("direct_declarator", "IDENTIFIER") <| $(t : FlexToken) : string {
+        p.name_at = int2(t.line, t.col)
+        return text(p.lexer.flex, t)
+    }
     rule("direct_declarator", "'(' declarator ')'")
     rule("direct_declarator", "direct_declarator '[' ']'")
     rule("direct_declarator", "direct_declarator '[' '*' ']'")
@@ -769,6 +895,11 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
         return name
     }
     rule("direct_declarator", "direct_declarator '(' identifier_list ')'") <| $(name : string) : string {
+        if (!p.lexer.nests[length(p.lexer.nests) - 1].own) {
+            bison_refuse(p, NO_TYPES, 3)
+        }
+        p.own_ids <- p.idents
+        p.own_outer = p.lexer |> outer_list()
         p.lexer |> arm_params(true)
         return name
     }
@@ -793,10 +924,10 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
         p |> close_specifiers()
     }
     rule("identifier_list", "IDENTIFIER") <| $(t : FlexToken) {
-        p.lexer |> declare_param(text(p.lexer.flex, t))
+        p |> read_ident(t)
     }
     rule("identifier_list", "identifier_list ',' IDENTIFIER") <| $(t : FlexToken) {
-        p.lexer |> declare_param(text(p.lexer.flex, t))
+        p |> read_ident(t)
     }
     rule("type_name", "specifier_qualifier_list abstract_declarator")
     rule("type_name", "specifier_qualifier_list")
@@ -895,9 +1026,13 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("external_declaration", "function_definition")
     rule("external_declaration", "declaration")
     rule("function_definition", "declaration_specifiers declarator declaration_list compound_statement") <| $() {
+        let no = p |> knr_undeclared()
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
         p |> close_specifiers()
     }
     rule("function_definition", "declaration_specifiers declarator compound_statement") <| $() {
+        let no = p |> knr_undeclared()
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
         p |> close_specifiers()
     }
     rule("declaration_list", "declaration") <| $() {

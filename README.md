@@ -266,12 +266,12 @@ the declarator's reduce on that list carries its names out through the enclosing
 list's `)` drops the names of the lists inside it (a parameter's own function-pointer list), and the
 lists after the own one (a returned function type's) carry nothing. Outside the parentheses the
 names wait for the `{` right after the list's `)`, which declares them; any declaration drops them.
-A K&R body declares nothing: an identifier list's names are identifiers already. A declaration list
-follows only a file-level declarator whose own list is an identifier list: the first declaration
-list's action refuses the parse otherwise, through `bison_refuse`, at the list's first token, in the
-example's own words (clang says `expected ';' after top level declarator`, at the end of the
-declarator). `c11_reclassify`, the `reclassify` hook, re-decides the token held across an action
-that changed a scope.
+A K&R body declares nothing: an identifier list's names are identifiers already. An identifier list
+is only a definition's own list; its declaration list follows only it and declares each of its names
+once, with no initializer and no storage class but `register`. The actions refuse the rest through
+`bison_refuse` in clang's words at clang's token, but a list after another declarator (the example's
+words, at the list's first token) and an initializer (at its `=`; clang: the declarator's end).
+`c11_reclassify`, the `reclassify` hook, re-decides the token held across a scope-changing action.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level and before the level's

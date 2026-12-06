@@ -295,7 +295,7 @@ def test_unbalanced_refused(t : T?) {
     }
 }
 
-[test(description = "a declaration list after a declarator is refused unless the declarator's own list is an identifier list, as clang refuses it: after a parameter-type list, a returned function type's list, an empty list and a non-function declarator; a K&R list is accepted, a declaration list naming a parameter the list lacks is accepted (clang refuses it)")]
+[test(description = "a declaration list after a declarator is refused unless the declarator's own list is an identifier list, as clang refuses it: after a parameter-type list, a returned function type's list, an empty list and a non-function declarator; a K&R list is accepted")]
 def test_knr_declaration_list(t : T?) {
     let refused = [
         ("typedef int T;\nint (*k(T))(int U) int T; \{ return 0; \}", "2:20"),
@@ -310,6 +310,38 @@ def test_knr_declaration_list(t : T?) {
     }
     t |> success(parse_c11("int f(a, b) int a; int b; \{ return a + b; \}").accepted)
     t |> success(!parse_c11("int f(a) int a; \{ return a; \} int x int y; \{ \}").accepted)
-    t |> success(parse_c11("int f(a) int b; \{ return 0; \}").accepted)
     t |> success(!parse_c11("typedef int T;\nint g(a, T) int a; \{ return a; \}").accepted)
+}
+
+[test(description = "a K&R definition and an identifier list are refused where clang refuses them, with clang's text at clang's position: a declaration list naming a parameter the list lacks, a parameter it does not declare, a name declared twice, an initializer, a storage class but register; an identifier list in a declaration, in a parameter's or a returned function type's declarator; register, a full declaration list and an empty list accepted")]
+def test_knr_refusals(t : T?) {
+    let refused = [
+        ("int f(a) int b; \{ return 0; \}", "1:14: parameter named 'b' is missing"),
+        ("int f(a, b) int a; \{ return a; \}", "1:10: parameter 'b' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int"),
+        ("int g(a) int a; \{ return a; \} int f(a) \{ return a; \}", "1:37: parameter 'a' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int"),
+        ("int f(a) \{ return a; \}", "1:7: parameter 'a' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int"),
+        ("int f(a) int a; int a; \{ return a; \}", "1:21: redefinition of parameter 'a'"),
+        ("int f(a) int a = 1; \{ return a; \}", "1:16: expected ';' at end of declaration"),
+        ("int f(a) static int a; \{ return a; \}", "1:10: invalid storage class specifier in function declarator"),
+        ("int f(a, b) int a, c; \{ return a; \}", "1:20: parameter named 'c' is missing"),
+        ("int f(a) int a, a; \{ return a; \}", "1:17: redefinition of parameter 'a'"),
+        ("int f(a) extern int a; \{ return a; \}", "1:10: invalid storage class specifier in function declarator"),
+        ("int f(a) typedef int a; \{ return 0; \}", "1:10: invalid storage class specifier in function declarator"),
+        ("int f(a) int *b; \{ return 0; \}", "1:15: parameter named 'b' is missing"),
+        ("typedef int T; void a(int T, int (*f)(T));", "1:39: a parameter list without types is only allowed in a function definition"),
+        ("typedef int T; void a(int T, int (*f)(T)) \{ \}", "1:39: a parameter list without types is only allowed in a function definition"),
+        ("void g(a, b);", "1:8: a parameter list without types is only allowed in a function definition"),
+        ("void g(a);", "1:8: a parameter list without types is only allowed in a function definition"),
+        ("int (*h(a))(b) int a; \{ return 0; \}", "1:13: a parameter list without types is only allowed in a function definition"),
+        ("void a(int (*f)(x, y));", "1:17: a parameter list without types is only allowed in a function definition"),
+        ("void a(void) \{ void g(x); \}", "1:23: a parameter list without types is only allowed in a function definition")
+    ]
+    for (c in refused) {
+        t |> equal(parse_c11(c._0).err, c._1, c._0)
+    }
+    t |> success(parse_c11("int f(a) register int a; \{ return a; \}").accepted)
+    t |> success(parse_c11("int f(a, b) int a; int b; \{ return a + b; \}").accepted)
+    t |> success(parse_c11("void g();").accepted)
+    t |> success(parse_c11("static int f(a) int a; \{ return a; \}").accepted)
+    t |> success(parse_c11("int f(a) int a; \{ int b = a; static int c; return b + c; \}").accepted)
 }
