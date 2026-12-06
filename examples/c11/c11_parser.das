@@ -21,6 +21,9 @@ struct C11Nest {
     tail : bool                     //!< the level so far ends with a word, or a parenthesis that does
     cond : bool                     //!< the parenthesis of an if, switch, while or for
     group : bool                    //!< a declarator's grouping parenthesis: it reads names as its level does
+    pgroup : bool                   //!< a grouping parenthesis of a parameter's declarator
+    named : bool                    //!< the level's declarator name was read
+    dowhile : bool                  //!< the parenthesis of a do statement's while
     compound : bool                 //!< the brace of a compound statement
     init : bool                     //!< an `=` was read since the level's last declarator began
 }
@@ -28,6 +31,8 @@ struct C11Nest {
 let private SCOPE_BLOCK = 1         //!< a compound statement's scope
 let private SCOPE_COND = 2          //!< an if's, switch's, while's or for's scope
 let private SCOPE_PARAMS = 3        //!< a parameter list's scope
+let private SCOPE_SUB = 4           //!< a selection or iteration statement's substatement, but a do's
+let private SCOPE_DO = 5            //!< a do statement's substatement
 
 //! The parser's lexer: `c11_tokens` over dasFlex's C lexer, and the scopes its typedef answer reads.
 struct C11Lexer {
@@ -49,6 +54,8 @@ struct C11Lexer {
     held_at : int                   //!< the parenthesis level `held` waits in, 0 when none
     closed_list : bool              //!< the token before is the `)` of a declarator's parameter list
     closed_cond : bool              //!< the token before is the `)` of an if's, switch's, while's or for's condition
+    dos : array<int>                //!< per do statement whose `while` is not read yet: the nesting depth of its `do`
+    do_while : bool                 //!< the `while` just read ends a do statement's substatement
     labeled : bool                  //!< the word read is followed by `:` where a statement starts
     last : int                      //!< the kind of the token handed out last
     before : int                    //!< the kind of the token before it
@@ -154,14 +161,20 @@ def private saw_type_closed(var lx : C11Lexer) {
     lx |> saw_type(lx.last == ')' && top > 0 ? top - 1 : top)
 }
 
+//! a selection or iteration statement, but a do, is done: its substatement's scope and its own close
+def private close_statement(var lx : C11Lexer) {
+    lx |> close_scope(SCOPE_SUB)
+    lx |> close_scope(SCOPE_COND)
+}
+
 //! a compound statement is done: its scope closes, and the level it sat in reads names afresh
 def private close_block(var lx : C11Lexer) {
     lx |> close_scope(SCOPE_BLOCK)
     lx.nests[length(lx.nests) - 1].typed = false
 }
 
-//! an enumerator: an identifier of the innermost scope, a parameter list's name when that scope is
-//! the list's
+//! an enumerator, once its definition and value are read: an identifier of the innermost scope, a
+//! parameter list's name when that scope is the list's
 def private declare_enumerator(var lx : C11Lexer; name : string) {
     lx |> declare_kind(name, int(CTok.IDENTIFIER))
     let n = length(lx.scopes)
@@ -346,7 +359,10 @@ def private settle(var lx : C11Lexer) {
         lx.params |> resize(n.names)
         lx.nests[level - 1].tail = n.tail && !n.list
         lx.closed_list = n.list
-        lx.closed_cond = n.cond
+        lx.closed_cond = n.cond && !n.dowhile
+        if (n.group && n.named) {
+            lx.nests[level - 1].named = true
+        }
         if (lx.held_at == level) {
             if (n.list) {
                 lx.held_at = 0
@@ -357,11 +373,24 @@ def private settle(var lx : C11Lexer) {
     } elif (lx.last == ';') {
         lx.nests[level].typed = false
         lx.nests[level].init = false
+        lx.nests[level].named = false
     }
 }
 
+//! the parentheses after `lx.tok` open a pointer declarator: the first token past them is `*`
+def private leads_to_pointer(var lx : FlexLexer) : bool {
+    let m = flex_mark(lx)
+    var kind = '('
+    while (kind == '(') {
+        kind = c11_tokens(lx) ? lx.tok.kind : -1
+    }
+    lx |> flex_rewind(m)
+    return kind == '*'
+}
+
 //! a `(`: a condition's opens its statement's scope, a parameter list of a declarator its own scope
-//! at once, and a declarator's grouping parenthesis reads names as its level does
+//! at once, and a declarator's grouping parenthesis - before the level's name, and in a parameter's
+//! declarator only around a pointer - reads names as its level does
 def private enter_paren(var lx : C11Lexer) {
     let b = lx.before
     let top = lx.nests[length(lx.nests) - 1]
@@ -369,10 +398,13 @@ def private enter_paren(var lx : C11Lexer) {
     let list = own || b == ')'
     let cond = b == int(CTok.IF) || b == int(CTok.SWITCH) || b == int(CTok.WHILE) || b == int(CTok.FOR)
     let declaring = top.typed && !top.init && (!top.paren || top.group || top.scoped)
-    let group = (!list && declaring && !top.scoped && b != int(CTok.SIZEOF) && b != int(CTok.ALIGNOF)
-        && b != int(CTok.ATOMIC) && b != int(CTok.ALIGNAS) && b != int(CTok.GENERIC) && b != int(CTok.STATIC_ASSERT))
+    let in_param = top.scoped || top.pgroup
+    let group = (!list && declaring && !top.named && b != int(CTok.SIZEOF) && b != int(CTok.ALIGNOF)
+        && b != int(CTok.ATOMIC) && b != int(CTok.ALIGNAS) && b != int(CTok.GENERIC) && b != int(CTok.STATIC_ASSERT)
+        && (!in_param || leads_to_pointer(lx.flex)))
     lx.nests |> push(C11Nest(paren = true, names = length(lx.params), own = own, list = list, cond = cond,
-                             group = group, typed = group))
+                             group = group, typed = group, pgroup = group && in_param, dowhile = cond && lx.do_while))
+    lx.do_while = false
     if (cond) {
         lx |> open_scope(SCOPE_COND)
     } elif (list && declaring) {
@@ -403,6 +435,29 @@ def private enter_brace(var lx : C11Lexer) {
     lx.armed = false
 }
 
+//! a substatement's scope opens at its first token; `else` closes the one before it, and a do's
+//! `while` - read after the substatement's end at the `do`'s depth - closes the do's
+def private enter_substatement(var lx : C11Lexer) {
+    let k = lx.tok.kind
+    let b = lx.before
+    if (k == int(CTok.ELSE)) {
+        lx |> close_scope(SCOPE_SUB)
+    } elif (k == int(CTok.WHILE) && (b == ';' || b == '}')) {
+        let n = length(lx.dos)
+        if (n > 0 && lx.dos[n - 1] == length(lx.nests)) {
+            lx.dos |> pop()
+            lx |> close_scope(SCOPE_DO)
+            lx.do_while = true
+        }
+    }
+    if (b == int(CTok.ELSE) || (b == ')' && lx.closed_cond)) {
+        lx |> open_scope(SCOPE_SUB)
+    } elif (b == int(CTok.DO)) {
+        lx |> open_scope(SCOPE_DO)
+        lx.dos |> push(length(lx.nests))
+    }
+}
+
 //! the effects of a token as it is read: `(` and `{` open a level, `}` closes its level, `=` starts
 //! an initializer, `,` ends it, and in parentheses the level's declarator names
 def private enter(var lx : C11Lexer) {
@@ -410,6 +465,9 @@ def private enter(var lx : C11Lexer) {
     let top = length(lx.nests) - 1
     if (k != '(' && k != ')') {
         lx.nests[top].tail = k == int(CTok.IDENTIFIER)
+    }
+    if (k == int(CTok.IDENTIFIER) && lx.nests[top].typed && !lx.nests[top].init) {
+        lx.nests[top].named = true
     }
     if (k == '(') {
         lx |> enter_paren()
@@ -423,6 +481,7 @@ def private enter(var lx : C11Lexer) {
         lx.nests[top].init = true
     } elif (k == ',') {
         lx.nests[top].init = false
+        lx.nests[top].named = false
         lx.nests[top].typed = lx.nests[top].typed && !lx.nests[top].paren
     }
 }
@@ -457,6 +516,7 @@ def c11_scan(var lx : C11Lexer) : bool {
     if (lx.record && is_word(lx.tok.kind)) {
         lx.words |> push(C11Word(text = text(lx.flex, lx.tok), kind = lx.tok.kind))
     }
+    lx |> enter_substatement()
     lx |> enter()
     return true
 }
@@ -477,9 +537,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("constant", "I_CONSTANT")
     rule("constant", "F_CONSTANT")
     rule("constant", "ENUMERATION_CONSTANT")
-    rule("enumeration_constant", "IDENTIFIER") <| $(t : FlexToken) {
-        p.lexer |> declare_enumerator(text(p.lexer.flex, t))
-    }
+    rule("enumeration_constant", "IDENTIFIER") <| $(t : FlexToken) => text(p.lexer.flex, t)
     rule("string", "STRING_LITERAL")
     rule("string", "FUNC_NAME")
     rule("generic_selection", "GENERIC '(' assignment_expression ',' generic_assoc_list ')'")
@@ -663,8 +721,12 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("enum_specifier", "ENUM IDENTIFIER")
     rule("enumerator_list", "enumerator")
     rule("enumerator_list", "enumerator_list ',' enumerator")
-    rule("enumerator", "enumeration_constant '=' constant_expression")
-    rule("enumerator", "enumeration_constant")
+    rule("enumerator", "enumeration_constant '=' constant_expression") <| $(name : string) {
+        p.lexer |> declare_enumerator(name)
+    }
+    rule("enumerator", "enumeration_constant") <| $(name : string) {
+        p.lexer |> declare_enumerator(name)
+    }
     rule("atomic_type_specifier", "ATOMIC '(' type_name ')'")
     rule("type_qualifier", "CONST")
     rule("type_qualifier", "RESTRICT")
@@ -792,31 +854,31 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("expression_statement", "';'")
     rule("expression_statement", "expression ';'")
     rule("selection_statement", "IF '(' expression ')' statement ELSE statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("selection_statement", "IF '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("selection_statement", "SWITCH '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("iteration_statement", "WHILE '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("iteration_statement", "DO statement WHILE '(' expression ')' ';'") <| $() {
         p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "FOR '(' expression_statement expression_statement ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("iteration_statement", "FOR '(' expression_statement expression_statement expression ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("iteration_statement", "FOR '(' declaration expression_statement ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("iteration_statement", "FOR '(' declaration expression_statement expression ')' statement") <| $() {
-        p.lexer |> close_scope(SCOPE_COND)
+        p.lexer |> close_statement()
     }
     rule("jump_statement", "GOTO IDENTIFIER ';'")
     rule("jump_statement", "CONTINUE ';'")

@@ -195,6 +195,97 @@ def test_clang_refusals(t : T?) {
     t |> success(!parse_c11("typedef int T;\nint f(a) typedef int a; \{ a = 1; return 0; \}").accepted)
 }
 
+//! after `typedef int T;`, a parameter's declarator in parentheses: after `*` the typedef name can
+//! only be the parameter's name, in `(T)` it is taken as the type (C11 6.7.6.3p11); the words as
+//! clang reads them
+let private PARAM_DECLARATOR_CASES <- [
+    ("void a(int (*T)(int)) \{ int r = (T)(1); (void)r; \}", "a:i T:i r:i T:i r:i"),
+    ("void a(int (*T)[3]) \{ (void)T; \}", "a:i T:i T:i"),
+    ("void a(int (*T)); T z;", "a:i T:i T:t z:i"),
+    ("int g(int (*T)(int)) \{ return T(1); \}", "g:i T:i T:i"),
+    ("void a(int (*const T));", "a:i T:i"),
+    ("void a(int ((*T)));", "a:i T:i"),
+    ("void a(T (*T));", "a:i T:t T:i"),
+    ("void a(int (* T)(T));", "a:i T:i T:t"),
+    ("void a(int (*T)(T)) \{ T(0); \}", "a:i T:i T:t T:i"),
+    ("void a(int (T));", "a:i T:t"),
+    ("void a(int ((T)));", "a:i T:t"),
+    ("void a(int (*(T)));", "a:i T:t"),
+    ("void a(T (T));", "a:i T:t T:t"),
+    ("void a(int (*)(T));", "a:i T:t"),
+    ("void a(int (*[3])(T));", "a:i T:t"),
+    ("void a(int x[(T)1]);", "a:i x:i T:t"),
+    ("void g(void) \{ int a[(T)1]; (void)a; \}", "g:i a:i T:t a:i"),
+    ("void g(void) \{ int a[2 + (T)1], (*T)[2]; (void)a; \}", "g:i a:i T:t T:i a:i")
+]
+
+[test(description = "in a parameter list a typedef name after a pointer's star in parentheses is the parameter's name, a parenthesized typedef name alone is the type, and a cast in an array bound stays a cast, as clang reads each")]
+def test_parameter_declarator_names(t : T?) {
+    for (c in PARAM_DECLARATOR_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+    t |> success(!parse_c11("typedef int T;\nvoid a(int (*volatile const T)(void), T y);").accepted)
+}
+
+//! after `typedef int T;`, a substatement braced or not is a scope of its own that ends with it:
+//! at `else`, at a do statement's `while`, and at the end of its statement; the words as clang
+//! reads them
+let private SUBSTATEMENT_CASES <- [
+    ("void a(int x) \{ if (x) ; else (void)sizeof(enum \{ T = 1 \}); T y; (void)y; \}", "a:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x) \{ switch (x) case 1: (void)sizeof(enum \{ T = 1 \}); T y; (void)y; \}", "a:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x) \{ if (x) (void)sizeof(enum \{ T = 1 \}); else ; T y; (void)y; \}", "a:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x, int y) \{ if (x) if (y) (void)sizeof(enum \{ T = 1 \}); else (void)0; else \{ T z = 0; (void)z; \} \}",
+     "a:i x:i y:i x:i y:i T:i T:t z:i z:i"),
+    ("void a(int c) \{ int x; while (c) x = sizeof(enum \{ T = 1 \}); T y; (void)y; (void)x; \}", "a:i c:i x:i c:i x:i T:i T:t y:i y:i x:i"),
+    ("void a(void) \{ int x; for (;;) x = sizeof(enum \{ T = 1 \}); T y; (void)y; \}", "a:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x) \{ for (int i = 0; i < x; i++) (void)sizeof(enum \{ T = 1 \}); T y; (void)y; \}", "a:i x:i i:i i:i x:i i:i T:i T:t y:i y:i"),
+    ("void a(int c) \{ int x; switch (c) case 1: x = sizeof(enum \{ T = 1 \}); T y; (void)y; (void)x; \}", "a:i c:i x:i c:i x:i T:i T:t y:i y:i x:i"),
+    ("void a(int x) \{ if (x) \{ (void)sizeof(enum \{ T = 1 \}); \} else \{ T y = 0; (void)y; \} \}", "a:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x) \{ do (void)sizeof(enum \{ T = 3 \}); while (x); T y; (void)y; \}", "a:i x:i T:i x:i T:t y:i y:i"),
+    ("void a(int x) \{ while (x) do (void)sizeof(enum \{ T = 1 \}); while (x); T y; (void)y; \}", "a:i x:i x:i T:i x:i T:t y:i y:i"),
+    ("void a(int x) \{ if (x) do (void)0; while (x); else (void)sizeof(enum \{ T = 1 \}); T y; (void)y; \}", "a:i x:i x:i x:i T:i T:t y:i y:i"),
+    ("void a(int x) \{ if (x) (void)sizeof(enum \{ T = 1 \}); else T: ; \}", "a:i x:i x:i T:i T:i"),
+    ("void a(int x) \{ if (sizeof(enum \{ T = 1 \})) (void)0; else (void)T; \}", "a:i x:i T:i T:i")
+]
+
+[test(description = "an unbraced substatement is a scope that ends with it - an enumerator declared in it is gone at else, at a do's while and after the statement - while the condition's scope reaches the else branch; each source clang refuses for it is refused")]
+def test_substatement_scopes(t : T?) {
+    for (c in SUBSTATEMENT_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+    for (src in [
+        "void a(int x) \{ do (void)sizeof(enum \{ T = 3 \}); while (T); \}",
+        "void a(int x) \{ if (x) (void)sizeof(enum \{ T = 1 \}); else (void)T; \}",
+        "void a(int x, int y) \{ if (x) if (y) (void)sizeof(enum \{ T = 1 \}); else (void)T; \}",
+        "void a(int x, int y) \{ if (x) if (y) (void)0; else (void)sizeof(enum \{ T = 1 \}); else (void)T; \}",
+        "void a(int x) \{ if (x) L: (void)sizeof(enum \{ T = 1 \}); else (void)T; \}",
+        "void a(int x) \{ do \{ (void)sizeof(enum \{ T = 3 \}); \} while (T); \}",
+        "void a(int x) \{ do if (x) (void)sizeof(enum \{ T = 1 \}); while (T); \}",
+        "void a(int x) \{ do do (void)sizeof(enum \{ T = 1 \}); while (x); while (T); \}",
+        "void a(int x) \{ do while (x) (void)sizeof(enum \{ T = 1 \}); while (T); \}"
+    ]) {
+        t |> success(!parse_c11("typedef int T;\n{src}").accepted, src)
+    }
+}
+
+//! after `typedef int T;`, an enumerator's scope begins after its definition, its value included
+//! (C11 6.2.1p7); the words as clang reads them
+let private ENUMERATOR_CASES <- [
+    ("void a(void) \{ enum \{ T = sizeof(T) \}; (void)T; \}", "a:i T:i T:t T:i"),
+    ("void a(void) \{ enum \{ T = (T)1 \}; (void)T; \}", "a:i T:i T:t T:i"),
+    ("void a(void) \{ enum \{ T = sizeof(T), U = T \}; (void)U; \}", "a:i T:i T:t U:i T:i U:i"),
+    ("void a(void) \{ enum \{ T, U = sizeof(T) \}; (void)U; \}", "a:i T:i U:i T:i U:i"),
+    ("void g(void) \{ enum \{ A, T = A + 1, B = T \}; int v = B; (void)v; \}", "g:i A:i T:i A:i B:i T:i v:i B:i v:i"),
+    ("void a(void) \{ \{ enum \{ T = sizeof(T) \}; (void)T; \} T y; (void)y; \}", "a:i T:i T:t T:i T:t y:i y:i")
+]
+
+[test(description = "an enumerator is in scope from the end of its definition: its own value reads the typedef name, the next enumerator's value reads the enumerator, and a block's enumerator ends with the block, as clang reads each")]
+def test_enumerator_scope_start(t : T?) {
+    for (c in ENUMERATOR_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+}
+
 [test(description = "an unbalanced brace, bracket or parenthesis is a syntax error, never a panic: a stray closing brace after enum or struct, at file level, a bracket closed by a brace, a stray closing parenthesis")]
 def test_unbalanced_refused(t : T?) {
     for (src in ["enum E \}", "struct S \}", "\}", ")", "int a[ \}", "int x = (1 \}", "void f(void) \{ ) \}", "void f(void) \{ \} \}"]) {

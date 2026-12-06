@@ -235,43 +235,51 @@ symbol table under TYPEDEF, an IDENTIFIER otherwise.
 
 **Scopes.** `C11Lexer` keeps an undo log of the symbol kinds a scope changed; closing a scope puts
 them back. The scopes of ordinary names are clang's (C11 6.2.1): a compound statement, a selection
-or iteration statement, and a parameter list. A struct body, an initializer's braces and a compound
-literal are none - an enumerator declared in one belongs to the scope around it. The scan opens a
-scope as it reads the token: a `{` where a statement starts or after a function declarator's `)`
-(not after `=`, `struct`, `union` or `enum`, nor after a cast's `)`), the `(` after `if`, `switch`,
-`while` or `for`, and the `(` of a parameter list of a declarator - right after a declarator's name
-or after a `)` - before any of its names, so an enumerator of a parameter's type is the list's. The
-production's action closes a statement's scope; a list's closes once the token after its `)` is
-asked for, so the reduce of the function declarator still sees the names. Each scope carries what
-opened it and closes by that tag: an `if` without `else` reads the token past its statement to rule
-out ELSE, and when that token is a `{`, the block's scope is already open when the `if`'s action
-closes the `if`'s scope - the block stays open as the `if`'s sibling, and what the `if`'s scope
-changed goes back under it. The body's scope holds the parameters and enumerators of the
-declarator's own list - the first list after the function's name (C11 6.7.6.3), the name possibly
-in parentheses - and no other: the declarator's reduce on that list carries its names out through
-the enclosing parentheses; a list's `)` drops the names of the lists inside it (a parameter's own
-function-pointer list), and the lists after the own one (a returned function type's) carry
-nothing. Outside the parentheses the names wait for the `{` right after the list's `)`, which
-declares them; any declaration drops them. A K&R body declares nothing: an identifier list's names
-are identifiers already. `c11_reclassify`, the `reclassify` hook, re-decides the token held across
-an action that changed a scope.
+or iteration statement and each of its substatements, braced or not (C11 6.8.4p3, 6.8.5p5), and a
+parameter list. A struct body, an initializer's braces and a compound literal are none - an
+enumerator declared in one belongs to the scope around it. The scan opens a scope as it reads the
+token: a `{` where a statement starts or after a function declarator's `)` (not after `=`, `struct`,
+`union` or `enum`, nor after a cast's `)`), the `(` after `if`, `switch`, `while` or `for`, the
+first token of a substatement (after a condition's `)`, `else` or `do`), and the `(` of a parameter
+list of a declarator - right after a declarator's name or after a `)` - before any of its names, so
+an enumerator of a parameter's type is the list's. The production's action closes a statement's
+scope and its last substatement's; `else` closes the substatement before it as it is read, and so
+does a do's `while` - read after a `;` or `}` at the `do`'s nesting depth - so the words after them
+are read in the scope around; a list's closes once the token after its `)` is asked for, so the
+reduce of the function declarator still sees the names. Each scope carries what opened it and closes
+by that tag: an `if` without `else` reads the token past its statement to rule out ELSE, and when
+that token is a `{`, the block's scope is already open when the `if`'s action closes the `if`'s
+scope - the block stays open as the `if`'s sibling, and what the `if`'s scope changed goes back
+under it. The body's scope holds the parameters and enumerators of the declarator's own list - the
+first list after the function's name (C11 6.7.6.3), the name possibly in parentheses - and no other:
+the declarator's reduce on that list carries its names out through the enclosing parentheses; a
+list's `)` drops the names of the lists inside it (a parameter's own function-pointer list), and the
+lists after the own one (a returned function type's) carry nothing. Outside the parentheses the
+names wait for the `{` right after the list's `)`, which declares them; any declaration drops them.
+A K&R body declares nothing: an identifier list's names are identifiers already. `c11_reclassify`,
+the `reclassify` hook, re-decides the token held across an action that changed a scope.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level and before the level's
-`=` (each `(` and `{` is a level; `;`, a `,` inside parentheses, the end of a compound statement
-and the end of an identifier list end the names of a level, a `,` ends an initializer), in an
-enumerator list, after `struct`, `union`, `enum`, `.`, `->` and `goto`, and as a label - followed
-by `:` where a statement starts, which the scan reads one token ahead to know. A declarator's
-grouping parenthesis reads names as its level does, `int (*T)(void)` declaring T; inside a
-parameter list it does not, so `(int (T))` stays a function type (C11 6.7.6.3p11); a cast's,
-`sizeof`'s and `_Atomic`'s parenthesis opens a level of its own, and `_Atomic(...)`'s action marks
-the level outside its `)`. A declared name is in scope from the end of its declarator (C11 6.2.1p7):
-the declarator's reduce, run with the `=` held, declares an initialized name before the
-initializer is read, so in `T T = sizeof(T);` the last T is the object. A type specifier's action
-marks its level; the `;` and `)` effects wait until the token after them is asked for, so the
-actions that token's reduces run see the level they belong to. The scan and the hook answer through
-one function, `c11_word_kind`.
+`=` (each `(` and `{` is a level; `;`, a `,` inside parentheses, the end of a compound statement and
+the end of an identifier list end the names of a level, a `,` ends an initializer), in an enumerator
+list, after `struct`, `union`, `enum`, `.`, `->` and `goto`, and as a label - followed by `:` where
+a statement starts, which the scan reads one token ahead to know. A declarator's grouping
+parenthesis - a `(` before the level's declarator name - reads names as its level does, `int
+(*T)(void)` declaring T; in a parameter's declarator only where the parentheses open a pointer (the
+first token past them is `*`), so `(int (*T))` names the parameter T and `(int (T))` stays a
+function type taking T (C11 6.7.6.3p11); a `(` after the name, as an array bound's `(T)1`, is no
+group; a cast's, `sizeof`'s and `_Atomic`'s parenthesis opens a level of its own, and
+`_Atomic(...)`'s action marks the level outside its `)`. A declared name is in scope from the end of
+its declarator (C11 6.2.1p7): the declarator's reduce, run with the `=` held, declares an
+initialized name before the initializer is read, so in `T T = sizeof(T);` the last T is the object.
+An enumerator is in scope from the end of its definition, its value included: the `enumerator`
+reduce, run with the `,` or `}` held, declares it, so in `enum { T = sizeof(T) }` the second T is
+the typedef. A type specifier's action marks its level; the `;` and `)` effects wait until the token
+after them is asked for, so the actions that token's reduces run see the level they belong to. The
+scan and the hook answer through one function, `c11_word_kind`.
 
 `tests/c11_typedef_scope_tests.das` holds the 19 typedef-scope cases, the own-list cases, and the
-scope, declarator-name and label cases, with clang's reading of every word, and the inputs clang
-refuses or that close what was never opened, refused as syntax errors.
+scope, substatement, declarator-name, parameter-declarator, enumerator and label cases, with clang's
+reading of every word, and the inputs clang refuses or that close what was never opened, refused as
+syntax errors.
