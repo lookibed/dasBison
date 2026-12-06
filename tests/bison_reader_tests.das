@@ -176,6 +176,18 @@ def test_declaration_comments(t : T?) {
     t |> equal(lines[2], "prec_left(\"'/'\", \"'*'\")")
 }
 
+[test(description = "%define lr.default-reduction VALUE is the annotation's default_reduction, after expected; without it the annotation has none")]
+def test_define_default_reduction(t : T?) {
+    for (v in ["most", "consistent", "accepting"]) {
+        let text = (" e : int, tokens = T, lexer = lx\n%expect 0\n%define lr.default-reduction {v} // bison's\n"
+            + "%rules\ne : N \{ $$ = 1 \} ;\n")
+        let out = bison_reader_source(text)
+        t |> equal(out.err, "")
+        var inscope lines <- split(out.source, "\n")
+        t |> equal(lines[0], "[bison(tokens = T, lexer = lx, expected = 0, default_reduction = \"{v}\")] def e(var p : Parser) : int \{")
+    }
+}
+
 [test(description = "a block comment in an action is copied as written: a brace in it does not close the action, a $n in it is not read, nested comments balance and its lines are kept")]
 def test_action_comments(t : T?) {
     let text = (" e : int, tokens = T, lexer = lx\n%rules\ne : N \{ /* } */ $$ = 1 \}\n"
@@ -394,7 +406,9 @@ def test_reader_errors(t : T?) {
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%expect x\n%rules\ne : N ;\n",
                     err = "%expect takes the number of shift/reduce conflicts", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%token N\n%rules\ne : N ;\n",
-                    err = "a declaration is %left, %right, %nonassoc, %expect N, %start NAME or %type <Type> NAMES", line = 1),
+                    err = "a declaration is %left, %right, %nonassoc, %expect N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES", line = 1),
+        ReaderError(text = " e : int, tokens = T, lexer = lx\n%define lr.default-reduction all\n%rules\ne : N ;\n",
+                    err = "%define lr.default-reduction takes most, consistent or accepting", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%rules\n\n",
                     err = "the rules section holds no rule", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%start f\n%rules\ne : N ;\n",
