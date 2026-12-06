@@ -118,7 +118,7 @@ def private bison_action(t : LalrTables; a : int) : string {
     } elif (a > 0) {
         return "shift, and go to state {a - 1}"
     } elif (a < 0) {
-        return "reduce using rule {-1 - a} ({describe_prod(t, -1 - a)})"
+        return "reduce using rule {reduce_prod(a)} ({describe_prod(t, reduce_prod(a))})"
     }
     return "error (nonassociative)"
 }
@@ -133,7 +133,7 @@ def private resolve_cell(var t : LalrTables; gb : LalrBuilder; cell : int; var r
         if (is_shift(a)) {
             shift = a
         } else {
-            reds |> push(a == LALR_ACCEPT ? 0 : -1 - a)
+            reds |> push(a == LALR_ACCEPT ? 0 : reduce_prod(a))
         }
     }
     sort(reds)

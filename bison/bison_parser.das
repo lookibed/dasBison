@@ -66,6 +66,15 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
 def bison_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int =>
     lr_action(action, defred, no_default, nterms, state, term)
 
+//! The action a driver holding no token takes in `state` without reading one: `lr_no_read_action`,
+//! the default reduce of a defaulted state below the reduce bound, else 0.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def bison_no_read_action(defaulted : array<bool>; defred : array<int>; state : int; held : bool; reduces : int) : int =>
+    lr_no_read_action(defaulted, defred, state, held, reduces)
+
+//! The production a reduce action `act` of the emitted tables reduces by (`reduce_prod`).
+def bison_reduce_prod(act : int) : int => reduce_prod(act)
+
 //! The set of `cells`: an emitted `no_default`, which the macro writes as the array of its cells.
 def bison_cell_set(cells : array<int>) : table<int> {
     var out : table<int>

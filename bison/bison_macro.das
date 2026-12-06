@@ -501,10 +501,9 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`low = 0
         while (true) {
             let bison`top = bison`states[length(bison`states) - 1]
-            var bison`act = 0
-            if (bison`term == -1 && $i(g_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
-                bison`act = -1 - $i(g_defred)[bison`top]
-            } else {
+            var bison`act = bison_no_read_action($i(g_defaulted), $i(g_defred), bison`top, bison`term != -1,
+                                                 bison`reduces)
+            if (bison`act == 0) {
                 $b(read)
                 if (bison`term >= 0) {
                     bison`act = bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms),
@@ -530,7 +529,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 return <- bison`none
             }
             bison`reduces++
-            let bison`prod = -1 - bison`act
+            let bison`prod = bison_reduce_prod(bison`act)
             let bison`depth = length(bison`states) - $i(g_len)[bison`prod]
             bison_keep_popped(bison`states, bison`low, bison`saved, bison`depth)
             $b(arms)

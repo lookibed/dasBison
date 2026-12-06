@@ -72,6 +72,9 @@ def is_shift(a : int) : bool => a > 0 && a != LALR_ACCEPT
 //! The action that reduces by table production `p`: the accept for production 0, the augmented start.
 def reduce_action(p : int) : int => p == 0 ? LALR_ACCEPT : -(1 + p)
 
+//! The production a negative action `a` reduces by: the inverse of `reduce_action` but for the accept.
+def reduce_prod(a : int) : int => -1 - a
+
 //! A terminal id as a right-hand-side symbol.
 def term_sym(term : int) : int => term
 
@@ -383,7 +386,7 @@ def describe_action(t : LalrTables; a : int) : string {
     } elif (a > 0) {
         return "shift to {a - 1}"
     } elif (a < 0) {
-        return "reduce {describe_prod(t, -1 - a)}"
+        return "reduce {describe_prod(t, reduce_prod(a))}"
     }
     return "error"
 }
@@ -432,7 +435,7 @@ def private most_frequent_reduce(t : LalrTables; state : int) : int {
     for (term in range(t.nterms)) {
         let a = t.action[state * t.nterms + term]
         if (a < 0) {
-            counts[-1 - a] = (counts?[-1 - a] ?? 0) + 1
+            counts[reduce_prod(a)] = (counts?[reduce_prod(a)] ?? 0) + 1
         }
     }
     var best = -1
@@ -481,7 +484,7 @@ def lr_action(action, defred : array<int>; no_default : table<int>; nterms, stat
     let cell = state * nterms + term
     let a = action[cell]
     return a if (a != 0 || defred[state] < 0 || no_default |> key_exists(cell))
-    return -(1 + defred[state])
+    return reduce_action(defred[state])
 }
 
 def private build_tables(var b : Builder; var t : LalrTables) {
@@ -677,10 +680,6 @@ struct LrParse {
     err : string
 }
 
-// the action a single stack takes on `term`: the primary action of its cell
-def private cell_action(t : LalrTables; state, term : int) : int =>
-    t.action[state * t.nterms + term]
-
 // reduce `stack` by production `p`; false when the goto is missing
 def private reduce_on(t : LalrTables; var stack : array<int>; p : int) : bool {
     stack |> resize(length(stack) - length(t.prods[p].rhs))
@@ -693,6 +692,15 @@ def private reduce_on(t : LalrTables; var stack : array<int>; p : int) : bool {
 //! The most reductions `lr_parse` runs between two shifts.
 let LR_MAX_REDUCES = 1000000
 
+//! The action a driver holding no token takes in `state` without reading one: the reduce by
+//! `defred[state]` when the state is `defaulted` and fewer than `LR_MAX_REDUCES` reduces ran since the
+//! last shift, else 0 - the driver then reads a token and takes its cell through `lr_action`.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def lr_no_read_action(defaulted : array<bool>; defred : array<int>; state : int; held : bool; reduces : int) : int {
+    return 0 if (held || !defaulted[state] || reduces >= LR_MAX_REDUCES)
+    return reduce_action(defred[state])
+}
+
 // whether `term` would be shifted or accepted from `stack` after its reduce chain
 def private lr_takes(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
                      stack : array<int>; term : int) : bool {
@@ -700,7 +708,7 @@ def private lr_takes(action, goto_nt, lhs, len : array<int>; nterms, nrules : in
     for (_ in range(LR_MAX_REDUCES)) {
         let a = action[probe[length(probe) - 1] * nterms + term]
         return a > 0 if (a >= 0)
-        let p = -1 - a
+        let p = reduce_prod(a)
         let depth = length(probe) - len[p]
         let to = goto_nt[probe[depth - 1] * nrules + lhs[p]]
         return false if (to < 0)
@@ -767,10 +775,8 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
     var held = false
     while (true) {
         let top = stack[length(stack) - 1]
-        var a = 0
-        if (!held && t.defaulted[top]) {
-            a = reduce_action(t.defred[top])
-        } else {
+        var a = lr_no_read_action(t.defaulted, t.defred, top, held, reduces)
+        if (a == 0) {
             if (!held) {
                 term = pos < length(tokens) ? tokens[pos] : t.eof
                 held = true
@@ -790,24 +796,23 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
             reduces = 0
             held = false
         } elif (a < 0 && reduces < LR_MAX_REDUCES) {
-            res.reductions |> push(-1 - a)
+            let p = reduce_prod(a)
+            res.reductions |> push(p)
             res.reads |> push(res.read)
             reduces++
-            lr_keep_popped(stack, low, saved, length(stack) - length(t.prods[-1 - a].rhs))
-            if (!reduce_on(t, stack, -1 - a)) {
-                res.err = "no goto after reducing {describe_prod(t, -1 - a)}"
+            lr_keep_popped(stack, low, saved, length(stack) - length(t.prods[p].rhs))
+            if (!reduce_on(t, stack, p)) {
+                res.err = "no goto after reducing {describe_prod(t, p)}"
                 return <- res
             }
         } else {
             res.pos = pos
             res.state = top
-            res.token = held ? term : -1
-            if (held) {
-                var inscope cols <- prod_columns(t)
-                var inscope at_read <- lr_stack_at_read(stack, low, saved)
-                res.expected <- lr_expected(t.action, t.goto_nt, cols.lhs, cols.len, t.nterms, t.nrules,
-                                            at_read)
-            }
+            res.token = term
+            var inscope cols <- prod_columns(t)
+            var inscope at_read <- lr_stack_at_read(stack, low, saved)
+            res.expected <- lr_expected(t.action, t.goto_nt, cols.lhs, cols.len, t.nterms, t.nrules,
+                                        at_read)
             let why = a < 0 ? "reduce loop" : "unexpected terminal {term}"
             res.err = "{why} in state {top}"
             return <- res
