@@ -164,35 +164,39 @@ and skip the skeleton.
 
 The driver's stacks - the states, the shifted tokens, the read-time states, with positions the
 position stack and its read-time copy, and one value stack per rule that yields - are `array`s
-kept between parses in private module globals named after the function and the stack
-(`add_stack_globals`). A value
-stack's element type is `typedecl` of its rule's first action called on `default<P>`, so each
-global has the type the local had, with no boxing. A parse moves each global into a local
-(`make_stacks`) and clears it - its length 0, its capacity kept - so nothing a failed parse left on
-a stack is seen by the next; before every return (accept, a refused token, a lexer error, an
-action's refusal) it moves each local back into its global (`make_stash`); after a good parse
-they hold its leftovers - the start state, the read-time states, tokens a reduce did not pop - which
-the next parse's clear drops. Reuse needs no
-declaration and changes no grammar: a parse no deeper than one before grows no stack, and
+kept between parses in a parse context: the public struct `<func>`Stacks`, a field per stack
+(`add_stack_context`). A value stack's element type is `typedecl` of its rule's first action called
+on `default<P>`, so each field has the type the local had, with no boxing. The macro emits
+`<func>_with(var p : P; var stacks : <func>`Stacks)`, the driver, and makes the annotated
+`<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays one
+function. `make_<func>_stacks(reserve)` makes a context with every stack reserved to `reserve`.
+
+A parse moves each field into a local (`make_stacks`) and clears it - its length 0, its capacity
+kept - so nothing a failed parse left on a stack is seen by the next; before every return (accept,
+a refused token, a lexer error, an action's refusal) it moves each local back into its field
+(`make_stash`); after a good parse they hold its leftovers - the start state, the read-time states,
+tokens a reduce did not pop - which the next parse's clear drops. Reuse needs no declaration and
+changes no grammar: a parse no deeper than one before over the same context grows no stack, and
 `test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
 allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a failed parse
-followed by a good one gives the good one's value and 0 blocks. The old driver allocated one block
-per stack per parse (6 for that grammar) and more as a stack grew.
+followed by a good one gives the good one's value and 0 blocks.
 
-`[bison(stack_reserve = N)]` initializes each global to an array reserved to `N` entries
-(`bison_reserved`), so the reservation happens when the context starts and the FIRST parse no
-deeper than `N` allocates nothing in the driver either; without it the globals start empty.
+`[bison(stack_reserve = N)]` initializes the global context with `make_<func>_stacks(N)`, so the
+reservation happens when the program's context starts and the FIRST one-argument parse no deeper
+than `N` allocates nothing in the driver either; without it the global starts empty. A caller
+that holds its own context reserves it when it makes it, and pays the memory only where it
+holds one (`test_parse_context`).
 
-A parse started inside an action of a running parse of the same function finds the globals empty,
-since the running parse holds them as locals, and grows stacks of its own; the outer parse's
-stacks are untouched. Each parse moves its stacks back when it returns, the inner one first, so
-the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`), and a nested
-parse allocates its stacks on every call. An array a move
+A parse started inside an action of a running parse over the same context finds the fields empty,
+since the running parse holds them as locals, and grows stacks of its own on every call; the
+outer parse's stacks are untouched. Each parse moves its stacks back when it returns, the inner
+one first, so the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). A
+nested parse over a context of its own allocates nothing after its warm-up. An array a move
 overwrites is dropped as a local was before, and so is what a cleared stack held past its new
 length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
 finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
-action leaves the globals empty, and the next parse grows them again. The globals are the
-context's, so two contexts never share them; the hooks and actions cannot name them, and
+action leaves its context empty, and the next parse grows it again. The global context is the
+program context's, so two contexts never share it; the hooks and actions are not handed it, and
 `BisonRefusal` carries copies.
 
 ## The reclassify hook {#reclassify-hook}

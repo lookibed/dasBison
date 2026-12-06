@@ -46,7 +46,7 @@ struct private BisonSpec {
     state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
     positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
-    stacks : array<string>          //!< the driver's stacks, each kept between parses in the private global `<func>`<stack>`
+    stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     stack_reserve : int             //!< the capacity every stack is reserved to at a parse's start, 0 when not asked
 }
 
@@ -400,47 +400,114 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
     return <- out
 }
 
-//! the global stack `name` is kept in between parses
-def private kept_name(spec : BisonSpec; name : string) : string => "{spec.func_name}`{name}"
+//! the public struct a parse's kept stacks live in, one field per stack
+def private context_name(spec : BisonSpec) : string => "{spec.func_name}`Stacks"
 
-//! the private globals the driver's stacks are kept in between parses, empty until the first parse
-//! ends or, with `stack_reserve`, reserved when the context starts: an `array<T>` per rule that
-//! yields, `T` the type its first action returns
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
-def private add_stack_globals(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
-                              var errors : das_string) : bool {
+//! the parse over a context the caller holds: `<func>_with(p, stacks)`
+def private context_parse_name(spec : BisonSpec) : string => "{spec.func_name}_with"
+
+//! the private global context the one-argument parse uses
+def private context_global(spec : BisonSpec) : string => "{spec.func_name}`stacks"
+
+//! the type of kept stack `name`: an `array<T>` per rule that yields, `T` the type its first action
+//! returns; `stack` walks the rules that yield
+def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
+                       name : string; var stack : int&) : TypeDeclPtr {
     let none : array<string>
-    var stack = 0
     var tp <- clone_type(parser_type)
     tp.flags.constant = false
     tp.flags.ref = false
+    if (name == "bison`toks") {
+        var mk = new ExprMakeStruct(at = at, makeType <- clone_type(tp))
+        mk.makeStructFlags.useInitializer = true
+        mk.makeStructFlags.alwaysUseInitializer = true
+        return <- qmacro_type(type<array<typedecl($e(mk).lexer.tok) -const -&>>)
+    } elif (name == "bison`at" || name == "bison`saved_at") {
+        return <- qmacro_type(type<array<int2>>)
+    } elif (name == "bison`states" || name == "bison`saved") {
+        return <- qmacro_type(type<array<int>>)
+    }
+    while (vals.rule_action[stack] < 0) {
+        stack++
+    }
+    var call = action_call(spec, vals.rule_action[stack], none, true, at, tp)
+    stack++
+    return <- qmacro_type(type<array<typedecl($e(call)) -const>>)
+}
+
+//! the parse context: the public struct `<func>`Stacks` with a field per kept stack,
+//! `make_<func>_stacks(reserve)` that reserves each, and the private global the one-argument parse
+//! uses, reserved to `stack_reserve` when the context starts
+[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
+                              var errors : das_string) : bool {
+    var st = new Structure(at = at, name := context_name(spec))
+    var stack = 0
     for (name in spec.stacks) {
-        var init : ExpressionPtr
-        if (name == "bison`toks") {
-            var mk = new ExprMakeStruct(at = at, makeType <- clone_type(tp))
-            mk.makeStructFlags.useInitializer = true
-            mk.makeStructFlags.alwaysUseInitializer = true
-            init = qmacro(default<array<typedecl($e(mk).lexer.tok) -const -&>>)
-        } elif (name == "bison`at" || name == "bison`saved_at") {
-            init = qmacro(default<array<int2>>)
-        } elif (name == "bison`states" || name == "bison`saved") {
-            init = qmacro(default<array<int>>)
-        } else {
-            while (vals.rule_action[stack] < 0) {
-                stack++
-            }
-            var call = action_call(spec, vals.rule_action[stack], none, true, at, tp)
-            init = qmacro(default<array<typedecl($e(call)) -const>>)
-            stack++
-        }
-        if (spec.stack_reserve > 0) {
-            init = qmacro(bison_reserved($e(init), $v(spec.stack_reserve)))
-        }
-        if (!(compiling_module() |> add_global_private_var(kept_name(spec, name), at, init))) {
-            errors := "can't add the global {kept_name(spec, name)}"
-            return false
+        st |> add_structure_field(name, stack_type(spec, vals, parser_type, at, name, stack), default<ExpressionPtr>)
+    }
+    var sttype = new TypeDecl(at = at, baseType = Type.tStructure, structType = st)
+    var reserves : array<ExpressionPtr>
+    reserves |> reserve(length(spec.stacks))
+    for (name in spec.stacks) {
+        reserves |> push <| qmacro_expr() {
+            bison`s.$f(name) |> reserve(bison`reserve)
         }
     }
+    let maker = "make_{spec.func_name}_stacks"
+    var fn = qmacro_function(maker) $(bison`reserve : int) : $t(sttype) {
+        var bison`s : $t(sttype)
+        $b(reserves)
+        return <- bison`s
+    }
+    fn.flags.generated = true
+    fn.body |> force_at(at)
+    compiling_module() |> add_structure(st)
+    if (!(compiling_module() |> add_function(fn))) {
+        errors := "can't add {maker}"
+        return false
+    }
+    var init = (spec.stack_reserve > 0 ? qmacro($c(maker)($v(spec.stack_reserve))) : qmacro(default<$t(sttype)>))
+    if (!(compiling_module() |> add_global_private_var(context_global(spec), at, init))) {
+        errors := "can't add the global {context_global(spec)}"
+        return false
+    }
+    return true
+}
+
+//! the parse over a context: `<func>_with(var p : P; var ctx : <func>`Stacks)` with the
+//! driver's body, after the context; the annotated function's own body becomes that call on the
+//! global context
+[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : FunctionPtr; var body : ExpressionPtr;
+                              var errors : das_string) : bool {
+    let at = func.at
+    return false if (!add_stack_context(spec, vals, func.arguments[0]._type, at, errors))
+    var fn <- new Function(at = at, atDecl = at, name := context_parse_name(spec))
+    var pvar <- clone_variable(func.arguments[0])
+    fn.arguments |> emplace(pvar)
+    var ctx <- new Variable(at = at, name := "bison`ctx",
+                            _type <- new TypeDecl(at = at, baseType = Type.alias, alias := context_name(spec)))
+    fn.arguments |> emplace(ctx)
+    fn.result = clone_type(func.result)
+    fn.result.flags.constant = false
+    fn.body = body
+    if (!(compiling_module() |> add_function(fn))) {
+        errors := "can't add {context_parse_name(spec)}"
+        return false
+    }
+    let p = spec.param
+    let fname = context_parse_name(spec)
+    let g = context_global(spec)
+    var call = qmacro_block() {
+        static_if (typeinfo can_copy($c(fname)($i(p), $i(g)))) {
+            return $c(fname)($i(p), $i(g))
+        } else {
+            return <- $c(fname)($i(p), $i(g))
+        }
+    }
+    force_generated(call, true)
+    func.body = call
     return true
 }
 
@@ -451,9 +518,8 @@ def private add_stack_globals(spec : BisonSpec; vals : BisonValues; parser_type 
 def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     for (name in spec.stacks) {
-        let kept = kept_name(spec, name)
         out |> push_from <| qmacro_block_to_array() {
-            var $i(name) <- $i(kept)
+            var $i(name) <- bison`ctx.$f(name)
             $i(name) |> clear()
         }
     }
@@ -466,9 +532,8 @@ def private make_stash(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     out |> reserve(length(spec.stacks))
     for (name in spec.stacks) {
-        let kept = kept_name(spec, name)
         out |> push <| qmacro_expr() {
-            $i(kept) <- $i(name)
+            bison`ctx.$f(name) <- $i(name)
         }
     }
     return <- out
@@ -1256,7 +1321,6 @@ class BisonMacro : AstFunctionAnnotation {
         }
         spec.stacks <- driver_stacks(spec, vals)
         spec.stack_reserve = ba.stack_reserve
-        func.body = make_driver(spec, g, res.tables, vals, lexer, func.result, func.at)
-        return add_stack_globals(spec, vals, func.arguments[0]._type, func.at, errors)
+        return add_context_parse(spec, vals, func, make_driver(spec, g, res.tables, vals, lexer, func.result, func.at), errors)
     }
 }

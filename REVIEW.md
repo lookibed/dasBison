@@ -93,13 +93,14 @@ each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 `ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
 
 **A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
-same function - a parse started inside an action, which grows its own stacks, excepted - or lets a
-parse see what an earlier one left on a stack, is a defect** - the driver's stacks are kept
-between parses and cleared at a parse's start (`ARCHITECTURE_MACRO.md#macro-stacks`).
+same function over the same context - a parse started inside an action over its outer parse's
+context, which grows its own stacks, excepted - or lets a parse see what an earlier one left on a
+stack, is a defect** - the driver's stacks are kept between parses in a parse context and cleared
+at a parse's start (`ARCHITECTURE_MACRO.md#macro-stacks`).
 
-**A return path of the generated driver must move every kept stack back into its global
+**A return path of the generated driver must move every kept stack back into its context
 (`make_stash`), and a new return path must come with an allocation-count row of a good parse after
-it** - a path that skips it leaves the globals empty and the next parse grows them again
+it** - a path that skips it leaves the context empty and the next parse grows it again
 (`ARCHITECTURE_MACRO.md#macro-stacks`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,

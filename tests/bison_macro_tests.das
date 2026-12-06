@@ -2279,12 +2279,22 @@ def al_open(var p : AlParser; src : string) {
     p.failed = false
 }
 
-//! `src` parsed by `al_calc` on a parser of its own, -1 when it fails
+var private al_own_context = false
+var private al_inner : AlParser
+var private al_inner_stacks <- make_al_calc_stacks(0)
+
+//! `src` parsed by `al_calc` on a kept parser whose tokens are made once per input, -1 when it
+//! fails: over the global context, or with `al_own_context` over a context of its own
 def al_nested(src : string) : int {
-    var q : AlParser
-    al_open(q, src)
-    let v = al_calc(q)
-    return q.failed ? -1 : v
+    if (al_inner.nested != src) {
+        al_open(al_inner, src)
+        al_inner.nested = src
+    }
+    al_inner.lexer.pos = 0
+    al_inner.lexer.failed = false
+    al_inner.failed = false
+    let v = al_own_context ? al_calc_with(al_inner, al_inner_stacks) : al_calc(al_inner)
+    return al_inner.failed ? -1 : v
 }
 
 [bison(tokens = AlTok, lexer = al_scan)]
@@ -2531,4 +2541,46 @@ def test_no_allocation_after_failures(t : T?) {
     al_count(refused, @@al_refusing)
     t |> equal(refused.err, "1:83: no nine")
     t |> equal(al_count(good, @@al_refusing).blocks, 0ul)
+}
+
+[test(description = "a parse context the caller holds: make_al_calc_stacks(0) makes one, al_calc_with parses over it; two contexts alternating between a flat and a deep input each allocate nothing after their warm-up; a nested parse over its own context allocates nothing after warm-up, while one over the global context grows its stacks on every call; make_al_calc_stacks(N) reserves N entries per stack, so a first parse that fits allocates nothing")]
+def test_parse_context(t : T?) {
+    var flat, deep : AlParser
+    al_open(flat, repeat("1 + 2 * 3 + ", 100) + "(4)")
+    al_open(deep, repeat("(", 100) + "7" + repeat(")", 100))
+    var c1 <- make_al_calc_stacks(0)
+    var c2 <- make_al_calc_stacks(0)
+    for (round in range(3)) {
+        flat.lexer.pos = 0
+        let b1 = heap_allocation_count()
+        t |> equal(al_calc_with(flat, c1), 704)
+        let a1 = heap_allocation_count() - b1
+        deep.lexer.pos = 0
+        let b2 = heap_allocation_count()
+        t |> equal(al_calc_with(deep, c2), 7)
+        let a2 = heap_allocation_count() - b2
+        if (round > 0) {
+            t |> equal(a1, 0ul)
+            t |> equal(a2, 0ul)
+        }
+    }
+    var p : AlParser
+    al_open(p, "2 * @ + 3")
+    p.nested = repeat("(", 30) + "4 + 5" + repeat(")", 30)
+    al_own_context = true
+    t |> equal(al_count(p, @@al_calc).value, 21)
+    let own = al_count(p, @@al_calc)
+    al_own_context = false
+    t |> equal(own.value, 21)
+    t |> equal(own.blocks, 0ul)
+    al_count(p, @@al_calc)
+    t |> success(al_count(p, @@al_calc).blocks > 0ul, "a nested parse over the global context grows its stacks")
+    var reserved <- make_al_calc_stacks(600)
+    var r : AlParser
+    al_open(r, repeat("(", 290) + "7" + repeat(")", 290))
+    let before = heap_allocation_count()
+    let v = al_calc_with(r, reserved)
+    let first = heap_allocation_count() - before
+    t |> equal(v, 7)
+    t |> equal(first, 0ul)
 }

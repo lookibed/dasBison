@@ -92,7 +92,7 @@ def main() {
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
-  the driver; `[bison(stack_reserve = N)]` reserves them when the program starts.
+  the driver; `stack_reserve = N` reserves them; `func_with(p, make_func_stacks(N))` uses your own.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
   with `ParserStatus`'s fields (`failed : bool`, `err : string`, `line`, `col : int`) and a `lexer`
   that `lexer = scan` advances - `scan(var lx) : bool`, the token in `lx.tok` (`kind : int`,

@@ -100,13 +100,6 @@ def bison_lexer_failed(var p : auto) {
     p.col = p.lexer.col
 }
 
-//! An empty stack `a` reserved to `n` entries: a kept stack's initial value under `stack_reserve`.
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
-def bison_reserved(var a : array<auto(TT)>; n : int) : array<TT> {
-    a |> reserve(n)
-    return <- a
-}
-
 //! The grammar's name of terminal `term`: `token kind N` for -2, a kind the grammar does not know.
 def bison_term_name(p : auto; names : array<string>; term : int) : string =>
     term >= 0 ? names[term] : "token kind {p.lexer.tok.kind}"
