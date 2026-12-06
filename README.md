@@ -142,8 +142,13 @@ def main() {
   nothing; `bison/prec` does (below).
 - `tables.err` names a grammar that cannot build: an undeclared symbol, or a reachable rule that
   derives no terminal string.
+- `build_lalr(gb, root, policy)` takes bison's `lr.default-reduction` as `DefaultReduction`
+  (`most`, the default; `consistent`; `accepting`): `tables.defred[state]` is the state's default
+  reduction (-1 none), `tables.defaulted[state]` says it reduces without reading a token, and
+  `set_default_reductions(tables, policy)` sets them again under another value.
 - `lr_parse(tables, tokens)` runs one stack (the first action of a conflicting cell) and returns
-  the reductions, or the position, state, refused terminal and the exact expected set.
+  the reductions, or the position, state, refused terminal and the exact expected set; `reads`
+  gives, per reduction, the tokens read when it ran.
 
 Precedence and associativity go through `bison/prec`, over a built table, as yacc applies them:
 
