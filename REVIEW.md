@@ -92,6 +92,11 @@ of one without `on_error` or `positions = true`, emit code for the feature it la
 each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 `ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
 
+**A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
+same function, or lets a parse see what an earlier one left on a stack, is a defect** - the
+driver's stacks are kept between parses and cleared at a parse's start
+(`ARCHITECTURE_MACRO.md#macro-stacks`).
+
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a
 defect** - both forms of a grammar must give the same tables, values and errors

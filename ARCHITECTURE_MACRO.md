@@ -160,6 +160,38 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
+## The driver's stacks {#macro-stacks}
+
+The driver's stacks - the states, the shifted tokens, the read-time states, with positions the
+position stack and its read-time copy, and one value stack per rule that yields - are `array`s
+kept between parses in private module globals named after the function and the stack
+(`add_stack_globals`). A value
+stack's element type is `typedecl` of its rule's first action called on `default<P>`, so each
+global has the type the local had, with no boxing. A parse moves each global into a local
+(`make_stacks`) and clears it - its length 0, its capacity kept - so nothing a failed parse left on
+a stack is seen by the next; before every return (accept, a refused token, a lexer error, an
+action's refusal) it moves each local back into its global (`make_stash`). Reuse needs no
+declaration and changes no grammar: a parse no deeper than one before grows no stack, and
+`test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
+allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a failed parse
+followed by a good one gives the good one's value and 0 blocks. The old driver allocated one block
+per stack per parse (6 for that grammar) and more as a stack grew.
+
+`[bison(stack_reserve = N)]` initializes each global to an array reserved to `N` entries
+(`bison_reserved`), so the reservation happens when the context starts and the FIRST parse no
+deeper than `N` allocates nothing in the driver either; without it the globals start empty.
+
+A parse started inside an action of a running parse of the same function finds the globals empty,
+since the running parse holds them as locals, and grows stacks of its own; the outer parse's
+stacks are untouched. Each parse moves its stacks back when it returns, the inner one first, so
+the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). An array a move
+overwrites is dropped as a local was before, and so is what a cleared stack held past its new
+length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
+finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
+action leaves the globals empty, and the next parse grows them again. The globals are the
+context's, so two contexts never share them; the hooks and actions cannot name them, and
+`BisonRefusal` carries copies.
+
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
@@ -170,7 +202,7 @@ left it: its kind, text and position. The hook reads them and whatever scope sta
 its lexer keep, without scanning; it takes the parser, not the lexer, because the scopes may live
 in either. It changes nothing: its one effect is the kind it returns, and the call allocates
 nothing. The driver's own state - the state stack, the value stacks, the held terminal - is locals
-of the emitted function, not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
+of the emitted function during a parse (`#macro-stacks`), not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
 the function's `var` parameter, so a `var` parameter compiles too; a hook that writes through it -
 the tests' hooks log their calls - must leave the lexer's position and `p.lexer.tok` alone.
 

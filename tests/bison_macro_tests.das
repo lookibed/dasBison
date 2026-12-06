@@ -1466,6 +1466,18 @@ def test_expected_arg(t : T?) {
     t |> equal(compile_issues("expected0.das", zero), "")
 }
 
+[test(description = "stack_reserve = N takes an int above 0: a string, 0 or a negative count fails the compile")]
+def test_stack_reserve_arg(t : T?) {
+    let tok = "enum Tok \{\n    NUM = 256\n\}\n"
+    let why = "[bison] stack_reserve = N reserves every driver stack to N entries when the context starts, an int above 0"
+    for (arg in ["\"8\"", "0", "-1"]) {
+        let src = replace(tok_module(tok), "lexer = lx)", "lexer = lx, stack_reserve = {arg})")
+        t |> has_issue(compile_issues("reserve.das", src), why)
+    }
+    let one = replace(tok_module(tok), "lexer = lx)", "lexer = lx, stack_reserve = 1)")
+    t |> equal(compile_issues("reserve1.das", one), "")
+}
+
 [test(description = "default_reduction takes bison's lr.default-reduction values: most, consistent and accepting compile, any other value or a non-string fails the compile")]
 def test_default_reduction_arg(t : T?) {
     let tok = "enum Tok \{\n    NUM = 256\n\}\n"
@@ -2197,4 +2209,149 @@ def test_previous_token_end(t : T?) {
         t |> equal(ps_run(parse, "1 + 2 3 ;"), "s.c:1:6: expected ';' after expression")
         t |> equal(ps_run(parse, "1 ;\n  (4 * 5)\n3 ;"), "s.c:2:10: expected ';' after expression")
     }
+}
+
+//! a token of the array lexer: the fields the driver reads and the number's value
+struct AlToken {
+    kind : int
+    line : int
+    col : int
+    value : int
+}
+
+//! a lexer over a pre-made token array: a scan copies the next entry and allocates nothing
+struct AlLexer {
+    kinds : array<int>
+    values : array<int>
+    pos : int
+    line : int
+    col : int
+    tok : AlToken
+    failed : bool
+    err : string
+    file : string
+}
+
+struct AlParser : ParserStatus {
+    lexer : AlLexer
+    nested : string                 //!< the input the `@` action parses with the same function
+}
+
+enum AlTok {
+    NUM = 256
+}
+
+def al_scan(var lx : AlLexer) : bool {
+    return false if (lx.pos >= length(lx.kinds))
+    lx.tok = AlToken(kind = lx.kinds[lx.pos], line = 1, col = lx.pos + 1, value = lx.values[lx.pos])
+    lx.pos++
+    return true
+}
+
+//! the parser of `src`: a digit is a NUM of its value, every other byte but a blank its own kind
+def al_open(var p : AlParser; src : string) {
+    p.lexer.kinds |> clear()
+    p.lexer.values |> clear()
+    for (c in src) {
+        continue if (c == ' ')
+        p.lexer.kinds |> push(is_number(c) ? int(AlTok.NUM) : c)
+        p.lexer.values |> push(is_number(c) ? c - '0' : 0)
+    }
+    p.lexer.pos = 0
+    p.lexer.failed = false
+    p.failed = false
+}
+
+//! `src` parsed by `al_calc` on a parser of its own, -1 when it fails
+def al_nested(src : string) : int {
+    var q : AlParser
+    al_open(q, src)
+    let v = al_calc(q)
+    return q.failed ? -1 : v
+}
+
+[bison(tokens = AlTok, lexer = al_scan)]
+def al_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() => al_nested(p.nested)
+}
+
+[bison(tokens = AlTok, lexer = al_scan, stack_reserve = 600)]
+def al_reserved(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+}
+
+//! the heap blocks one parse of `p` by `parse` allocates, and its value
+def al_count(var p : AlParser; parse : function<(var p : AlParser) : int>) : tuple<blocks : uint64; value : int> {
+    p.lexer.pos = 0
+    let before = heap_allocation_count()
+    let v = invoke(parse, p)
+    return (blocks = heap_allocation_count() - before, value = v)
+}
+
+[test(description = "the driver's stacks are kept between parses: after a first parse of a 2,001-token sum, three more allocate no heap block; a deeper input grows the stacks once and then parses with none; a failed parse leaves nothing the next one sees; stack_reserve reserves the stacks when the context starts, so the first parse no deeper allocates nothing either")]
+def test_no_allocation_after_warmup(t : T?) {
+    var flat : AlParser
+    al_open(flat, repeat("1 + 2 * 3 + ", 333) + "(4)")
+    t |> equal(length(flat.lexer.kinds), 2001)
+    t |> equal(al_count(flat, @@al_calc).value, 2335)
+    for (_ in range(3)) {
+        let r = al_count(flat, @@al_calc)
+        t |> equal(r.value, 2335)
+        t |> equal(r.blocks, 0ul)
+    }
+    var deep : AlParser
+    al_open(deep, repeat("(", 300) + "7" + repeat(")", 300))
+    let grow = al_count(deep, @@al_calc)
+    t |> equal(grow.value, 7)
+    t |> success(grow.blocks > 0ul, "a deeper input grows the kept stacks")
+    t |> equal(al_count(deep, @@al_calc).blocks, 0ul)
+    t |> equal(al_count(flat, @@al_calc).blocks, 0ul)
+    var bad : AlParser
+    al_open(bad, repeat("(", 200) + "1 + + 2")
+    al_count(bad, @@al_calc)
+    t |> success(bad.failed, "the parse fails at the second +")
+    let after = al_count(flat, @@al_calc)
+    t |> equal(after.value, 2335)
+    t |> success(!flat.failed, flat.err)
+    t |> equal(after.blocks, 0ul)
+    var reserved : AlParser
+    al_open(reserved, repeat("(", 290) + "7" + repeat(")", 290))
+    let first = al_count(reserved, @@al_reserved)
+    t |> equal(first.value, 7)
+    let again = al_count(reserved, @@al_reserved)
+    t |> equal(again.blocks, 0ul)
+    t |> equal(first.blocks, 0ul)
+}
+
+[test(description = "a parse started inside an action of a running parse of the same function grows stacks of its own: the outer parse's value is right, and the kept stacks are the outer ones, so the next parse no deeper than the outer allocates nothing; a nested parse that fails leaves the outer parse unharmed")]
+def test_reentrant_parse(t : T?) {
+    var p : AlParser
+    al_open(p, "2 * @ + 3")
+    p.nested = "(4 + 5) * 6"
+    t |> equal(al_count(p, @@al_calc).value, 111)
+    t |> success(!p.failed, p.err)
+    var flat : AlParser
+    al_open(flat, repeat("1 + ", 50) + "1")
+    t |> equal(al_count(flat, @@al_calc).value, 51)
+    al_open(p, "2 * @ + (3 * @)")
+    p.nested = "1 + + 2"
+    t |> equal(al_count(p, @@al_calc).value, -5)
+    t |> success(!p.failed, "a nested parse's failure is its own parser's")
+    p.nested = "8"
+    al_open(p, repeat("(", 60) + "@ + 1" + repeat(")", 60))
+    t |> equal(al_count(p, @@al_calc).value, 9)
+    var deep : AlParser
+    al_open(deep, repeat("(", 60) + "8 + 1" + repeat(")", 60))
+    t |> equal(al_count(deep, @@al_calc).blocks, 0ul)
 }
