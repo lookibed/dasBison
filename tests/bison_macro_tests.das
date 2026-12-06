@@ -1741,3 +1741,258 @@ def test_macro_errors(t : T?) {
     t |> has_issue(compile_issues("no_lexer.das", no_lexer),
                    "[bison] needs tokens = <the token enum> and lexer = <the scan function>")
 }
+
+var private rf_reads = 0
+var private rf_log : array<string>
+
+//! calc_lex, counting its calls
+def rf_lex(var lx : FlexLexer) : bool {
+    rf_reads++
+    return calc_lex(lx)
+}
+
+//! the reclassify hook of `rf_hooked`: logs its call, changes no kind
+def rf_retag(p : Parser) : int {
+    rf_log |> push("retag")
+    return p.lexer.tok.kind
+}
+
+// Items an action refuses: a range refuses a low end past its high end at its high end, `@4`; `*`
+// refuses 0 at the token's own position; `/` refuses 0 at the production's position; `^` with an
+// empty `opt` refuses at the empty production's position; `+` writes `p.failed` by hand, which no
+// check reads
+[bison(tokens = CTok, lexer = rf_lex)]
+def rf_most(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        rf_log |> push("num")
+        return text(p.lexer, t)
+    }
+    rule("item", "'(' NUM '-' NUM ')'") <| $(a, b : FlexToken) : string {
+        rf_log |> push("range")
+        if (to_int(text(p.lexer, a)) > to_int(text(p.lexer, b))) {
+            bison_refuse(p, "empty range", 4)
+        }
+        return "{text(p.lexer, a)}..{text(p.lexer, b)}"
+    }
+    rule("item", "'*' NUM") <| $(t : FlexToken) : string {
+        rf_log |> push("star")
+        p |> bison_refuse("no zero star", t.line, t.col) if (text(p.lexer, t) == "0")
+        return "*{text(p.lexer, t)}"
+    }
+    rule("item", "'/' NUM") <| $(t : FlexToken) : string {
+        rf_log |> push("slash")
+        bison_refuse(p, "no zero slash") if (text(p.lexer, t) == "0")
+        return "/{text(p.lexer, t)}"
+    }
+    rule("item", "'^' opt") <| $(o : string) => "^{o}"
+    rule("opt", "") <| $() : string {
+        rf_log |> push("opt")
+        bison_refuse(p, "empty opt")
+        return ""
+    }
+    rule("item", "'+' NUM") <| $(t : FlexToken) : string {
+        p.failed = true
+        return "+{text(p.lexer, t)}"
+    }
+    root("list")
+}
+
+[bison(tokens = CTok, lexer = rf_lex, default_reduction = "accepting")]
+def rf_accepting(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        rf_log |> push("num")
+        return text(p.lexer, t)
+    }
+    rule("item", "'(' NUM '-' NUM ')'") <| $(a, b : FlexToken) : string {
+        rf_log |> push("range")
+        if (to_int(text(p.lexer, a)) > to_int(text(p.lexer, b))) {
+            bison_refuse(p, "empty range", 4)
+        }
+        return "{text(p.lexer, a)}..{text(p.lexer, b)}"
+    }
+    rule("item", "'^' opt") <| $(o : string) => "^{o}"
+    rule("opt", "") <| $() : string {
+        rf_log |> push("opt")
+        bison_refuse(p, "empty opt")
+        return ""
+    }
+    root("list")
+}
+
+[bison(tokens = CTok, lexer = rf_lex, default_reduction = "accepting", reclassify = rf_retag)]
+def rf_hooked(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        rf_log |> push("num")
+        return text(p.lexer, t)
+    }
+    rule("item", "'(' NUM '-' NUM ')'") <| $(a, b : FlexToken) : string {
+        rf_log |> push("range")
+        if (to_int(text(p.lexer, a)) > to_int(text(p.lexer, b))) {
+            bison_refuse(p, "empty range", 4)
+        }
+        return "{text(p.lexer, a)}..{text(p.lexer, b)}"
+    }
+    root("list")
+}
+
+//! runs `parse` over `src` read as `calc.txt`: its value or the error, the actions and hook calls
+//! logged, and the lexer's calls
+def rf_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    rf_reads = 0
+    rf_log |> clear()
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let what = p.failed ? "{p.err} [{p.line}:{p.col}]" : v
+    return "{what} | {join(rf_log, " ")} | {rf_reads}"
+}
+
+[test(description = "an action refuses the parse with bison_refuse: its text at the right-hand side's symbol it names (@4), at a token's own position, or at the production's first symbol; no further action runs and no further token is read")]
+def test_action_refusal(t : T?) {
+    t |> equal(rf_run(@@rf_most, "1 (2-5) 3"), "1 2..5 3 | num range num | 8")
+    t |> equal(rf_run(@@rf_most, "1 (5-2) 3"), "calc.txt:1:6: empty range [1:6] | num range | 6")
+    t |> equal(rf_run(@@rf_most, "1 *0 3"), "calc.txt:1:4: no zero star [1:4] | num star | 3")
+    t |> equal(rf_run(@@rf_most, "1 /0 3"), "calc.txt:1:3: no zero slash [1:3] | num slash | 3")
+    t |> equal(rf_run(@@rf_most, "1 /2 3"), "1 /2 3 | num slash num | 5")
+}
+
+[test(description = "a refusal in a default-reduced arm comes before the next token is read under most, with no token held, and after it under accepting; an empty production refuses at the lexer's position with no token held and at the held token's with one")]
+def test_action_refusal_held(t : T?) {
+    t |> equal(rf_run(@@rf_most, "(5-2) 7"), "calc.txt:1:4: empty range [1:4] | range | 5")
+    t |> equal(rf_run(@@rf_accepting, "(5-2) 7"), "calc.txt:1:4: empty range [1:4] | range | 6")
+    t |> equal(rf_run(@@rf_most, "1 ^  7"), "calc.txt:1:4: empty opt [1:4] | num opt | 2")
+    t |> equal(rf_run(@@rf_accepting, "1 ^  7"), "calc.txt:1:6: empty opt [1:6] | num opt | 3")
+}
+
+[test(description = "only an action that calls bison_refuse is checked: an action that sets p.failed itself does not stop the parse; a refusing action stops the parse before the reclassify hook, which runs after the same action when it does not refuse")]
+def test_action_refusal_scope(t : T?) {
+    rf_reads = 0
+    rf_log |> clear()
+    var p : Parser
+    parser_open(p, "+1 2", "calc.txt")
+    t |> equal(rf_most(p), "+1 2")
+    t |> success(p.failed)
+    t |> equal(rf_run(@@rf_hooked, "(2-5) 7"), "2..5 7 | range retag retag num | 7")
+    t |> equal(rf_run(@@rf_hooked, "(5-2) 7"), "calc.txt:1:4: empty range [1:4] | range | 6")
+}
+
+var private oe_mode = ""
+var private oe_calls = 0
+
+//! the on_error hook of the `oe_*` grammars, by `oe_mode`: the end of input or `+` in place of the
+//! refused token, the stacks it was handed, the expected set by name, a position of its own, the
+//! default message, a substitution of the end of input forever
+[unused_argument(p)]
+def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    oe_calls++
+    if (oe_mode == "end" || oe_mode == "loop") {
+        return BisonAnswer(end_input = true)
+    } elif (oe_mode == "plus") {
+        return BisonAnswer(kind = '+')
+    } elif (oe_mode == "stacks") {
+        return BisonAnswer(text = "{r.name} read on {r.read_states} now {r.states}")
+    } elif (oe_mode == "expected") {
+        let want = join([for (x in invoke(expected)); r.names[x]], ", ")
+        return BisonAnswer(text = "unexpected {r.name}, expected one of: {want}")
+    } elif (oe_mode == "at") {
+        return BisonAnswer(text = "{r.name} at {r.line}:{r.col}", line = 9, col = 8)
+    }
+    return BisonAnswer()
+}
+
+// one expression and nothing after it, as the hook allows: `( 0 )` is refused by its action
+[bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook)]
+def oe_most(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("term", "'(' NUM ')'") <| $(n : FlexToken) : string {
+        bison_refuse(p, "zero in parentheses") if (text(p.lexer, n) == "0")
+        return text(p.lexer, n)
+    }
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, default_reduction = "consistent")]
+def oe_consistent(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, default_reduction = "accepting")]
+def oe_accepting(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+// A ::= B ::= A, the cycle of `reduce_loop`, with the hook
+[bison(tokens = LoopTok, lexer = loop_lex, on_error = oe_hook)]
+def oe_loop(var p : Parser) : int {
+    rule("A", "B") <| $(b : int) => b
+    rule("S", "B") <| $(b : int) => b
+    rule("B", "A")
+    rule("B", "X") <| $(x : FlexToken) => 1
+    root("S")
+}
+
+//! runs `parse` with the hook in `mode` over `src`: its value or error, the hook's calls, the
+//! lexer's calls and the text of the token the lexer holds
+def oe_run(parse : function<(var p : Parser) : string>; mode, src : string) : string {
+    oe_mode = mode
+    oe_calls = 0
+    rf_reads = 0
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let what = p.failed ? p.err : v
+    return "{what} | {oe_calls} | {rf_reads} | {text(p.lexer, p.lexer.tok)}"
+}
+
+[test(description = "on_error: the hook takes the end of input in place of a stray token after one root - the parse succeeds with the root's tree and the token stays the lexer's, unread past - under most, consistent and accepting, after default reduces or before them; an end of input the state refuses gives the default message")]
+def test_on_error_end(t : T?) {
+    for (parse in [@@oe_most, @@oe_consistent, @@oe_accepting]) {
+        t |> equal(oe_run(parse, "end", "1 + 2 ) 3"), "(1+2) | 1 | 4 | )")
+        t |> equal(oe_run(parse, "end", "1 * 2 ) 3"), "(1*2) | 1 | 4 | )")
+        t |> equal(oe_run(parse, "end", "1 + ) 3"), "{oe_run(parse, "", "1 + ) 3")}")
+    }
+    t |> equal(oe_run(@@oe_most, "", "1 + ) 3"), "calc.txt:1:5: unexpected ')', expected one of: NUM, '(' | 1 | 3 | )")
+}
+
+[test(description = "on_error: the hook's text and position replace the default message's; the expected set it asks for is the default message's; it is handed the stack the token was read on and the stack now - apart under most, which reduced on the token first; a kind it gives is the token's, shifted as that kind")]
+def test_on_error_answer(t : T?) {
+    t |> equal(oe_run(@@oe_most, "at", "1 2"), "calc.txt:9:8: NUM at 1:3 | 1 | 2 | 2")
+    t |> equal(oe_run(@@oe_most, "expected", "1 + )"), oe_run(@@oe_most, "", "1 + )"))
+    t |> equal(oe_run(@@oe_most, "expected", "1 2"), oe_run(@@oe_most, "", "1 2"))
+    t |> equal(oe_run(@@oe_most, "stacks", "1 )"), "calc.txt:1:3: ')' read on [ 0, 2] now [ 0, 1] | 1 | 2 | )")
+    t |> equal(oe_run(@@oe_accepting, "stacks", "1 )"), "calc.txt:1:3: token kind 41 read on [ 0, 3] now [ 0, 3] | 1 | 2 | )")
+    t |> equal(oe_run(@@oe_most, "plus", "1 ) 2"), "(1+2) | 1 | 4 | 2")
+}
+
+[test(description = "on_error: a substitution the reduce bound refuses is not taken - the hook that answers the end of input on every refusal is called once and the parse fails at the bound; the hook is not called for an action's refusal nor for a lexer error, whose texts pass through")]
+def test_on_error_bound(t : T?) {
+    oe_mode = "loop"
+    oe_calls = 0
+    var p : Parser
+    parser_open(p, "x")
+    t |> equal(oe_loop(p), 0)
+    t |> equal(p.err, "1:2: unexpected end of input, expected one of: ")
+    t |> equal(oe_calls, 1)
+    t |> equal(oe_run(@@oe_most, "end", "(0) 1"), "calc.txt:1:1: zero in parentheses | 0 | 3 | )")
+    t |> equal(oe_run(@@oe_most, "end", "1 + $"), "{oe_run(@@oe_most, "", "1 + $")}")
+    let lexed = oe_run(@@oe_most, "end", "1 + $")
+    t |> equal(oe_calls, 0)
+    t |> success(starts_with(lexed, "calc.txt:1:5: "), lexed)
+}

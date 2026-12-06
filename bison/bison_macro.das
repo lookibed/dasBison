@@ -29,6 +29,7 @@ struct private BisonRule {
     rhs : string
     action : ExprBlock?             //!< the action's block, null when the rule has none
     yields : bool                   //!< the action returns a value
+    refuses : bool                  //!< the action calls `bison_refuse`
 }
 
 struct private BisonSpec {
@@ -41,6 +42,8 @@ struct private BisonSpec {
     err : string
     err_site : Expression const?
     reclassify : string             //!< the `reclassify` hook's name, "" when absent
+    on_error : string               //!< the `on_error` hook's name, "" when absent
+    refuses : bool                  //!< some action calls `bison_refuse`
 }
 
 //! a failure the compile reports at the call it belongs to; the first one wins
@@ -88,6 +91,31 @@ def private block_yields(var blk : ExprBlock?) : bool {
     return yields
 }
 
+//! finds a call of `bison_refuse` anywhere in an action
+class private RefuseScan : AstVisitor {
+    found : bool
+    def override preVisitExprCall(expr : ExprCall?) {
+        let name = string(expr.name)
+        found ||= name == "bison_refuse" || ends_with(name, "::bison_refuse")
+    }
+}
+
+//! whether an action can refuse the parse: it calls `bison_refuse` itself
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def private block_refuses(var blk : ExprBlock?) : bool {
+    var scan = new RefuseScan()
+    make_visitor(*scan) $(adapter) {
+        for (s in blk.list) {
+            visit_expression(s, adapter)
+        }
+    }
+    let refuses = scan.found
+    unsafe {
+        delete scan
+    }
+    return refuses
+}
+
 def private const_string(e : Expression const?) : tuple<ok : bool; value : string> {
     return (ok = false, value = "") if (!(e is ExprConstString))
     return (ok = true, value = string((e as ExprConstString).value))
@@ -106,6 +134,8 @@ def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
     if (has_block) {
         r.action = call.arguments[2] |> unquote_block
         r.yields = block_yields(r.action)
+        r.refuses = block_refuses(r.action)
+        spec.refuses ||= r.refuses
     }
     spec.rules |> emplace(r)
 }
@@ -415,7 +445,7 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
 
 //! the reduce by production `i` (table production `i + 1`): pop its states and values, run the
 //! action or pass the one value on, push the result and the goto state
-def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, nrules : int;
+def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, nrules, eof : int;
                      g_goto : string; retag : array<ExpressionPtr>) : ExpressionPtr {
     let rl & = unsafe(spec.rules[i])
     let at = rl.site.at
@@ -430,7 +460,9 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     var head <- qmacro_block_to_array() {
         bison`states |> resize(length(bison`states) - $v(nrhs))
     }
-    var tail <- qmacro_block_to_array() {
+    var refusal <- make_refusal(spec, i, nrhs, eof)
+    var tail <- make_reduce_at(spec, nrhs, eof)
+    tail |> push_from <| qmacro_block_to_array() {
         bison`states |> push($i(g_goto)[bison`states[length(bison`states) - 1] * $v(nrules) + $v(lhs)])
     }
     if (rl.action != null) {
@@ -447,12 +479,39 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
         }
     }
     var then_blk = ((arm as ExprBlock).list[0] as ExprIfThenElse).if_true as ExprBlock
-    for (part in [head, pops, reduce, tail]) {
+    for (part in [head, pops, reduce, refusal, tail]) {
         for (e in part) {
             then_blk.list |> push(e)
         }
     }
     return arm
+}
+
+//! the check after production `i`'s action when the action calls `bison_refuse`: the parse stops
+//! with the action's text at its position; empty for an action that does not refuse
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def private make_refusal(spec : BisonSpec; i, nrhs, eof : int) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.rules[i].refuses)
+    let p = spec.param
+    return <- qmacro_block_to_array() {
+        if ($i(p).failed) {
+            bison_refused($i(p), bison`at, bison`depth, $v(nrhs), bison`term >= 0 && bison`term != $v(eof))
+            return <- bison`none
+        }
+    }
+}
+
+//! the positions after a reduce, kept only when some action refuses: the left-hand side's replaces
+//! its right-hand side's
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def private make_reduce_at(spec : BisonSpec; nrhs, eof : int) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.refuses)
+    let p = spec.param
+    return <- qmacro_block_to_array() {
+        bison_reduce_at(bison`at, bison`depth, $v(nrhs), $i(p), bison`term >= 0 && bison`term != $v(eof))
+    }
 }
 
 //! the driver's read with no lookahead held: the lexer's token through the kind map, its `false`
@@ -493,6 +552,81 @@ def private make_retag(p, hook, g_kind_terms : string; eof : int) : array<Expres
     }
 }
 
+//! the driver's refusal of the held token: the default message, or with an `on_error` hook the
+//! hook's answer - its text and position, or a terminal taken in place of the token
+[arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
+def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms : string) : array<ExpressionPtr> {
+    let p = spec.param
+    let f = spec.func_name
+    let g_action = "{f}`bison`action"
+    let g_goto = "{f}`bison`goto"
+    let g_lhs = "{f}`bison`lhs"
+    let g_len = "{f}`bison`len"
+    let g_defred = "{f}`bison`defred"
+    let g_no_default = "{f}`bison`no_default"
+    if (empty(spec.on_error)) {
+        return <- qmacro_block_to_array() {
+            bison_syntax_error($i(p), $i(g_names), bison`term, $v(t.eof),
+                               bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
+                                              $v(t.nterms), $v(t.nrules),
+                                              bison`states, bison`low, bison`saved))
+            return <- bison`none
+        }
+    }
+    let hook = spec.on_error
+    return <- qmacro_block_to_array() {
+        let bison`bound = bison`act != 0
+        var bison`ans = $c(hook)($i(p), bison_refusal($i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
+                                                     bison`states, bison`low, bison`saved),
+                                  $() : array<int> {
+            return <- bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                     bison`states, bison`low, bison`saved)
+        })
+        let bison`sub = bison`bound ? -1 : bison_substitute($i(g_kind_terms), $v(t.eof), bison`ans)
+        if (bison`sub >= 0 && bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms),
+                                           bison`top, bison`sub) != 0) {
+            if (bison`sub != $v(t.eof)) {
+                $i(p).lexer.tok.kind = bison`ans.kind
+            }
+            bison`term = bison`sub
+            continue
+        }
+        if (empty(bison`ans.text)) {
+            bison`ans.text = bison_default_text($i(p), $i(g_names), bison`term,
+                                                bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
+                                                               $v(t.nterms), $v(t.nrules),
+                                                               bison`states, bison`low, bison`saved))
+        }
+        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text)
+        return <- bison`none
+    }
+}
+
+//! the position stack's code, kept only when some action refuses: its declaration, the start
+//! state's entry and a shift's push
+struct private PositionCode {
+    decl : array<ExpressionPtr>
+    init : array<ExpressionPtr>
+    shift : array<ExpressionPtr>
+}
+
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def private make_positions(spec : BisonSpec) : PositionCode {
+    var none : PositionCode
+    return <- none if (!spec.refuses)
+    let p = spec.param
+    var decl <- qmacro_block_to_array() {
+        var bison`at : array<int2>
+    }
+    var init <- qmacro_block_to_array() {
+        bison`at |> push(int2(0, 0))
+    }
+    var shift <- qmacro_block_to_array() {
+        bison`at |> push(int2($i(p).lexer.tok.line, $i(p).lexer.tok.col))
+    }
+    return <- PositionCode(decl <- decl, init <- init, shift <- shift)
+}
+
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
@@ -505,7 +639,6 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let g_goto = "{f}`bison`goto"
     let g_kind_terms = "{f}`bison`kind_terms"
     let g_names = "{f}`bison`names"
-    let g_lhs = "{f}`bison`lhs"
     let g_len = "{f}`bison`len"
     let g_defred = "{f}`bison`defred"
     let g_defaulted = "{f}`bison`defaulted"
@@ -514,17 +647,21 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var stacks <- make_stacks(spec, vals, at)
     var checks <- make_type_checks(spec, g, vals)
     let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof)
-    var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, g_goto, retag)]
+    var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
     var rtype <- clone_type(result_type)
     var read <- make_read(p, lexer, g_kind_terms, t.eof)
+    var refused <- make_refused(spec, t, g_names, g_kind_terms)
     var head <- qmacro_block_to_array() {
         var bison`none : $t(rtype)
         var bison`states : array<int>
         var bison`toks : array<typedecl($i(p).lexer.tok) -const -&>
         var bison`saved : array<int>
     }
+    var positions <- make_positions(spec)
+    head |> push_from(positions.decl)
     var run <- qmacro_block_to_array() {
         bison`states |> push(0)
+        $b(positions.init)
         var bison`term = -1
         var bison`reduces = 0
         var bison`low = 0
@@ -542,6 +679,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
                 bison`states |> push(bison`act - 1)
                 bison`toks |> push($i(p).lexer.tok)
+                $b(positions.shift)
                 bison`term = -1
                 bison`reduces = 0
                 continue
@@ -551,11 +689,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 return <- bison`root
             }
             if (bison`act == 0 || bison`reduces >= $v(LR_MAX_REDUCES)) {
-                bison_syntax_error($i(p), $i(g_names), bison`term, $v(t.eof),
-                                   bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                  $v(t.nterms), $v(t.nrules),
-                                                  bison`states, bison`low, bison`saved))
-                return <- bison`none
+                $b(refused)
             }
             bison`reduces++
             let bison`prod = bison_reduce_prod(bison`act)
@@ -581,11 +715,13 @@ def private string_arg(args : AnnotationArgumentList; name, absent : string) : s
 }
 
 //! The annotation's arguments: the token enum, the lexer, `expected` and `expected_rr` (-1 when
-//! absent), `default_reduction` (`most` when absent) and the `reclassify` hook ("" when absent).
+//! absent), `default_reduction` (`most` when absent), the `reclassify` and `on_error` hooks ("" when
+//! absent).
 struct private BisonArgs {
     tokens : string
     lexer : string
     reclassify : string
+    on_error : string
     expected : int
     expected_rr : int
     default_reduction : DefaultReduction
@@ -597,12 +733,14 @@ struct private BisonArgs {
 def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     var ba = BisonArgs(tokens = string_arg(args, "tokens", ""),
                        lexer = string_arg(args, "lexer", ""),
-                       reclassify = string_arg(args, "reclassify", ""))
+                       reclassify = string_arg(args, "reclassify", ""),
+                       on_error = string_arg(args, "on_error", ""))
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
     let rr_arg = find_arg(args, "expected_rr")
     ba.expected_rr = rr_arg is tInt ? rr_arg as tInt : -1
     let hook_arg = find_arg(args, "reclassify")
+    let on_error_arg = find_arg(args, "on_error")
     if (empty(ba.tokens) || empty(ba.lexer)) {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
@@ -611,6 +749,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] expected_rr = N takes the number of reduce/reduce conflicts, an int of 0 or more"
     } elif (!(hook_arg is nothing) && empty(ba.reclassify)) {
         ba.err = "[bison] reclassify = fn names the function that re-decides the held token's kind"
+    } elif (!(on_error_arg is nothing) && empty(ba.on_error)) {
+        ba.err = "[bison] on_error = fn names the function that words a refused token's error"
     }
     let dr_arg = find_arg(args, "default_reduction")
     let dr = dr_arg is tString ? dr_arg as tString : ""
@@ -849,7 +989,7 @@ class BisonMacro : AstFunctionAnnotation {
             return false
         }
         var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name),
-                             reclassify = ba.reclassify)
+                             reclassify = ba.reclassify, on_error = ba.on_error)
         collect(spec, func.body as ExprBlock)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]
