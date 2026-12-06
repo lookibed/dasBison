@@ -66,6 +66,10 @@ def main() {
   `[bison(expected = N)]` is yacc's `%expect`: the grammar must have exactly `N` shift/reduce
   conflicts and no reduce/reduce one, or the compile fails with bison's counts
   (`expected 1 shift/reduce conflicts, found 2`) and the cells.
+- `[bison(default_reduction = "most")]` is bison's `%define lr.default-reduction`: `most` (the
+  default), `consistent` or `accepting`. Under `most` and `consistent` a state whose only action is
+  one reduce reduces without asking the lexer, so the action of a statement's last reduce runs
+  before the next token is scanned - a name it declares is seen by the lexer at that token.
 - A refused token sets `p.failed`, `p.line`, `p.col` and `p.err`
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.
@@ -101,7 +105,8 @@ expr : expr '+' expr          { $$ = $1 + $3 }
 ```
 
 - The header names the parser, its result type, the token enum and the lexer. Before `%rules`:
-  `%left` / `%right` / `%nonassoc`, `%expect N` (the annotation's `expected`), `%start NAME` (else the first rule is the root),
+  `%left` / `%right` / `%nonassoc`, `%expect N` (the annotation's `expected`),
+  `%define lr.default-reduction VALUE` (the annotation's `default_reduction`), `%start NAME` (else the first rule is the root),
   `%type <Type> names`. The text ends at `%%`.
 - `$n` is the n-th symbol of the right-hand side, quoted characters counted; reading one that
   carries no value is a compile error. `$$ = value` returns the rule's value. The root's type is the

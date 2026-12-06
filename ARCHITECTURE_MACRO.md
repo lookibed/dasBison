@@ -90,9 +90,13 @@ by themselves - another action of the rule, or a pass-through, against the stack
 
 The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
-terminal names, and the left-hand side and length of every production (`prod_columns`, the columns
-`lr_parse` hands `lr_expected` too) - each a `to_array_move` of a fixed array literal, the pattern
-dasFlex's tables use. The running program builds nothing; the macro module requires the core, the
+terminal names, the left-hand side and length of every production (`prod_columns`, the columns
+`lr_parse` hands `lr_expected` too), `defred` and `defaulted` - each a `to_array_move` of a fixed
+array literal, the pattern dasFlex's tables use - and `no_default`, the array of its cells made a
+set by `bison_cell_set`, since a literal of a set has no element type to write.
+`[bison(default_reduction = "most" | "consistent" | "accepting")]` is bison's `%define
+lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
+fails the compile. The running program builds nothing; the macro module requires the core, the
 user's module only `bison/bison_parser` through it.
 
 `[bison(expected = N)]` is yacc's `%expect N` with bison's counts: exactly `N` shift/reduce conflicts
@@ -112,16 +116,37 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack. With no lookahead held, it calls the
-lexer: a token's kind goes through the kind map to its terminal, the lexer's `false` becomes the
-`<end>` terminal, or a lexer error. It then reads the resolved `action` cell: a shift pushes the
-state and the token and drops the lookahead; accept pops the root's value and returns it; a
-reduce dispatches on the production by a chain of `if (prod == k) { ... continue }`, one arm per
+The function's body becomes one loop over one state stack. With no lookahead held and the top
+state `defaulted`, it reduces by `defred` without calling the lexer. Otherwise, with no lookahead
+held, it calls the lexer: a token's kind goes through the kind map to its terminal, the lexer's
+`false` becomes the `<end>` terminal, or a lexer error. It then takes the action through
+`bison_action` - `lr_action` over the emitted tables, the cell's action or the state's default
+reduce: a shift pushes the state and the token and drops the lookahead; accept pops the root's
+value and returns it; a reduce dispatches on the production by a chain of `if (prod == k) { ... continue }`, one arm per
 production, which pops the right-hand side's states and values (into locals, last symbol first,
 so the arguments never depend on evaluation order), calls the action function, pushes its result
 on the rule's stack and the goto state on the state stack. An if chain keeps every arm an
 ordinary block the interpreter and LLVM both take as written; the arms are as many as the
-grammar's productions. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`.
+grammar's productions. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
+at the bound in a defaulted state the driver reads a token, so the refusal names one and its
+expected set, where `lr_parse` reports no token.
+
+When an action runs, relative to the lexer:
+- An action of a reduce in a `defaulted` state runs before the lexer is asked for the next token.
+  Under `most` and `consistent` the action of a production whose state is consistent - a
+  statement's last reduce, typically - runs when the lexer has given exactly the tokens it
+  derives, so what it records (a declared name the lexer consults) decides how the next token is
+  classified. This is bison's `yydefault`, taken before `yylex`.
+- An action of a reduce in any other state runs with the next token already scanned: it is in
+  `p.lexer.tok`, and the lexer's state is past it.
+- An action may rely on its own values and on the effects of every action of the reduces before it;
+  whether the next token is scanned yet is a property of the state, so a grammar that needs an
+  effect seen by the next token reduces it in a consistent state.
+- Under `most` a token with no action in an inconsistent state is reduced on until a state with
+  no default refuses it, as in bison: the actions of those reduces have run when the parse fails.
+  The refused token, its position and the expected set are those of `accepting`
+  (`ARCHITECTURE.md#default-reductions`).
+- Under `accepting` every action runs after the next token is scanned.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
@@ -156,7 +181,8 @@ through the one back end - `grammar_from_text`, `build_lalr`, `resolve_precedenc
 driver - and both forms of a grammar give the same tables, values and errors.
 
 The declarations are `%left` / `%right` / `%nonassoc` (names as written, quoted characters
-included), `%expect N` (the annotation's `expected`), `%start NAME` (the root; without it the first
+included), `%expect N` (the annotation's `expected`), `%define lr.default-reduction VALUE` (the
+annotation's `default_reduction`; no other `%define` variable is read), `%start NAME` (the root; without it the first
 rule, as in yacc) and `%type <Type> names`; `//` and `/* */` on a declaration line comment it.
 Each declaration's call - a precedence call, `root` - goes on the declaration's own line. The line
 `%rules` separates them from the rules rather than yacc's inner `%%`: the text ends at the first `%%`, as every reader's does, so the formatter

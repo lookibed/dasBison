@@ -162,8 +162,8 @@ What moves, and what does not:
   three values; `LrParse.state` and the reductions before the refusal are what change.
 - An accepted sentence reduces the same productions in the same order under every value.
 
-The `[bison]` generated driver reads `action` alone: it reads a token before every action, as
-`lr_parse` does under `accepting`.
+The `[bison]` generated driver applies the same rule from the emitted `defred`, `defaulted` and
+`no_default`, through `bison_action`, which calls `lr_action` (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 ## The precedence layer {#precedence}
 

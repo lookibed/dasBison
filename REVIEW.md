@@ -36,8 +36,9 @@ the reduce chains from the stack, is a defect** (`ARCHITECTURE.md#driver`).
 
 **A diff that changes a cell of `action` or `no_default`, or `consistent`, after
 `set_default_reductions` without calling it again, or makes a driver read a token in a defaulted
-state with none held, or take a default reduction other than through `lr_action`, is a defect** -
-`defred`, `defaulted` and the rows go out of step, and a sentence parses to another tree
+state with none held below the reduce bound, or take a default reduction other than through
+`lr_action`, is a defect** - `defred`, `defaulted` and the rows go out of step, and a sentence
+parses to another tree
 (`ARCHITECTURE.md#default-reductions`).
 
 **A diff that makes `build_lalr` or anything it calls choose between the actions of a cell by
