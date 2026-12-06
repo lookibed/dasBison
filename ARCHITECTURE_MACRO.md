@@ -161,13 +161,17 @@ and skip the skeleton.
 
 ## The reclassify hook {#reclassify-hook}
 
-`[bison(reclassify = fn)]` names `def fn(var p : P) : int`, `P` the parser type: the hook re-decides
+`[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
 the kind of the token the driver holds after an action changed what that token means - a scope
 closed by the reduce of an `if` whose `else` check read the next token, a scope opened by an empty
 rule's action after the token past `{` was read. The held token is `p.lexer.tok`, where the lexer
-left it: its kind, text and position. The hook answers from them and from whatever scope state the
-parser and its lexer keep, without scanning: it takes the parser, not the lexer, because the
-scopes may live in either, and it returns a kind, so the call allocates nothing.
+left it: its kind, text and position. The hook reads them and whatever scope state the parser and
+its lexer keep, without scanning; it takes the parser, not the lexer, because the scopes may live
+in either. It changes nothing: its one effect is the kind it returns, and the call allocates
+nothing. The driver's own state - the state stack, the value stacks, the held terminal - is locals
+of the emitted function, not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
+the function's `var` parameter, so a `var` parameter compiles too; a hook that writes through it -
+the tests' hooks log their calls - must leave the lexer's position and `p.lexer.tok` alone.
 
 The call's moment is in the reduce arm (`make_retag`): after the action function returns and the
 goto state is pushed, before the arm's `continue`, in the arm of every production that has an
@@ -181,15 +185,24 @@ the lexer's position is not moved. A changed kind counts as a read for errors: t
 when it is refused, is reported with its last kind, and the expected set is the one of the stack
 on which the kind changed.
 
-Default reductions compose with it. A reduce taken on a held token by default - under `most`
-before the token is validated - runs its action, then the hook, and the new kind is validated in
-the state the reduce leads to; an action that ran with no token held needs no hook, since the
-scan comes after it. So a grammar whose actions keep the scopes and whose hook asks them gets the
-tree a lexer that knew every scope in advance gives, under each `default_reduction`.
+What the hook cannot undo is the choice already made: the reduce that ran the action was chosen on
+the token's OLD kind, and so was every reduce before it since the token was read. The tree is the
+one a lexer that knew the new kind from the start gives only when the old and the new kind take the
+same action in every state from the token's read to the hook's call. Under `most` a defaulted
+state reduces without looking at the token, so those reduces are the same for every kind; a state
+with more than one action, and every state under `accepting`, which reduces by default only on a
+kind it accepts, chooses on the held kind. `test_reclassify_error` shows
+the difference: a word the hook turns into ELSE after an `if`'s reduce is refused at its own
+position under `most`, the ELSE coming where the `if` is reduced already, while under `accepting`
+the word is re-decided while the `if` still takes an ELSE, so it is shifted as one and the next
+token is refused - the tree a lexer that read ELSE there would give. The C11 example relies on
+`most`: its scopes close in default reductions before the next token is read; under `accepting`,
+which reads that token first, the typedef-scope cases f6, f9 and f16 are refused.
 
 Without the argument `make_retag` emits nothing: the arms are the ones above, with no call and no
-branch. With it, each arm of an action production gains one comparison of the held terminal, and
-one call when a token is held.
+branch. With it, each arm of an action production gains two comparisons of the held terminal
+(`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison of the returned
+kind with the token's; a changed kind costs the kind map's lookup and the error-state reset.
 
 ## Parse errors {#macro-errors}
 

@@ -61,9 +61,10 @@ the same grammar.
 resolve LALR tables when the program runs is a defect** - the macro builds them at compile time
 and emits them as globals (`ARCHITECTURE_MACRO.md#compile-time-tables`).
 
-**A diff that lets `[bison]` compile a grammar whose conflicts are not the ones its `expected` names -
-that count of shift/reduce conflicts and no reduce/reduce one - or accept a grammar with no
-`expected` and a conflict yacc's default resolved without the compile warning, is a defect**
+**A diff that lets `[bison]` compile a grammar whose shift/reduce count is not its `expected` or
+whose reduce/reduce count is not its `expected_rr` (zero when only `expected` is given), or accept
+a grammar with a conflict no count names - any conflict without either, a shift/reduce one with
+only `expected_rr` - without the compile warning, is a defect**
 (`ARCHITECTURE_MACRO.md#compile-time-tables`).
 
 **A diff that lets a `[bison]` grammar name a symbol that is neither a rule nor a token, or give

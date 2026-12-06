@@ -1636,6 +1636,17 @@ def test_conflict_warning_reduce_reduce_only(t : T?) {
     t |> equal(hits, 1)
 }
 
+[test(description = "expected_rr alone, matching the grammar's reduce/reduce count, leaves its shift/reduce conflicts a warning: the dangling else with expected_rr = 0 compiles clean and logs the shift/reduce line")]
+def test_expected_rr_only_warns_shift_reduce(t : T?) {
+    let warning = "[bison] ifs: 1 shift/reduce, 0 reduce/reduce conflicts, resolved by default:\nState 4 conflicts: 1 shift/reduce\n"
+    var issues = ""
+    let hits = logged_hits("warn_rr_only.das:20: {warning}") $ {
+        issues = compile_issues("warn_rr_only.das", dangling_module("", ", expected_rr = 0"))
+    }
+    t |> equal(issues, "")
+    t |> equal(hits, 1)
+}
+
 //! the enum `tok_module`'s grammar reads `NUM` from
 let private TOK_ENUM = "enum Tok \{\n    NUM = 256\n\}\n"
 
