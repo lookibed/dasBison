@@ -40,6 +40,7 @@ struct private BisonSpec {
     root : string
     err : string
     err_site : Expression const?
+    reclassify : string             //!< the `reclassify` hook's name, "" when absent
 }
 
 //! a failure the compile reports at the call it belongs to; the first one wins
@@ -415,7 +416,7 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
 //! the reduce by production `i` (table production `i + 1`): pop its states and values, run the
 //! action or pass the one value on, push the result and the goto state
 def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, nrules : int;
-                     g_goto : string) : ExpressionPtr {
+                     g_goto : string; retag : array<ExpressionPtr>) : ExpressionPtr {
     let rl & = unsafe(spec.rules[i])
     let at = rl.site.at
     let prod & = unsafe(g.builder.prods[i])
@@ -431,6 +432,14 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     }
     var tail <- qmacro_block_to_array() {
         bison`states |> push($i(g_goto)[bison`states[length(bison`states) - 1] * $v(nrules) + $v(lhs)])
+    }
+    if (rl.action != null) {
+        tail |> reserve(length(tail) + length(retag) + 1)
+        for (e in retag) {
+            tail |> push <| clone_expression(e)
+        }
+    }
+    tail |> push <| qmacro_expr() {
         continue
     }
     var arm = qmacro_block() {
@@ -465,6 +474,25 @@ def private make_read(p, lexer, g_kind_terms : string; eof : int) : array<Expres
     }
 }
 
+//! the `reclassify` hook's call after an action: with a token held, the hook's kind becomes the
+//! token's and its terminal, and a changed kind counts as a read; empty when there is no hook
+[arch(at="../ARCHITECTURE_MACRO.md#reclassify-hook")]
+def private make_retag(p, hook, g_kind_terms : string; eof : int) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (empty(hook))
+    return <- qmacro_block_to_array() {
+        if (bison`term >= 0 && bison`term != $v(eof)) {
+            let bison`kind = $c(hook)($i(p))
+            if (bison`kind != $i(p).lexer.tok.kind) {
+                $i(p).lexer.tok.kind = bison`kind
+                bison`term = bison_terminal($i(g_kind_terms), bison`kind)
+                bison`low = length(bison`states)
+                bison`saved |> clear()
+            }
+        }
+    }
+}
+
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
@@ -485,7 +513,8 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let root_stack = stack_name(g.root)
     var stacks <- make_stacks(spec, vals, at)
     var checks <- make_type_checks(spec, g, vals)
-    var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, g_goto)]
+    let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof)
+    var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, g_goto, retag)]
     var rtype <- clone_type(result_type)
     var read <- make_read(p, lexer, g_kind_terms, t.eof)
     var head <- qmacro_block_to_array() {
@@ -551,12 +580,14 @@ def private string_arg(args : AnnotationArgumentList; name, absent : string) : s
     return arg is tString ? arg as tString : absent
 }
 
-//! The annotation's arguments: the token enum, the lexer, `expected` (-1 when absent) and
-//! `default_reduction` (`most` when absent).
+//! The annotation's arguments: the token enum, the lexer, `expected` and `expected_rr` (-1 when
+//! absent), `default_reduction` (`most` when absent) and the `reclassify` hook ("" when absent).
 struct private BisonArgs {
     tokens : string
     lexer : string
+    reclassify : string
     expected : int
+    expected_rr : int
     default_reduction : DefaultReduction
     err : string
 }
@@ -565,13 +596,21 @@ struct private BisonArgs {
 //! int of 0 or more
 def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     var ba = BisonArgs(tokens = string_arg(args, "tokens", ""),
-                       lexer = string_arg(args, "lexer", ""))
+                       lexer = string_arg(args, "lexer", ""),
+                       reclassify = string_arg(args, "reclassify", ""))
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
+    let rr_arg = find_arg(args, "expected_rr")
+    ba.expected_rr = rr_arg is tInt ? rr_arg as tInt : -1
+    let hook_arg = find_arg(args, "reclassify")
     if (empty(ba.tokens) || empty(ba.lexer)) {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
         ba.err = "[bison] expected = N takes the number of shift/reduce conflicts, an int of 0 or more"
+    } elif (!(rr_arg is nothing) && ba.expected_rr < 0) {
+        ba.err = "[bison] expected_rr = N takes the number of reduce/reduce conflicts, an int of 0 or more"
+    } elif (!(hook_arg is nothing) && empty(ba.reclassify)) {
+        ba.err = "[bison] reclassify = fn names the function that re-decides the held token's kind"
     }
     let dr_arg = find_arg(args, "default_reduction")
     let dr = dr_arg is tString ? dr_arg as tString : ""
@@ -697,13 +736,18 @@ def private bison_warning(msg : string; at : LineInfo) {
     }
 }
 
-//! the conflicts precedence left to yacc's default: an error at the function when `expected` (-1
-//! when absent) misses them, a warning when there is no `expected`
-def private check_conflicts(name : string; report : PrecReport; expected : int; at : LineInfo;
+//! the conflicts precedence left to yacc's default: an error at the function when `expected` or
+//! `expected_rr` (-1 when absent) misses them, a warning for the shift/reduce ones when there is no
+//! `expected`, for all of them when neither is given
+def private check_conflicts(name : string; report : PrecReport; expected, expected_rr : int; at : LineInfo;
                             var errors : das_string) : bool {
-    if (expected >= 0) {
-        let mismatch = conflict_mismatch(name, report, expected)
+    if (expected >= 0 || expected_rr >= 0) {
+        let mismatch = conflict_mismatch(name, report, expected, expected_rr)
         return fail_line(mismatch, at, errors) if (!empty(mismatch))
+        if (expected < 0) {
+            let warning = conflict_warning(name, report)
+            bison_warning(warning, at) if (report.shift_reduce > 0)
+        }
     } else {
         let warning = conflict_warning(name, report)
         bison_warning(warning, at) if (!empty(warning))
@@ -804,7 +848,8 @@ class BisonMacro : AstFunctionAnnotation {
             errors := tk.err
             return false
         }
-        var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name))
+        var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name),
+                             reclassify = ba.reclassify)
         collect(spec, func.body as ExprBlock)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]
@@ -822,7 +867,7 @@ class BisonMacro : AstFunctionAnnotation {
                              errors)
         }
         let res <- resolve_precedence(built, g.builder)
-        return false if (!check_conflicts(spec.func_name, res.report, ba.expected, func.at, errors))
+        return false if (!check_conflicts(spec.func_name, res.report, ba.expected, ba.expected_rr, func.at, errors))
         let vals <- plan_values(spec, g)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         if (!vals.rule_yields[g.root]) {

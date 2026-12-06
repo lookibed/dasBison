@@ -102,7 +102,11 @@ user's module only `bison/bison_parser` through it.
 `[bison(expected = N)]` is yacc's `%expect N` with bison's counts: exactly `N` shift/reduce conflicts
 and no reduce/reduce one, else a compile error at the function, `conflict_mismatch`'s `expected N
 shift/reduce conflicts, found M` and `expected 0 reduce/reduce conflicts, found K`, then the cells
-in `format_report`'s `bison -v` words. An `expected` that is not an int of 0 or more fails the
+in `format_report`'s `bison -v` words. `[bison(expected_rr = N)]` is bison's `%expect-rr N`: exactly
+`N` reduce/reduce conflicts, each resolved by the rule order (the production written first wins),
+else the same error with `expected N reduce/reduce conflicts, found K`; beside `expected` each count
+is checked against its own number, and alone it leaves shift/reduce conflicts to the warning below.
+An `expected` or `expected_rr` that is not an int of 0 or more fails the
 compile; `expect` is a reserved word, and annotation argument names accept only a few keywords.
 Without `expected`, a default-resolved conflict is `conflict_warning`'s compile warning, given the
 way the style lint gives findings. The lint's path is its caller's: its `[lint_macro]`, run in a
@@ -155,6 +159,38 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
+## The reclassify hook {#reclassify-hook}
+
+`[bison(reclassify = fn)]` names `def fn(var p : P) : int`, `P` the parser type: the hook re-decides
+the kind of the token the driver holds after an action changed what that token means - a scope
+closed by the reduce of an `if` whose `else` check read the next token, a scope opened by an empty
+rule's action after the token past `{` was read. The held token is `p.lexer.tok`, where the lexer
+left it: its kind, text and position. The hook answers from them and from whatever scope state the
+parser and its lexer keep, without scanning: it takes the parser, not the lexer, because the
+scopes may live in either, and it returns a kind, so the call allocates nothing.
+
+The call's moment is in the reduce arm (`make_retag`): after the action function returns and the
+goto state is pushed, before the arm's `continue`, in the arm of every production that has an
+action, when a token other than the end of input is held. With no token held there is nothing to
+re-decide - the action ran before the scan, so the lexer reads the next token with the action's
+effect in place - and a shift or a production with no action changes nothing a kind depends on;
+at the end of input there is no token. The hook's kind becomes `p.lexer.tok.kind` and, through the
+kind map, the held terminal, so the next turn of the loop takes the action of the state it is in
+on the new kind. Only the kind changes: the token's other fields stay as the lexer made them, and
+the lexer's position is not moved. A changed kind counts as a read for errors: the refused token,
+when it is refused, is reported with its last kind, and the expected set is the one of the stack
+on which the kind changed.
+
+Default reductions compose with it. A reduce taken on a held token by default - under `most`
+before the token is validated - runs its action, then the hook, and the new kind is validated in
+the state the reduce leads to; an action that ran with no token held needs no hook, since the
+scan comes after it. So a grammar whose actions keep the scopes and whose hook asks them gets the
+tree a lexer that knew every scope in advance gives, under each `default_reduction`.
+
+Without the argument `make_retag` emits nothing: the arms are the ones above, with no call and no
+branch. With it, each arm of an action production gains one comparison of the held terminal, and
+one call when a token is held.
+
 ## Parse errors {#macro-errors}
 
 A refused token - a zero cell, a kind the grammar does not know, the reduce bound - stops the
@@ -185,7 +221,7 @@ through the one back end - `grammar_from_text`, `build_lalr`, `resolve_precedenc
 driver - and both forms of a grammar give the same tables, values and errors.
 
 The declarations are `%left` / `%right` / `%nonassoc` (names as written, quoted characters
-included), `%expect N` (the annotation's `expected`), `%define lr.default-reduction VALUE` (the
+included), `%expect N` (the annotation's `expected`), `%expect-rr N` (its `expected_rr`), `%define lr.default-reduction VALUE` (the
 annotation's `default_reduction`; no other `%define` variable is read), `%start NAME` (the root; without it the first
 rule, as in yacc) and `%type <Type> names`; `//` and `/* */` on a declaration line comment it.
 Each declaration's call - a precedence call, `root` - goes on the declaration's own line. The line

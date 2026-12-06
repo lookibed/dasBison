@@ -107,7 +107,9 @@ first such rule; `err_rule` holds its name, so a front end places the error at t
 ## The driver {#driver}
 
 `lr_parse` runs one stack and takes the primary action of a cell (`action`, never `alt`), which is
-the shift in a shift/reduce cell - the dangling `else` binds to the inner `if`. Holding no
+the shift in a shift/reduce cell - the dangling `else` binds to the inner `if`. It runs no
+actions and its tokens' kinds are fixed, so re-deciding a held token's kind after an action is the
+`[bison]` driver's alone (`ARCHITECTURE_MACRO.md#reclassify-hook`). Holding no
 token, it takes `lr_no_read_action` - a defaulted state's reduce, below the reduce bound - and
 otherwise reads one; on a held token it takes the action through `lr_action`, so a default
 reduction applies on a token with no action of its own (`#default-reductions`). `LrParse.reads`
