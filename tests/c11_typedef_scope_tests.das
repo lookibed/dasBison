@@ -334,7 +334,9 @@ def test_knr_refusals(t : T?) {
         ("void g(a);", "1:8: a parameter list without types is only allowed in a function definition"),
         ("int (*h(a))(b) int a; \{ return 0; \}", "1:13: a parameter list without types is only allowed in a function definition"),
         ("void a(int (*f)(x, y));", "1:17: a parameter list without types is only allowed in a function definition"),
-        ("void a(void) \{ void g(x); \}", "1:23: a parameter list without types is only allowed in a function definition")
+        ("void a(void) \{ void g(x); \}", "1:23: a parameter list without types is only allowed in a function definition"),
+        ("void a(int f(x)) \{ \}", "1:14: a parameter list without types is only allowed in a function definition"),
+        ("int f(a) int (*a)(x); \{ return 0; \}", "1:19: a parameter list without types is only allowed in a function definition")
     ]
     for (c in refused) {
         t |> equal(parse_c11(c._0).err, c._1, c._0)
@@ -342,6 +344,7 @@ def test_knr_refusals(t : T?) {
     t |> success(parse_c11("int f(a) register int a; \{ return a; \}").accepted)
     t |> success(parse_c11("int f(a, b) int a; int b; \{ return a + b; \}").accepted)
     t |> success(parse_c11("void g();").accepted)
+    t |> success(parse_c11("int f(a) int (*a)(int x); \{ return 0; \}").accepted)
     t |> success(parse_c11("static int f(a) int a; \{ return a; \}").accepted)
     t |> success(parse_c11("int f(a) int a; \{ int b = a; static int c; return b + c; \}").accepted)
 }
