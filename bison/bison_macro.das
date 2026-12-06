@@ -45,6 +45,7 @@ struct private BisonSpec {
     on_error : string               //!< the `on_error` hook's name, "" when absent
     state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
+    positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
 }
 
 //! a failure the compile reports at the call it belongs to; the first one wins
@@ -503,21 +504,32 @@ def private make_refusal(spec : BisonSpec; i, nrhs, eof : int) : array<Expressio
     }
 }
 
-//! the positions after a reduce, kept only when some action refuses: the left-hand side's replaces
+//! the positions after a reduce, kept only with the position stack: the left-hand side's replaces
 //! its right-hand side's
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def private make_reduce_at(spec : BisonSpec; nrhs, eof : int) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
-    return <- none if (!spec.refuses)
+    return <- none if (!spec.positions)
     let p = spec.param
     return <- qmacro_block_to_array() {
         bison_reduce_at(bison`at, bison`depth, $v(nrhs), $i(p), bison`term >= 0 && bison`term != $v(eof))
     }
 }
 
+//! with the position stack, the clear of the read-time positions a new lookahead starts afresh
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def private make_clear_at(positions : bool) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!positions)
+    return <- qmacro_block_to_array() {
+        bison`saved_at |> clear()
+    }
+}
+
 //! the driver's read with no lookahead held: the lexer's token through the kind map, its `false`
 //! as the end of input or its error, and the read-time stack marked
-def private make_read(p, lexer, g_kind_terms : string; eof : int) : array<ExpressionPtr> {
+def private make_read(p, lexer, g_kind_terms : string; eof : int; positions : bool) : array<ExpressionPtr> {
+    var clear_at <- make_clear_at(positions)
     return <- qmacro_block_to_array() {
         if (bison`term == -1) {
             if ($c(lexer)($i(p).lexer)) {
@@ -530,6 +542,7 @@ def private make_read(p, lexer, g_kind_terms : string; eof : int) : array<Expres
             }
             bison`low = length(bison`states)
             bison`saved |> clear()
+            $b(clear_at)
         }
     }
 }
@@ -537,9 +550,10 @@ def private make_read(p, lexer, g_kind_terms : string; eof : int) : array<Expres
 //! the `reclassify` hook's call after an action: with a token held, the hook's kind becomes the
 //! token's and its terminal, and a changed kind counts as a read; empty when there is no hook
 [arch(at="../ARCHITECTURE_MACRO.md#reclassify-hook")]
-def private make_retag(p, hook, g_kind_terms : string; eof : int) : array<ExpressionPtr> {
+def private make_retag(p, hook, g_kind_terms : string; eof : int; positions : bool) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (empty(hook))
+    var clear_at <- make_clear_at(positions)
     return <- qmacro_block_to_array() {
         if (bison`term >= 0 && bison`term != $v(eof)) {
             let bison`kind = $c(hook)($i(p))
@@ -548,6 +562,7 @@ def private make_retag(p, hook, g_kind_terms : string; eof : int) : array<Expres
                 bison`term = bison_terminal($i(g_kind_terms), bison`kind)
                 bison`low = length(bison`states)
                 bison`saved |> clear()
+                $b(clear_at)
             }
         }
     }
@@ -575,10 +590,13 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
     }
     let hook = spec.on_error
+    var read_at = (spec.positions
+        ? qmacro(bison_at_read(bison`at, bison`low, bison`saved_at))
+        : qmacro(bison_no_positions()))
     return <- qmacro_block_to_array() {
         let bison`bound = bison`act != 0
         var bison`ans = $c(hook)($i(p), bison_refusal($i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
-                                                     bison`states, bison`low, bison`saved),
+                                                     bison`states, bison`low, bison`saved, $e(read_at)),
                                   $() : array<int> {
             return <- bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                      bison`states, bison`low, bison`saved)
@@ -603,21 +621,23 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     }
 }
 
-//! the position stack's code, kept only when some action refuses: its declaration, the start
-//! state's entry and a shift's push
+//! the position stack's code, kept only when some action refuses or `positions = true`: its
+//! declarations, the start state's entry, a shift's push, and the read-time positions a reduce removes kept
 struct private PositionCode {
     decl : array<ExpressionPtr>
     init : array<ExpressionPtr>
     shift : array<ExpressionPtr>
+    keep : array<ExpressionPtr>
 }
 
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
-    return <- none if (!spec.refuses)
+    return <- none if (!spec.positions)
     let p = spec.param
     var decl <- qmacro_block_to_array() {
         var bison`at : array<int2>
+        var bison`saved_at : array<int2>
     }
     var init <- qmacro_block_to_array() {
         bison`at |> push(int2(0, 0))
@@ -625,7 +645,10 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var shift <- qmacro_block_to_array() {
         bison`at |> push(int2($i(p).lexer.tok.line, $i(p).lexer.tok.col))
     }
-    return <- PositionCode(decl <- decl, init <- init, shift <- shift)
+    var keep <- qmacro_block_to_array() {
+        bison_keep_popped_at(bison`at, bison`low, bison`saved_at, bison`depth)
+    }
+    return <- PositionCode(decl <- decl, init <- init, shift <- shift, keep <- keep)
 }
 
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
@@ -647,10 +670,11 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let root_stack = stack_name(g.root)
     var stacks <- make_stacks(spec, vals, at)
     var checks <- make_type_checks(spec, g, vals)
-    let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof)
+    var positions <- make_positions(spec)
+    let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof, spec.positions)
     var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
     var rtype <- clone_type(result_type)
-    var read <- make_read(p, lexer, g_kind_terms, t.eof)
+    var read <- make_read(p, lexer, g_kind_terms, t.eof, spec.positions)
     var refused <- make_refused(spec, t, g_names, g_kind_terms)
     var head <- qmacro_block_to_array() {
         var bison`none : $t(rtype)
@@ -658,7 +682,6 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`toks : array<typedecl($i(p).lexer.tok) -const -&>
         var bison`saved : array<int>
     }
-    var positions <- make_positions(spec)
     head |> push_from(positions.decl)
     var run <- qmacro_block_to_array() {
         bison`states |> push(0)
@@ -695,6 +718,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             bison`reduces++
             let bison`prod = bison_reduce_prod(bison`act)
             let bison`depth = length(bison`states) - $i(g_len)[bison`prod]
+            $b(positions.keep)
             bison_keep_popped(bison`states, bison`low, bison`saved, bison`depth)
             $b(arms)
         }
@@ -724,6 +748,7 @@ struct private BisonArgs {
     reclassify : string
     on_error : string
     state_items : string
+    positions : bool
     expected : int
     expected_rr : int
     default_reduction : DefaultReduction
@@ -745,6 +770,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     let hook_arg = find_arg(args, "reclassify")
     let on_error_arg = find_arg(args, "on_error")
     let items_arg = find_arg(args, "state_items")
+    let positions_arg = find_arg(args, "positions")
+    ba.positions = positions_arg is tBool && positions_arg as tBool
     if (empty(ba.tokens) || empty(ba.lexer)) {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
@@ -757,6 +784,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] on_error = fn names the function that words a refused token's error"
     } elif (!(items_arg is nothing) && empty(ba.state_items)) {
         ba.err = "[bison] state_items = \"name\" names the global the state -> kernel items table is emitted as"
+    } elif (!(positions_arg is nothing) && !(positions_arg is tBool)) {
+        ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook"
     }
     let dr_arg = find_arg(args, "default_reduction")
     let dr = dr_arg is tString ? dr_arg as tString : ""
@@ -1006,6 +1035,7 @@ class BisonMacro : AstFunctionAnnotation {
         var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name),
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
+        spec.positions = spec.refuses || ba.positions
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]
         var g <- grammar_from_text(text_rules, spec.precs, spec.root, tk.by_name)

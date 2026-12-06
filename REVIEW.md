@@ -88,8 +88,9 @@ name or an expected set other than the refused token's, the grammar's names, and
 set, or return without setting `failed`, is a defect** (`ARCHITECTURE_ERRORS.md#macro-errors`).
 
 **A diff that makes the `[bison]` driver of a grammar no action of which calls `bison_refuse`, or
-of one without `on_error`, emit code for the feature it lacks is a defect** - both cost nothing
-where unused (`ARCHITECTURE_ERRORS.md#action-refusal`, `ARCHITECTURE_ERRORS.md#error-hook`).
+of one without `on_error` or `positions = true`, emit code for the feature it lacks is a defect** -
+each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
+`ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a

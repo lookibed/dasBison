@@ -137,6 +137,16 @@ struct BisonRefusal {
     read_states : array<int>        //!< the state stack the token was read on
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
+    read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty without the position stack
+}
+
+//! The position (line, col) of the symbol at `depth` of the read-time stack, 0 the top - the symbol
+//! the top of `read_states` was entered on, just below the refused token; `int2(-1, -1)` past the
+//! stack's symbols or without the position stack.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def bison_position_at(r : BisonRefusal; depth : int) : int2 {
+    let i = length(r.read_positions) - 1 - depth
+    return i >= 1 && depth >= 0 ? r.read_positions[i] : int2(-1, -1)
 }
 
 //! The `on_error` hook's answer: the error's text and position, or a terminal the refused token is
@@ -152,13 +162,13 @@ struct BisonAnswer {
 //! The refusal the `on_error` hook is handed.
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def bison_refusal(p : auto; names : array<string>; term, eof : int; bound : bool;
-                  states : array<int>; low : int; saved : array<int>) : BisonRefusal {
+                  states : array<int>; low : int; saved : array<int>; read_at : array<int2>) : BisonRefusal {
     let at_end = term == eof
     return <- BisonRefusal(term = term, eof = eof, name = bison_term_name(p, names, term),
                            line = at_end ? p.lexer.line : p.lexer.tok.line,
                            col = at_end ? p.lexer.col : p.lexer.tok.col, bound = bound,
                            read_states <- lr_stack_at_read(states, low, saved),
-                           states := states, names := names)
+                           states := states, names := names, read_positions := read_at)
 }
 
 //! The terminal the hook's answer substitutes for the refused token: `eof` for the end of input,
@@ -205,6 +215,38 @@ def bison_reduce_at(var at : array<int2>; depth, nrhs : int; p : auto; held : bo
     let pos = bison_rhs_at(at, depth, nrhs, 0, p, held)
     at |> resize(depth)
     at |> push(pos)
+}
+
+//! Before a reduce cuts the position stack to `depth`: the positions the token was read on that the
+//! cut removes go to `saved`, as `bison_keep_popped` does for the states.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def bison_keep_popped_at(at : array<int2>; low : int; var saved : array<int2>; depth : int) {
+    var i = low
+    while (i > depth) {
+        i--
+        saved |> push(at[i])
+    }
+}
+
+//! The position stack as it stood when the current token was read: `at[0 .. low)`, then the
+//! positions `bison_keep_popped_at` saved, in stack order.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def bison_at_read(at : array<int2>; low : int; saved : array<int2>) : array<int2> {
+    var out : array<int2>
+    out |> reserve(low + length(saved))
+    for (i in range(low)) {
+        out |> push(at[i])
+    }
+    for (k in range(length(saved))) {
+        out |> push(saved[length(saved) - 1 - k])
+    }
+    return <- out
+}
+
+//! The read-time positions of a driver that keeps no position stack: none.
+def bison_no_positions() : array<int2> {
+    var out : array<int2>
+    return <- out
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.

@@ -2023,3 +2023,178 @@ def test_state_items_hook(t : T?) {
     t |> equal(oe_run(@@si_paren, "", "( 1 2"), "calc.txt:1:5: while parsing term: term ::= '(' expr . ')'; expr ::= expr . '+' term | 1 | 3 | 2")
     t |> equal(si_items[0], ["<start> ::= . expr"])
 }
+
+[flex]
+def ps_scan(var lx : FlexLexer) : bool {
+    rule("[0-9]+") {
+        lx |> emit(CTok.NUM)
+    }
+    rule("[\\-+*();\{\}]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule("[ \\t\\r\\n]+") {
+    }
+}
+
+//! ps_scan, recording before each scan where the token it returned before ended: `prev_end` the
+//! input offset past its last byte, `prev_end_line` its line
+def ps_lex(var lx : FlexLexer) : bool {
+    lx.prev_end = lx.tok.start + lx.tok.len
+    lx.prev_end_line = lx.tok.line
+    return ps_scan(lx)
+}
+
+//! the column just past the token before the current one, from the offset `ps_lex` recorded
+def ps_end_col(lx : FlexLexer) : int {
+    var start = lx.prev_end
+    while (start > 0 && int(lx.bytes[start - 1]) != '\n') {
+        start--
+    }
+    return lx.prev_end - start + 1
+}
+
+//! whether state `s` was entered on symbol `sym`: its kernel items have the dot right after it
+def ps_entered_on(s : int; sym : string) : bool {
+    let i = find_index_if(ps_items[s]) $(it) => find(it, "{sym} .") >= 0
+    return i >= 0
+}
+
+//! the depth of the read-time stack's unclosed `opener`: walking down from the top, the first state
+//! entered on it that no state entered on `closer` above it closes - the read-time stack still holds
+//! the constructs the refused token's reduces closed; -1 if none
+def ps_opener_depth(r : BisonRefusal; opener, closer : string) : int {
+    let n = length(r.read_states)
+    var closed = 0
+    for (d in range(n)) {
+        let s = r.read_states[n - 1 - d]
+        if (ps_entered_on(s, closer)) {
+            closed++
+        } elif (ps_entered_on(s, opener)) {
+            return d if (closed == 0)
+            closed--
+        }
+    }
+    return -1
+}
+
+//! the on_error hook of the `ps_*` grammars, clang's way: a missing closer names its opener's
+//! position, a missing `;` is reported just past the token before the refused one
+def ps_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let want <- [for (x in invoke(expected)); r.names[x]]
+    for (pair in [("')'", "'('"), ("'\}'", "'\{'")]) {
+        continue if (find_index(want, pair._0) < 0)
+        let at = bison_position_at(r, ps_opener_depth(r, pair._1, pair._0))
+        return BisonAnswer(text = "expected {pair._0} to match {pair._1} at {at.x}:{at.y}")
+    }
+    if (find_index(want, "';'") >= 0) {
+        return BisonAnswer(text = "expected ';' after expression", line = p.lexer.prev_end_line,
+                           col = ps_end_col(p.lexer))
+    }
+    return BisonAnswer()
+}
+
+[bison(tokens = CTok, lexer = ps_lex, on_error = ps_hook, state_items = "ps_items", positions = true)]
+def ps_most(var p : Parser) : string {
+    rule("prog", "stmts") <| $(a : string) => a
+    rule("stmts", "stmt") <| $(a : string) => a
+    rule("stmts", "stmts stmt") <| $(a, b : string) => "{a} {b}"
+    rule("stmt", "expr ';'") <| $(e : string) => "{e};"
+    rule("stmt", "'\{' stmts '\}'") <| $(a : string) => "\{{a}\}"
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' factor") <| $(a, b : string) => "({a}*{b})"
+    rule("term", "factor") <| $(a : string) => a
+    rule("factor", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("factor", "'(' expr ')'") <| $(e : string) => e
+    root("prog")
+}
+
+[bison(tokens = CTok, lexer = ps_lex, on_error = ps_hook, positions = true, default_reduction = "consistent")]
+def ps_consistent(var p : Parser) : string {
+    rule("prog", "stmts") <| $(a : string) => a
+    rule("stmts", "stmt") <| $(a : string) => a
+    rule("stmts", "stmts stmt") <| $(a, b : string) => "{a} {b}"
+    rule("stmt", "expr ';'") <| $(e : string) => "{e};"
+    rule("stmt", "'\{' stmts '\}'") <| $(a : string) => "\{{a}\}"
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' factor") <| $(a, b : string) => "({a}*{b})"
+    rule("term", "factor") <| $(a : string) => a
+    rule("factor", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("factor", "'(' expr ')'") <| $(e : string) => e
+    root("prog")
+}
+
+[bison(tokens = CTok, lexer = ps_lex, on_error = ps_hook, positions = true, default_reduction = "accepting")]
+def ps_accepting(var p : Parser) : string {
+    rule("prog", "stmts") <| $(a : string) => a
+    rule("stmts", "stmt") <| $(a : string) => a
+    rule("stmts", "stmts stmt") <| $(a, b : string) => "{a} {b}"
+    rule("stmt", "expr ';'") <| $(e : string) => "{e};"
+    rule("stmt", "'\{' stmts '\}'") <| $(a : string) => "\{{a}\}"
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' factor") <| $(a, b : string) => "({a}*{b})"
+    rule("term", "factor") <| $(a : string) => a
+    rule("factor", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("factor", "'(' expr ')'") <| $(e : string) => e
+    root("prog")
+}
+
+// the same grammar and hook without positions = true: no position stack
+[bison(tokens = CTok, lexer = ps_lex, on_error = ps_hook)]
+def ps_plain(var p : Parser) : string {
+    rule("prog", "stmts") <| $(a : string) => a
+    rule("stmts", "stmt") <| $(a : string) => a
+    rule("stmts", "stmts stmt") <| $(a, b : string) => "{a} {b}"
+    rule("stmt", "expr ';'") <| $(e : string) => "{e};"
+    rule("stmt", "'\{' stmts '\}'") <| $(a : string) => "\{{a}\}"
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' factor") <| $(a, b : string) => "({a}*{b})"
+    rule("term", "factor") <| $(a : string) => a
+    rule("factor", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("factor", "'(' expr ')'") <| $(e : string) => e
+    root("prog")
+}
+
+//! runs `parse` over `src` read as `s.c`: its value or its error
+def ps_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "s.c")
+    let v = invoke(parse, p)
+    return p.failed ? p.err : v
+}
+
+[test(description = "stack positions: an unclosed parenthesis is reported at the refused token with the position of the right opener from the read-time stack - the same under most, which reduced on the token first, consistent and accepting; an unclosed block's opener many reduces back; a hook of a grammar that keeps no position stack gets none")]
+def test_stack_positions(t : T?) {
+    let nested = "1 + ( 2 * ( 3 + 4 ) + 5 ;"
+    let unclosed = "\{ 1 ;\n  \{ 2 ; \}\n  3 * ( 4 ) ;"
+    for (parse in [@@ps_most, @@ps_consistent, @@ps_accepting]) {
+        t |> equal(ps_run(parse, nested), "s.c:1:25: expected ')' to match '(' at 1:5")
+        t |> equal(ps_run(parse, unclosed), "s.c:3:14: expected '\}' to match '\{' at 1:1")
+        t |> equal(ps_run(parse, "\{ 1 ; \} ( 2 * ( 3 ) ;"), "s.c:1:21: expected ')' to match '(' at 1:9")
+        t |> equal(ps_run(parse, "\{ 1 ; \} \{ 2 ; ( 3 ) ; \{ 4 ; \}"), "s.c:1:30: expected '\}' to match '\{' at 1:9")
+        t |> equal(ps_run(parse, "1 ; \{ ( 2 ) ; \} 3 * 4 ;"), "1; \{2;\} (3*4);")
+    }
+    t |> equal(ps_run(@@ps_plain, nested), "s.c:1:25: expected ')' to match '(' at -1:-1")
+}
+
+[test(description = "stack positions: bison_position_at counts depth from the read-time stack's top, 0 the symbol just below the refused token; the start state's entry, a negative depth, a depth past the stack and a refusal without positions answer int2(-1, -1)")]
+def test_position_at(t : T?) {
+    let r = BisonRefusal(read_states <- [0, 3, 7], read_positions <- [int2(0, 0), int2(1, 1), int2(2, 5)])
+    t |> equal(bison_position_at(r, 0), int2(2, 5))
+    t |> equal(bison_position_at(r, 1), int2(1, 1))
+    t |> equal(bison_position_at(r, 2), int2(-1, -1))
+    t |> equal(bison_position_at(r, -1), int2(-1, -1))
+    t |> equal(bison_position_at(r, 9), int2(-1, -1))
+    t |> equal(bison_position_at(BisonRefusal(read_states <- [0, 3]), 0), int2(-1, -1))
+}
+
+[test(description = "the previous token's end is the lexer's: a lexer that records where the token before the current one ended lets the hook report a missing ';' just past the expression, on the line before the refused token too")]
+def test_previous_token_end(t : T?) {
+    for (parse in [@@ps_most, @@ps_accepting, @@ps_plain]) {
+        t |> equal(ps_run(parse, "1 + 2 3 ;"), "s.c:1:6: expected ';' after expression")
+        t |> equal(ps_run(parse, "1 ;\n  (4 * 5)\n3 ;"), "s.c:2:10: expected ';' after expression")
+    }
+}

@@ -89,7 +89,8 @@ def main() {
   for it.
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
-  and the stack now, and the expected set when it asks; it answers a text and a position, or the
+  (its symbols' positions too with `positions = true`) and the stack now, and the expected set
+  when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok` - or another kind for it. Not called for a lexer error or an action's refusal.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct

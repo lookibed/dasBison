@@ -46,15 +46,15 @@ of the symbol before it, which the lexer contract does not carry, so the next to
 in for it.
 
 Actions read positions through the tokens they take as arguments (a named token's `line` and `col`);
-a rule's value or a quoted character carries none, which is what `k` reaches. The driver keeps the
-positions on a stack of `int2` beside the state stack - one push per shift, a resize and a push per
-reduce - only when some action of the grammar calls `bison_refuse`: the macro finds the call in the
+a rule's value or a quoted character carries none, which is what `k` reaches. `k` reads the position
+stack (`#stack-positions`), which the driver keeps whenever some action of the grammar calls
+`bison_refuse`: the macro finds the call in the
 action's body before inference (`block_refuses`), by its name, in nested blocks too. The check
 after the action - `p.failed`, then `bison_refused` - goes only in the arms of the actions that
 call it. A grammar no action of which calls it gets neither the stack nor a check, so its driver
 is the one without the feature. An action that writes `p.failed` itself, or calls a function that
-calls `bison_refuse`, is not seen: the parse goes on. With the feature, the hot loop gains a push
-per shift and a resize and push per reduce, and each refusing arm one `p.failed` test.
+calls `bison_refuse`, is not seen: the parse goes on. With the feature, the hot loop gains the
+position stack's work and each refusing arm one `p.failed` test.
 
 ## The `on_error` hook {#error-hook}
 
@@ -70,10 +70,11 @@ words them.
 the default message, the default position (the token's; the lexer's at the end of input), whether
 the reduce bound refused it, every terminal's name, and two state stacks: `read_states`, the stack
 the token was read on (`lr_stack_at_read`, the one the expected set is computed from), and `states`,
-the stack now. They differ under `most` when the token was reduced on in a state with a default
-before a state with none refused it; the read-time stack shows the construct the token ended. The
-token itself, its text and anything the lexer keeps - a previous token's end, if the lexer records
-it - are `p.lexer`'s: the driver keeps no previous token, as that would cost a copy per shift.
+the stack now. They differ when the token was reduced on before a state refused it - under `most`
+in a state with a default, under every mode on a cell; the read-time stack shows the construct the
+token ended. `read_positions` are the positions of the read-time stack's symbols when the driver
+keeps them (`#stack-positions`). The token itself, its text and anything the lexer keeps are
+`p.lexer`'s.
 `expected` computes the expected set, the default message's, only when the hook invokes it.
 
 The answer is a text, with `""` the default message's; a position, `line` -1 the default one; and
@@ -90,3 +91,31 @@ none is taken: a hook that answers a substitution on every refusal cannot loop.
 
 Without the argument the refusal is the one call of `bison_syntax_error`, as before: the hook adds
 nothing to the driver, and with it nothing outside the refusal's branch.
+
+## Positions of the stack's symbols {#stack-positions}
+
+The driver keeps a position stack - an `int2` (line, col) per state-stack entry, the start state's
+`(0, 0)` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
+either it keeps none and its driver is the one without the feature. A shift pushes the token's
+position; a reduce replaces the right-hand side's positions with the production's (its first
+symbol's, an empty one's as `#action-refusal` gives it). Like the states, the positions the
+reduces after a read remove below the read-time top are kept (`bison_keep_popped_at`) and cleared
+when a new token is held, so the stack the token was read on is whole at a refusal under every
+default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
+triggered still has its position. The hot loop gains a push per shift, and per reduce a resize, a
+push and the keep's comparison.
+
+`BisonRefusal.read_positions` (`bison_at_read`) lies beside `read_states`: entry `i` is the
+position of the symbol the state `read_states[i]` was entered on. `bison_position_at(r, d)` reads
+it by depth, 0 the top - the symbol just below the refused token - and answers `int2(-1, -1)` for
+the start state's entry, a depth past the stack, a negative one, or a driver without positions. A
+kernel item `X ::= a b . c` of the state at depth 0 puts `b` at depth 0 and `a` at depth 1: a
+symbol `j` places before the dot lies at depth `j - 1`. Under `accepting`, and on a cell under
+every mode, the read-time stack still holds the constructs the refused token closed, so a hook
+looking for an unclosed opener skips each one a closer above it closes. The copy is made on the
+refusal only, once per hook call.
+
+The end of the token before the refused one is the lexer's to keep: the driver never holds two
+tokens, and a copy per shift would be paid by every parse for the error path. A lexer that records,
+before each scan, where the token it returned last ended (dasFlex's `prev_end`, `prev_end_line`)
+gives a hook the position clang reports `expected ';' after expression` at, through `p.lexer`.
