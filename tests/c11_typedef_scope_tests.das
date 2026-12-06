@@ -202,3 +202,22 @@ def test_unbalanced_refused(t : T?) {
         t |> success(!r.accepted && find(r.err, "unexpected") >= 0, src)
     }
 }
+
+[test(description = "a declaration list after a declarator is refused unless the declarator's own list is an identifier list, as clang refuses it: after a parameter-type list, a returned function type's list, an empty list and a non-function declarator; a K&R list is accepted, a declaration list naming a parameter the list lacks is accepted (clang refuses it)")]
+def test_knr_declaration_list(t : T?) {
+    let refused = [
+        ("typedef int T;\nint (*k(T))(int U) int T; \{ return 0; \}", "2:20"),
+        ("typedef int T;\nint f(T) int T; \{ return 0; \}", "2:10"),
+        ("int f(int a) int a; \{ return a; \}", "1:14"),
+        ("int x int y; \{ \}", "1:7"),
+        ("int f() int a; \{ return 0; \}", "1:9")
+    ]
+    for (c in refused) {
+        let r = parse_c11(c._0)
+        t |> equal(r.err, "{c._1}: a declaration list follows a declarator without an identifier list", c._0)
+    }
+    t |> success(parse_c11("int f(a, b) int a; int b; \{ return a + b; \}").accepted)
+    t |> success(!parse_c11("int f(a) int a; \{ return a; \} int x int y; \{ \}").accepted)
+    t |> success(parse_c11("int f(a) int b; \{ return 0; \}").accepted)
+    t |> success(!parse_c11("typedef int T;\nint g(a, T) int a; \{ return a; \}").accepted)
+}

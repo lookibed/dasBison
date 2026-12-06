@@ -69,6 +69,7 @@ struct C11Parser : ParserStatus {
     lexer : C11Lexer
     specifiers : array<bool>
     typedefs : int
+    knr_list : bool                 //!< the last file-level declarator's own list is an identifier list
 }
 
 //! The outcome of one parse: accepted or the error, external declarations and typedef names seen.
@@ -222,9 +223,13 @@ def private end_declaration(var p : C11Parser) {
     p.lexer.armed = false
 }
 
-//! the declarator just reduced, with `=` held: an init-declarator, whose name is in scope from the
-//! end of the declarator, before its initializer
+//! the declarator just reduced: at file level it says whether a declaration list may follow; with
+//! `=` held, an init-declarator, whose name is in scope from the end of the declarator, before its
+//! initializer
 def private declare_initialized(var p : C11Parser; name : string) {
+    if (length(p.specifiers) == 1 && length(p.lexer.nests) == 1) {
+        p.knr_list = p.lexer.armed && p.lexer.held_knr
+    }
     if (p.lexer.last == '=') {
         p |> declare_name(name)
     }
@@ -833,7 +838,9 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("function_definition", "declaration_specifiers declarator compound_statement") <| $() {
         p |> close_specifiers()
     }
-    rule("declaration_list", "declaration")
+    rule("declaration_list", "declaration") <| $() {
+        bison_refuse(p, "a declaration list follows a declarator without an identifier list") if (!p.knr_list)
+    }
     rule("declaration_list", "declaration_list declaration")
     root("translation_unit")
 }
