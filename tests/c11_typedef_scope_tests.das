@@ -112,3 +112,93 @@ def test_shadow_refuses_type_use(t : T?) {
     t |> success(!parse_c11("typedef int T; void g(void) \{ for (int T = 0; ; ) \{ T x; \} \}").accepted)
     t |> success(!parse_c11("typedef int T; void g(void) \{ enum \{ T \}; T x; \}").accepted)
 }
+
+//! after `typedef int T;`, the words of each source as clang reads them: only a block, a selection
+//! or iteration statement and a parameter list are scopes of ordinary names - an enumerator of a
+//! struct body, an initializer, a compound literal or a call is the enclosing scope's - and a
+//! block read past an if is the if's sibling
+let private SCOPE_CASES <- [
+    ("void a(void) \{ struct S3 \{ enum \{ T = 1 \} e; \} s; int x; x = T; (void)s; \} T w;", "a:i S3:i T:i e:i s:i x:i x:i T:i s:i T:t w:i"),
+    ("void a(void) \{ int b[] = \{ sizeof(enum \{ T = 2 \}) \}; int x; x = T; (void)b; \} T w;", "a:i b:i T:i x:i x:i T:i b:i T:t w:i"),
+    ("void a(void) \{ int b[][1] = \{ \{ sizeof(enum \{ T = 2 \}) \} \}; int x; x = T; (void)b; \} T w;", "a:i b:i T:i x:i x:i T:i b:i T:t w:i"),
+    ("void a(void) \{ int *p = (int[])\{ sizeof(enum \{ T = 3 \}) \}; int x; x = T; (void)p; \} T w;", "a:i p:i T:i x:i x:i T:i p:i T:t w:i"),
+    ("void a(void) \{ int x; x = sizeof(struct \{ enum \{ T = 1 \} m; \}) + T; \} T w;", "a:i x:i x:i T:i m:i T:i T:t w:i"),
+    ("void a(void) \{ int T = 0; int b[] = \{ T \}; (void)b; \} T w;", "a:i T:i b:i T:i b:i T:t w:i"),
+    ("void a(void) \{ int T = 0; int b[][1] = \{ \{ T \} \}; (void)b; \} T w;", "a:i T:i b:i T:i b:i T:t w:i"),
+    ("int f(int); void a(void) \{ int x = f(sizeof(enum \{ T = 1 \})); x = T; \}", "f:i a:i x:i f:i T:i x:i T:i"),
+    ("void a(enum \{ T \} x); T y;", "a:i T:i x:i T:t y:i"),
+    ("void a(enum \{ T \} x) \{ (void)x; \} T z;", "a:i T:i x:i x:i T:t z:i"),
+    ("void a(enum \{ T \} x) \{ int y = T; (void)x; (void)y; \}", "a:i T:i x:i y:i T:i x:i y:i"),
+    ("void a(int x) \{ if (sizeof(enum \{ T = 1 \})) ; \{ T y; y = 0; \} \}", "a:i x:i T:i T:t y:i y:i"),
+    ("void a(void) \{ if (1) ; \{ typedef int U; U u; (void)u; \} T t; (void)t; \}", "a:i U:i U:t u:i u:i T:t t:i t:i")
+]
+
+[test(description = "an enumerator belongs to the innermost block, statement or parameter-list scope as clang has it - not to a struct body, an initializer, a compound literal or a call - and a block whose brace was read past an if's statement is the if's sibling, not its child")]
+def test_ordinary_name_scopes(t : T?) {
+    for (c in SCOPE_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+}
+
+//! after `typedef int T;`, the words of each source as clang reads them: a declarator's name
+//! through parentheses and after `_Atomic(...)`, and the name's scope from the end of its declarator
+let private DECLARATOR_CASES <- [
+    ("void g(void) \{ int (*T)(void); T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ int (*T)[3]; T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ int (T); T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ T (T); T = 0; \}", "g:i T:t T:i T:i"),
+    ("void g(void) \{ _Atomic(int) T; T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ _Atomic(T) T; T = 0; \}", "g:i T:t T:i T:i"),
+    ("void g(void) \{ int (*(T))(void); T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ int ((T)); T = 0; \}", "g:i T:i T:i"),
+    ("void g(void) \{ T (*T); T = 0; \}", "g:i T:t T:i T:i"),
+    ("void g(void) \{ int x = 0; x = (T)x; \}", "g:i x:i x:i T:t x:i"),
+    ("void g(void) \{ int x = sizeof(T); (void)x; \}", "g:i x:i T:t x:i"),
+    ("void g(void) \{ int a = 2, b = a * (T)3; (void)b; \}", "g:i a:i b:i a:i T:t b:i"),
+    ("typedef int (T2); T2 x;", "T2:i T2:t x:i"),
+    ("void a(void) \{ T T = sizeof(T); \}", "a:i T:t T:i T:i"),
+    ("void a(void) \{ int T = sizeof(T); \}", "a:i T:i T:i"),
+    ("void a(void) \{ T *T = sizeof(*T) ? 0 : 0; \}", "a:i T:t T:i T:i")
+]
+
+[test(description = "a typedef name is a declarator's name inside the declarator's parentheses and after _Atomic(...), stays a type in a cast, a sizeof and an initializer's cast, and is the declared object in its own initializer, as clang reads each")]
+def test_declarator_names(t : T?) {
+    for (c in DECLARATOR_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+}
+
+//! after `typedef int T;`, a typedef name followed by `:` where a statement starts is a label; a
+//! bit-field's type and a conditional's cast stay types
+let private LABEL_CASES <- [
+    ("void a(void) \{ T: ; goto T; \}", "a:i T:i T:i"),
+    ("void a(void) \{ for (;;) T: ; goto T; \}", "a:i T:i T:i"),
+    ("void a(int x) \{ if (x) T: ; else ; goto T; \}", "a:i x:i x:i T:i T:i"),
+    ("void a(int x) \{ switch (x) \{ case 1: T: ; \} goto T; \}", "a:i x:i x:i T:i T:i"),
+    ("void a(void) \{ T: ; T t = 0; (void)t; goto T; \}", "a:i T:i T:t t:i t:i T:i"),
+    ("struct s \{ T : 3; T y; \};", "s:i T:t T:t y:i"),
+    ("void a(int x) \{ int y = x ? (T)1 : 2; (void)y; \}", "a:i x:i y:i x:i T:t y:i")
+]
+
+[test(description = "a typedef name followed by a colon where a statement starts is a label, after a brace, a semicolon, a for's or an if's parenthesis and a case; a bit-field's type and a cast in a conditional stay types")]
+def test_typedef_name_labels(t : T?) {
+    for (c in LABEL_CASES) {
+        t |> equal(words_of("typedef int T;\n{c._0}"), "T:i {c._1}", c._0)
+    }
+}
+
+[test(description = "a source clang refuses for a word's kind is refused: an enumerator of a file-level struct body used as a type, a typedef name as a call's argument, an if's enumerator inside the block after it, a K&R declaration list's typedef used as an object in the body")]
+def test_clang_refusals(t : T?) {
+    t |> success(!parse_c11("typedef int T;\nstruct S3 \{ enum \{ T = 1 \} e; \} s; T y;").accepted)
+    t |> success(!parse_c11("typedef int T;\nint f(int); void g(void) \{ f(T); \}").accepted)
+    t |> success(!parse_c11("typedef int T;\nvoid a(void) \{ if (sizeof(enum \{ T = 1 \})) ; \{ int q = T; (void)q; \} \}").accepted)
+    t |> success(!parse_c11("typedef int T;\nint f(a) typedef int a; \{ a = 1; return 0; \}").accepted)
+}
+
+[test(description = "an unbalanced brace, bracket or parenthesis is a syntax error, never a panic: a stray closing brace after enum or struct, at file level, a bracket closed by a brace, a stray closing parenthesis")]
+def test_unbalanced_refused(t : T?) {
+    for (src in ["enum E \}", "struct S \}", "\}", ")", "int a[ \}", "int x = (1 \}", "void f(void) \{ ) \}", "void f(void) \{ \} \}"]) {
+        let r = parse_c11("typedef int T;\n{src}")
+        t |> success(!r.accepted && find(r.err, "unexpected") >= 0, src)
+    }
+}

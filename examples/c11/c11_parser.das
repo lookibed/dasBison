@@ -19,7 +19,15 @@ struct C11Nest {
     list : bool                     //!< a parenthesis after a word or a `)`: a parameter list in a declarator
     own : bool                      //!< a parenthesis right after a declarator's name: its function's own list
     tail : bool                     //!< the level so far ends with a word, or a parenthesis that does
+    cond : bool                     //!< the parenthesis of an if, switch, while or for
+    group : bool                    //!< a declarator's grouping parenthesis: it reads names as its level does
+    compound : bool                 //!< the brace of a compound statement
+    init : bool                     //!< an `=` was read since the level's last declarator began
 }
+
+let private SCOPE_BLOCK = 1         //!< a compound statement's scope
+let private SCOPE_COND = 2          //!< an if's, switch's, while's or for's scope
+let private SCOPE_PARAMS = 3        //!< a parameter list's scope
 
 //! The parser's lexer: `c11_tokens` over dasFlex's C lexer, and the scopes its typedef answer reads.
 struct C11Lexer {
@@ -31,16 +39,17 @@ struct C11Lexer {
     err : string
     file : string
     nests : array<C11Nest>
-    scopes : array<int>             //!< per open scope: the length of `undo` when it opened
+    scopes : array<int2>            //!< per open scope: the length of `undo` when it opened, its SCOPE_ tag
     undo : array<int2>              //!< a symbol and its kind before a scope changed it
     params : array<string>          //!< the names of the parameter lists being read
     pending : array<string>         //!< the parameters the next `{` declares
     armed : bool                    //!< `pending` is waiting for a function body
-    knr : bool                      //!< `pending` is an identifier list: its declarations keep it
     held : array<string>            //!< an own list's names on their way out to the file level
     held_knr : bool
     held_at : int                   //!< the parenthesis level `held` waits in, 0 when none
     closed_list : bool              //!< the token before is the `)` of a declarator's parameter list
+    closed_cond : bool              //!< the token before is the `)` of an if's, switch's, while's or for's condition
+    labeled : bool                  //!< the word read is followed by `:` where a statement starts
     last : int                      //!< the kind of the token handed out last
     before : int                    //!< the kind of the token before it
     before2 : int
@@ -100,30 +109,65 @@ def private declare_kind(var lx : C11Lexer; name : string; kind : int) : int {
     return old
 }
 
-def private open_scope(var lx : C11Lexer) {
-    lx.scopes |> push(length(lx.undo))
+def private open_scope(var lx : C11Lexer; tag : int) {
+    lx.scopes |> push(int2(length(lx.undo), tag))
 }
 
-//! every kind the innermost scope changed goes back
-def private close_scope(var lx : C11Lexer) {
-    let mark = lx.scopes[length(lx.scopes) - 1]
-    lx.scopes |> pop()
-    while (length(lx.undo) > mark) {
-        let u = lx.undo[length(lx.undo) - 1]
-        set_symbol_kind(lx.flex.syms, u.x, u.y)
-        lx.undo |> pop()
+//! the innermost scope tagged `tag` closes: every kind it changed goes back, and a scope opened
+//! after it - a block whose brace was read as the lookahead of the statement that closes it - stays
+//! open with what it changed, now a child of the scope the closed one sat in
+def private close_scope(var lx : C11Lexer; tag : int) {
+    var at = length(lx.scopes) - 1
+    while (at >= 0 && lx.scopes[at].y != tag) {
+        at--
+    }
+    return if (at < 0)
+    let mark = lx.scopes[at].x
+    let next = at + 1 < length(lx.scopes) ? lx.scopes[at + 1].x : length(lx.undo)
+    for (i in range(next - mark)) {
+        let u = lx.undo[next - 1 - i]
+        var later = next
+        while (later < length(lx.undo) && lx.undo[later].x != u.x) {
+            later++
+        }
+        if (later < length(lx.undo)) {
+            lx.undo[later].y = u.y
+        } else {
+            set_symbol_kind(lx.flex.syms, u.x, u.y)
+        }
+    }
+    lx.undo |> erase(mark, next - mark)
+    lx.scopes |> erase(at)
+    for (i in range(at, length(lx.scopes))) {
+        lx.scopes[i].x -= next - mark
     }
 }
 
-//! a type specifier was read: a typedef name at this level now names a declarator
-def private saw_type(var lx : C11Lexer) {
-    lx.nests[length(lx.nests) - 1].typed = true
+//! a type specifier was read: a typedef name at `level` now names a declarator
+def private saw_type(var lx : C11Lexer; level : int = -1) {
+    lx.nests[level < 0 ? length(lx.nests) - 1 : level].typed = true
+}
+
+//! a type specifier ending in the `)` just read, not yet settled: the level outside that `)`
+def private saw_type_closed(var lx : C11Lexer) {
+    let top = length(lx.nests) - 1
+    lx |> saw_type(lx.last == ')' && top > 0 ? top - 1 : top)
 }
 
 //! a compound statement is done: its scope closes, and the level it sat in reads names afresh
 def private close_block(var lx : C11Lexer) {
-    lx |> close_scope()
+    lx |> close_scope(SCOPE_BLOCK)
     lx.nests[length(lx.nests) - 1].typed = false
+}
+
+//! an enumerator: an identifier of the innermost scope, a parameter list's name when that scope is
+//! the list's
+def private declare_enumerator(var lx : C11Lexer; name : string) {
+    lx |> declare_kind(name, int(CTok.IDENTIFIER))
+    let n = length(lx.scopes)
+    if (n > 0 && lx.scopes[n - 1].y == SCOPE_PARAMS) {
+        lx.params |> push(name)
+    }
 }
 
 //! a declarator of the innermost open specifier list: under TYPEDEF its name lexes as a type next,
@@ -139,7 +183,7 @@ def private declare_name(var p : C11Parser; name : string) {
 //! a parameter's name, or an identifier list's: an identifier in the list's own scope
 def private declare_param(var lx : C11Lexer; name : string) {
     if (!lx.nests[length(lx.nests) - 1].scoped) {
-        lx |> open_scope()
+        lx |> open_scope(SCOPE_PARAMS)
         lx.nests[length(lx.nests) - 1].scoped = true
     }
     lx |> declare_kind(name, int(CTok.IDENTIFIER))
@@ -158,8 +202,7 @@ def private arm_params(var lx : C11Lexer; knr : bool) {
 }
 
 //! the own list's names reach `level`: a parenthesis holds them until it closes; outside one they
-//! wait for a body (an identifier list's through the K&R declarations too, after which a typedef
-//! name starts a declaration)
+//! wait for a body, and after an identifier list a typedef name starts a K&R declaration
 def private hold_at(var lx : C11Lexer; level : int) {
     lx.held_at = 0
     if (lx.nests[level].paren) {
@@ -168,16 +211,23 @@ def private hold_at(var lx : C11Lexer; level : int) {
     }
     lx.pending := lx.held
     lx.armed = true
-    lx.knr = lx.held_knr
-    if (lx.knr) {
+    if (lx.held_knr) {
         lx.nests[level].typed = false
     }
 }
 
-//! a declaration ended: a parameter list it read waits for no body, a K&R one excepted
+//! a declaration ended: a parameter list it read waits for no body
 def private end_declaration(var p : C11Parser) {
     p |> close_specifiers()
-    p.lexer.armed = p.lexer.armed && p.lexer.knr
+    p.lexer.armed = false
+}
+
+//! the declarator just reduced, with `=` held: an init-declarator, whose name is in scope from the
+//! end of the declarator, before its initializer
+def private declare_initialized(var p : C11Parser; name : string) {
+    if (p.lexer.last == '=') {
+        p |> declare_name(name)
+    }
 }
 
 let private GNU_WITH_ARGS <- fixed_array("__attribute__", "__asm__", "__asm", "__typeof__")
@@ -196,27 +246,38 @@ def private skip_parens(var lx : FlexLexer) {
     }
 }
 
+//! where the lexer stands: rewinding to it reads the same tokens again
+struct private FlexMark {
+    tok : FlexToken
+    pos : int
+    line : int
+    col : int
+    cond : int
+}
+
+def private flex_mark(lx : FlexLexer) : FlexMark => FlexMark(tok = lx.tok, pos = lx.pos, line = lx.line, col = lx.col, cond = lx.cond)
+
+def private flex_rewind(var lx : FlexLexer; m : FlexMark) {
+    lx.tok = m.tok
+    lx.pos = m.pos
+    lx.line = m.line
+    lx.col = m.col
+    lx.cond = m.cond
+    lx.failed = false
+    lx.emitted = true
+}
+
 //! extend the string literal in `lx.tok` over the string literals right after it
 def private join_strings(var lx : FlexLexer) {
     while (true) {
-        let tok = lx.tok
-        let pos = lx.pos
-        let line = lx.line
-        let col = lx.col
-        let cond = lx.cond
+        let m = flex_mark(lx)
         if (c_next(lx) && lx.tok.kind == int(CTok.STRING_LITERAL)) {
             let next = lx.tok
-            lx.tok = tok
-            lx.tok.len = next.start + next.len - tok.start
+            lx.tok = m.tok
+            lx.tok.len = next.start + next.len - m.tok.start
             continue
         }
-        lx.tok = tok
-        lx.pos = pos
-        lx.line = line
-        lx.col = col
-        lx.cond = cond
-        lx.failed = false
-        lx.emitted = true
+        lx |> flex_rewind(m)
         return
     }
 }
@@ -240,14 +301,32 @@ def c11_tokens(var lx : FlexLexer) : bool {
     return false
 }
 
+//! the kind of the token after `lx.tok`, the lexer left where it stands
+def private peek_kind(var lx : FlexLexer) : int {
+    let m = flex_mark(lx)
+    let kind = c11_tokens(lx) ? lx.tok.kind : -1
+    lx |> flex_rewind(m)
+    return kind
+}
+
+//! the token before the word ends a statement or a label, inside a compound statement: a word
+//! followed by `:` there is a label
+def private at_statement_start(lx : C11Lexer) : bool {
+    return false if (!lx.nests[length(lx.nests) - 1].compound)
+    let b = lx.before
+    return (b == '{' || b == ';' || b == '}' || b == ':' || b == int(CTok.ELSE) || b == int(CTok.DO)
+        || (b == ')' && lx.closed_cond))
+}
+
 //! the kind of the word `tok` as the scopes have it now: a typedef name is an identifier where a
-//! declarator's name, a tag, a member or a label stands
+//! declarator's name, a tag, a member, a label or a goto's target stands
 def c11_word_kind(lx : C11Lexer; tok : FlexToken) : int {
     return tok.kind if (!is_word(tok.kind))
     let kind = symbol_kind(lx.flex.syms, tok.sym)
     return kind if (kind != int(CTok.TYPEDEF_NAME))
     let b = lx.before
-    let named = (lx.nests[length(lx.nests) - 1].typed || b == int(CTok.STRUCT) || b == int(CTok.UNION)
+    let top = lx.nests[length(lx.nests) - 1]
+    let named = ((top.typed && !top.init) || lx.labeled || b == int(CTok.STRUCT) || b == int(CTok.UNION)
         || b == int(CTok.ENUM) || b == '.' || b == int(CTok.PTR_OP) || b == int(CTok.GOTO))
     return named ? int(CTok.IDENTIFIER) : kind
 }
@@ -256,16 +335,18 @@ def c11_word_kind(lx : C11Lexer; tok : FlexToken) : int {
 //! closes its level (and a parameter list's scope), a `;` ends the level's declarator names
 def private settle(var lx : C11Lexer) {
     lx.closed_list = false
-    if (lx.last == ')') {
-        let level = length(lx.nests) - 1
+    lx.closed_cond = false
+    let level = length(lx.nests) - 1
+    if (lx.last == ')' && level > 0 && lx.nests[level].paren) {
         let n = lx.nests[level]
         lx.nests |> pop()
         if (n.scoped) {
-            lx |> close_scope()
+            lx |> close_scope(SCOPE_PARAMS)
         }
         lx.params |> resize(n.names)
         lx.nests[level - 1].tail = n.tail && !n.list
         lx.closed_list = n.list
+        lx.closed_cond = n.cond
         if (lx.held_at == level) {
             if (n.list) {
                 lx.held_at = 0
@@ -274,47 +355,87 @@ def private settle(var lx : C11Lexer) {
             }
         }
     } elif (lx.last == ';') {
-        lx.nests[length(lx.nests) - 1].typed = false
+        lx.nests[level].typed = false
+        lx.nests[level].init = false
     }
 }
 
-//! the effects of a token as it is read: `(` opens a level, the scope of an if, switch, while or
-//! for with it; `{` opens a level and a scope that declares a waiting parameter list, an
-//! enumerator list's level reading every name as an identifier; `}` closes its level; `,` in
-//! parentheses ends the level's declarator names
+//! a `(`: a condition's opens its statement's scope, a parameter list of a declarator its own scope
+//! at once, and a declarator's grouping parenthesis reads names as its level does
+def private enter_paren(var lx : C11Lexer) {
+    let b = lx.before
+    let top = lx.nests[length(lx.nests) - 1]
+    let own = top.tail
+    let list = own || b == ')'
+    let cond = b == int(CTok.IF) || b == int(CTok.SWITCH) || b == int(CTok.WHILE) || b == int(CTok.FOR)
+    let declaring = top.typed && !top.init && (!top.paren || top.group || top.scoped)
+    let group = (!list && declaring && !top.scoped && b != int(CTok.SIZEOF) && b != int(CTok.ALIGNOF)
+        && b != int(CTok.ATOMIC) && b != int(CTok.ALIGNAS) && b != int(CTok.GENERIC) && b != int(CTok.STATIC_ASSERT))
+    lx.nests |> push(C11Nest(paren = true, names = length(lx.params), own = own, list = list, cond = cond,
+                             group = group, typed = group))
+    if (cond) {
+        lx |> open_scope(SCOPE_COND)
+    } elif (list && declaring) {
+        lx |> open_scope(SCOPE_PARAMS)
+        lx.nests[length(lx.nests) - 1].scoped = true
+    }
+}
+
+//! a `{`: a compound statement's - where a statement starts, or after a function declarator's
+//! `)` - opens a scope, which declares a waiting parameter list; an enumerator list's level reads
+//! every name as an identifier; a struct body, an initializer and a compound literal open no scope
+def private enter_brace(var lx : C11Lexer) {
+    let b = lx.before
+    let b2 = lx.before2
+    let top = lx.nests[length(lx.nests) - 1]
+    let in_enum = b == int(CTok.ENUM) || (b == int(CTok.IDENTIFIER) && b2 == int(CTok.ENUM))
+    let after_statement = (b == '{' || b == ';' || b == '}' || b == ':' || b == int(CTok.ELSE) || b == int(CTok.DO)
+        || (b == ')' && (lx.closed_list || lx.closed_cond)))
+    let opens = after_statement && (length(lx.nests) == 1 || top.compound)
+    lx.nests |> push(C11Nest(typed = in_enum, names = length(lx.params), compound = opens))
+    return if (!opens)
+    lx |> open_scope(SCOPE_BLOCK)
+    if (lx.armed && lx.closed_list) {
+        for (name in lx.pending) {
+            lx |> declare_kind(name, int(CTok.IDENTIFIER))
+        }
+    }
+    lx.armed = false
+}
+
+//! the effects of a token as it is read: `(` and `{` open a level, `}` closes its level, `=` starts
+//! an initializer, `,` ends it, and in parentheses the level's declarator names
 def private enter(var lx : C11Lexer) {
     let k = lx.tok.kind
-    let b = lx.before
+    let top = length(lx.nests) - 1
     if (k != '(' && k != ')') {
-        lx.nests[length(lx.nests) - 1].tail = k == int(CTok.IDENTIFIER)
+        lx.nests[top].tail = k == int(CTok.IDENTIFIER)
     }
     if (k == '(') {
-        let own = lx.nests[length(lx.nests) - 1].tail
-        lx.nests |> push(C11Nest(paren = true, names = length(lx.params), own = own, list = own || b == ')'))
-        if (b == int(CTok.IF) || b == int(CTok.SWITCH) || b == int(CTok.WHILE) || b == int(CTok.FOR)) {
-            lx |> open_scope()
-        }
+        lx |> enter_paren()
     } elif (k == '{') {
-        let in_enum = b == int(CTok.ENUM) || (b == int(CTok.IDENTIFIER) && lx.before2 == int(CTok.ENUM))
-        lx.nests |> push(C11Nest(typed = in_enum, names = length(lx.params)))
-        return if (in_enum)
-        lx |> open_scope()
-        if (lx.armed && (lx.closed_list || (lx.knr && b == ';'))) {
-            for (name in lx.pending) {
-                lx |> declare_kind(name, int(CTok.IDENTIFIER))
-            }
-            lx.armed = false
-            lx.knr = false
-        }
+        lx |> enter_brace()
     } elif (k == '}') {
-        lx.nests |> pop()
-    } elif (k == ',' && lx.nests[length(lx.nests) - 1].paren) {
-        lx.nests[length(lx.nests) - 1].typed = false
+        if (top > 0 && !lx.nests[top].paren) {
+            lx.nests |> pop()
+        }
+    } elif (k == '=') {
+        lx.nests[top].init = true
+    } elif (k == ',') {
+        lx.nests[top].init = false
+        lx.nests[top].typed = lx.nests[top].typed && !lx.nests[top].paren
     }
 }
 
-//! The parser's scan: `c11_tokens`, each word classified by `c11_word_kind`.
+//! The parser's scan: `c11_tokens`, each word classified by `c11_word_kind`. The word handed out
+//! before is logged with the kind the parser took it as: the reclassify hook's, when it changed one.
 def c11_scan(var lx : C11Lexer) : bool {
+    if (is_word(lx.last)) {
+        lx.last = lx.tok.kind
+        if (lx.record) {
+            lx.words[length(lx.words) - 1].kind = lx.tok.kind
+        }
+    }
     lx |> settle()
     lx.before2 = lx.before
     lx.before = lx.last
@@ -327,6 +448,8 @@ def c11_scan(var lx : C11Lexer) : bool {
         return false
     }
     lx.tok = lx.flex.tok
+    let sym_kind = is_word(lx.tok.kind) ? symbol_kind(lx.flex.syms, lx.tok.sym) : 0
+    lx.labeled = sym_kind == int(CTok.TYPEDEF_NAME) && at_statement_start(lx) && peek_kind(lx.flex) == ':'
     lx.tok.kind = c11_word_kind(lx, lx.tok)
     lx.line = lx.flex.line
     lx.col = lx.flex.col
@@ -338,14 +461,9 @@ def c11_scan(var lx : C11Lexer) : bool {
     return true
 }
 
-//! The reclassify hook: the held token's kind once an action changed the scopes.
-def c11_reclassify(var p : C11Parser) : int {
-    let kind = c11_word_kind(p.lexer, p.lexer.tok)
-    if (p.lexer.record && is_word(kind)) {
-        p.lexer.words[length(p.lexer.words) - 1].kind = kind
-    }
-    return kind
-}
+//! The reclassify hook: the held token's kind once an action changed the scopes. It reads the
+//! parser and changes nothing.
+def c11_reclassify(p : C11Parser) : int => c11_word_kind(p.lexer, p.lexer.tok)
 
 [bison(tokens = CTok, lexer = c11_scan, expected = 1, reclassify = c11_reclassify)]
 def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one rule list by construction
@@ -360,7 +478,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("constant", "F_CONSTANT")
     rule("constant", "ENUMERATION_CONSTANT")
     rule("enumeration_constant", "IDENTIFIER") <| $(t : FlexToken) {
-        p.lexer |> declare_kind(text(p.lexer.flex, t), int(CTok.IDENTIFIER))
+        p.lexer |> declare_enumerator(text(p.lexer.flex, t))
     }
     rule("string", "STRING_LITERAL")
     rule("string", "FUNC_NAME")
@@ -377,12 +495,8 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("postfix_expression", "postfix_expression PTR_OP IDENTIFIER")
     rule("postfix_expression", "postfix_expression INC_OP")
     rule("postfix_expression", "postfix_expression DEC_OP")
-    rule("postfix_expression", "'(' type_name ')' '\{' initializer_list '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
-    rule("postfix_expression", "'(' type_name ')' '\{' initializer_list ',' '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
+    rule("postfix_expression", "'(' type_name ')' '\{' initializer_list '\}'")
+    rule("postfix_expression", "'(' type_name ')' '\{' initializer_list ',' '\}'")
     rule("argument_expression_list", "assignment_expression")
     rule("argument_expression_list", "argument_expression_list ',' assignment_expression")
     rule("unary_expression", "postfix_expression")
@@ -465,9 +579,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("declaration_specifiers", "alignment_specifier") <| $() => p |> open_specifiers(false)
     rule("init_declarator_list", "init_declarator")
     rule("init_declarator_list", "init_declarator_list ',' init_declarator")
-    rule("init_declarator", "declarator '=' initializer") <| $(name : string) {
-        p |> declare_name(name)
-    }
+    rule("init_declarator", "declarator '=' initializer")
     rule("init_declarator", "declarator") <| $(name : string) {
         p |> declare_name(name)
     }
@@ -514,7 +626,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
         p.lexer |> saw_type()
     }
     rule("type_specifier", "atomic_type_specifier") <| $() {
-        p.lexer |> saw_type()
+        p.lexer |> saw_type_closed()
     }
     rule("type_specifier", "struct_or_union_specifier") <| $() {
         p.lexer |> saw_type()
@@ -525,12 +637,8 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("type_specifier", "TYPEDEF_NAME") <| $() {
         p.lexer |> saw_type()
     }
-    rule("struct_or_union_specifier", "struct_or_union '\{' struct_declaration_list '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
-    rule("struct_or_union_specifier", "struct_or_union IDENTIFIER '\{' struct_declaration_list '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
+    rule("struct_or_union_specifier", "struct_or_union '\{' struct_declaration_list '\}'")
+    rule("struct_or_union_specifier", "struct_or_union IDENTIFIER '\{' struct_declaration_list '\}'")
     rule("struct_or_union_specifier", "struct_or_union IDENTIFIER")
     rule("struct_or_union", "STRUCT")
     rule("struct_or_union", "UNION")
@@ -566,8 +674,14 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("function_specifier", "NORETURN")
     rule("alignment_specifier", "ALIGNAS '(' type_name ')'")
     rule("alignment_specifier", "ALIGNAS '(' constant_expression ')'")
-    rule("declarator", "pointer direct_declarator")
-    rule("declarator", "direct_declarator") <| $(name : string) => name
+    rule("declarator", "pointer direct_declarator") <| $(name : string) : string {
+        p |> declare_initialized(name)
+        return name
+    }
+    rule("declarator", "direct_declarator") <| $(name : string) : string {
+        p |> declare_initialized(name)
+        return name
+    }
     rule("direct_declarator", "IDENTIFIER") <| $(t : FlexToken) => text(p.lexer.flex, t)
     rule("direct_declarator", "'(' declarator ')'")
     rule("direct_declarator", "direct_declarator '[' ']'")
@@ -643,12 +757,8 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("direct_abstract_declarator", "'(' parameter_type_list ')'")
     rule("direct_abstract_declarator", "direct_abstract_declarator '(' ')'")
     rule("direct_abstract_declarator", "direct_abstract_declarator '(' parameter_type_list ')'")
-    rule("initializer", "'\{' initializer_list '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
-    rule("initializer", "'\{' initializer_list ',' '\}'") <| $() {
-        p.lexer |> close_scope()
-    }
+    rule("initializer", "'\{' initializer_list '\}'")
+    rule("initializer", "'\{' initializer_list ',' '\}'")
     rule("initializer", "assignment_expression")
     rule("initializer_list", "designation initializer")
     rule("initializer_list", "initializer")
@@ -682,31 +792,31 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("expression_statement", "';'")
     rule("expression_statement", "expression ';'")
     rule("selection_statement", "IF '(' expression ')' statement ELSE statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("selection_statement", "IF '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("selection_statement", "SWITCH '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "WHILE '(' expression ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "DO statement WHILE '(' expression ')' ';'") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "FOR '(' expression_statement expression_statement ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "FOR '(' expression_statement expression_statement expression ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "FOR '(' declaration expression_statement ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("iteration_statement", "FOR '(' declaration expression_statement expression ')' statement") <| $() {
-        p.lexer |> close_scope()
+        p.lexer |> close_scope(SCOPE_COND)
     }
     rule("jump_statement", "GOTO IDENTIFIER ';'")
     rule("jump_statement", "CONTINUE ';'")
