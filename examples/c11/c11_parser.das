@@ -58,6 +58,7 @@ struct C11Lexer {
     do_while : bool                 //!< the `while` just read ends a do statement's substatement
     labeled : bool                  //!< the word read is followed by `:` where a statement starts
     last : int                      //!< the kind of the token handed out last
+    prev_end : int2                 //!< where the token before `tok` ended: its line, the column past its last byte
     before : int                    //!< the kind of the token before it
     before2 : int
     record : bool                   //!< keep `words`
@@ -83,6 +84,8 @@ struct C11Parser : ParserStatus {
     knr_ids : array<C11Ident>       //!< the file-level definition's identifier list
     knr_seen : array<string>        //!< the names its declaration list declared
     name_at : int2                  //!< the position of the declarator name read last
+    decl_end : int2                 //!< where the declarator read last ended
+    head_end : int2                 //!< where the file-level declarator read last ended
     storage_at : int2               //!< a storage class but `register` read since the file-level declarator, line 0 none
 }
 
@@ -260,7 +263,9 @@ def private end_declaration(var p : C11Parser) {
 //! initializer
 def private declare_initialized(var p : C11Parser; name : string) : C11Refusal {
     var no : C11Refusal
+    p.decl_end = p.lexer.prev_end
     if (length(p.specifiers) == 1 && length(p.lexer.nests) == 1) {
+        p.head_end = p.lexer.prev_end
         p.knr_list = p.lexer.armed && p.lexer.held_knr
         p.storage_at = int2(0, 0)
         p.knr_seen |> clear()
@@ -269,7 +274,7 @@ def private declare_initialized(var p : C11Parser; name : string) : C11Refusal {
             p.knr_ids <- p.own_ids
         }
     } elif (p |> in_knr_list()) {
-        no = p |> knr_declared(name)
+        no = empty(p.own_ids) ? p |> knr_declared(name) : p |> unclaimed_ids(false)
     }
     if (p.lexer.last == '=') {
         p |> declare_name(name)
@@ -618,6 +623,7 @@ def c11_scan(var lx : C11Lexer) : bool {
     lx |> settle()
     lx.before2 = lx.before
     lx.before = lx.last
+    lx.prev_end = int2(lx.tok.line, lx.tok.col + lx.tok.len)
     if (!c11_tokens(lx.flex)) {
         lx.failed = lx.flex.failed
         lx.err = lx.flex.err
@@ -739,12 +745,15 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("expression", "expression ',' assignment_expression")
     rule("constant_expression", "conditional_expression")
     rule("declaration", "declaration_specifiers ';'") <| $() {
+        bison_refuse(p, "declaration does not declare a parameter", 1) if (p |> in_knr_list())
         p |> end_declaration()
     }
     rule("declaration", "declaration_specifiers init_declarator_list ';'") <| $() {
         p |> end_declaration()
     }
-    rule("declaration", "static_assert_declaration")
+    rule("declaration", "static_assert_declaration") <| $() {
+        bison_refuse(p, "expected identifier or '('", 1) if (p.knr_list && length(p.specifiers) == 1 && length(p.lexer.nests) == 1)
+    }
     rule("declaration_specifiers", "storage_class_specifier declaration_specifiers") <| $(s, d : bool) => p |> widen_specifiers(s || d)
     rule("declaration_specifiers", "storage_class_specifier") <| $(s : bool) => p |> open_specifiers(s)
     rule("declaration_specifiers", "type_specifier declaration_specifiers")
@@ -758,7 +767,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("init_declarator_list", "init_declarator")
     rule("init_declarator_list", "init_declarator_list ',' init_declarator")
     rule("init_declarator", "declarator '=' initializer") <| $() {
-        bison_refuse(p, "expected ';' at end of declaration", 2) if (p |> in_knr_list())
+        bison_refuse(p, "expected ';' at end of declaration", p.decl_end.x, p.decl_end.y) if (p |> in_knr_list())
         let no = p |> unclaimed_ids(true)
         bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
     }
@@ -838,8 +847,14 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
     rule("struct_declarator_list", "struct_declarator")
     rule("struct_declarator_list", "struct_declarator_list ',' struct_declarator")
     rule("struct_declarator", "':' constant_expression")
-    rule("struct_declarator", "declarator ':' constant_expression")
-    rule("struct_declarator", "declarator")
+    rule("struct_declarator", "declarator ':' constant_expression") <| $() {
+        let no = p |> unclaimed_ids(false)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
+    }
+    rule("struct_declarator", "declarator") <| $() {
+        let no = p |> unclaimed_ids(false)
+        bison_refuse(p, no.text, no.at.x, no.at.y) if (!empty(no.text))
+    }
     rule("enum_specifier", "ENUM '\{' enumerator_list '\}'")
     rule("enum_specifier", "ENUM '\{' enumerator_list ',' '\}'")
     rule("enum_specifier", "ENUM IDENTIFIER '\{' enumerator_list '\}'")
@@ -1036,7 +1051,7 @@ def c11_parse(var p : C11Parser) : int {  // nolint:STYLE038 - a grammar is one 
         p |> close_specifiers()
     }
     rule("declaration_list", "declaration") <| $() {
-        bison_refuse(p, "a declaration list follows a declarator without an identifier list") if (!p.knr_list)
+        bison_refuse(p, "expected ';' after top level declarator", p.head_end.x, p.head_end.y) if (!p.knr_list)
     }
     rule("declaration_list", "declaration_list declaration")
     root("translation_unit")

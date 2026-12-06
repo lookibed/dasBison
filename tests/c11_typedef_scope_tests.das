@@ -298,18 +298,21 @@ def test_unbalanced_refused(t : T?) {
 [test(description = "a declaration list after a declarator is refused unless the declarator's own list is an identifier list, as clang refuses it: after a parameter-type list, a returned function type's list, an empty list and a non-function declarator; a K&R list is accepted")]
 def test_knr_declaration_list(t : T?) {
     let refused = [
-        ("typedef int T;\nint (*k(T))(int U) int T; \{ return 0; \}", "2:20"),
-        ("typedef int T;\nint f(T) int T; \{ return 0; \}", "2:10"),
-        ("int f(int a) int a; \{ return a; \}", "1:14"),
-        ("int x int y; \{ \}", "1:7"),
-        ("int f() int a; \{ return 0; \}", "1:9")
+        ("typedef int T;\nint (*k(T))(int U) int T; \{ return 0; \}", "2:19"),
+        ("typedef int T;\nint f(T) int T; \{ return 0; \}", "2:9"),
+        ("int f(int a) int a; \{ return a; \}", "1:13"),
+        ("int x int y; \{ \}", "1:6"),
+        ("int f() int a; \{ return 0; \}", "1:8"),
+        ("typedef int T; int f(T) int T;", "1:24"),
+        ("typedef int T; int (*k(T))(int U) int T;", "1:34"),
+        ("typedef int a; int f(a) int a; \{ return 0; \}", "1:24"),
+        ("int f(a) int a; \{ return a; \} int x int y; \{ \}", "1:36")
     ]
     for (c in refused) {
         let r = parse_c11(c._0)
-        t |> equal(r.err, "{c._1}: a declaration list follows a declarator without an identifier list", c._0)
+        t |> equal(r.err, "{c._1}: expected ';' after top level declarator", c._0)
     }
     t |> success(parse_c11("int f(a, b) int a; int b; \{ return a + b; \}").accepted)
-    t |> success(!parse_c11("int f(a) int a; \{ return a; \} int x int y; \{ \}").accepted)
     t |> success(!parse_c11("typedef int T;\nint g(a, T) int a; \{ return a; \}").accepted)
 }
 
@@ -321,7 +324,17 @@ def test_knr_refusals(t : T?) {
         ("int g(a) int a; \{ return a; \} int f(a) \{ return a; \}", "1:37: parameter 'a' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int"),
         ("int f(a) \{ return a; \}", "1:7: parameter 'a' was not declared, defaults to 'int'; ISO C99 and later do not support implicit int"),
         ("int f(a) int a; int a; \{ return a; \}", "1:21: redefinition of parameter 'a'"),
-        ("int f(a) int a = 1; \{ return a; \}", "1:16: expected ';' at end of declaration"),
+        ("int f(a) int a = 1; \{ return a; \}", "1:15: expected ';' at end of declaration"),
+        ("int f(a) int a[] = \{1\}; \{ return 0; \}", "1:17: expected ';' at end of declaration"),
+        ("struct T2 \{ int (*m)(x); \};", "1:22: a parameter list without types is only allowed in a function definition"),
+        ("struct T2 \{ int (*m)(x); \}; int f(a) int a; \{ return a; \}", "1:22: a parameter list without types is only allowed in a function definition"),
+        ("int f(a) int a; \{ return a; \} struct T3 \{ int (*m)(x); \};", "1:52: a parameter list without types is only allowed in a function definition"),
+        ("int f(a) int a; int g(x); \{ return a; \}", "1:23: a parameter list without types is only allowed in a function definition"),
+        ("int f(a) int a; int g(x), b; \{ return a; \}", "1:23: a parameter list without types is only allowed in a function definition"),
+        ("int g(x), b;", "1:7: a parameter list without types is only allowed in a function definition"),
+        ("int f(a) struct S2; int a; \{ return a; \}", "1:10: declaration does not declare a parameter"),
+        ("int f(a) int; int a; \{ return a; \}", "1:10: declaration does not declare a parameter"),
+        ("int f(a) _Static_assert(1,\"x\"); int a; \{ return a; \}", "1:10: expected identifier or '('"),
         ("int f(a) static int a; \{ return a; \}", "1:10: invalid storage class specifier in function declarator"),
         ("int f(a, b) int a, c; \{ return a; \}", "1:20: parameter named 'c' is missing"),
         ("int f(a) int a, a; \{ return a; \}", "1:17: redefinition of parameter 'a'"),

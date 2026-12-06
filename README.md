@@ -270,8 +270,8 @@ names wait for the `{` right after the list's `)`, which declares them; any decl
 A K&R body declares nothing: an identifier list's names are identifiers already. An identifier list
 is only a definition's own list; its declaration list follows only it and declares each of its names
 once, with no initializer and no storage class but `register`. The actions refuse the rest through
-`bison_refuse` in clang's words at clang's token, but a list after another declarator (the example's
-words, at the list's first token) and an initializer (at its `=`; clang: the declarator's end).
+`bison_refuse` in clang's words at clang's place - a missing `;` at the end of the token before it,
+which the lexer records (`prev_end`); a struct member's identifier list too.
 `c11_reclassify`, the `reclassify` hook, re-decides the token held across a scope-changing action.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
