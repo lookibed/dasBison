@@ -17,6 +17,7 @@ struct ParserStatus {
     err : string            //!< `file:line:col: unexpected TOKEN, expected one of: a, b`
     line : int              //!< where the refused token starts; the lexer's position at the end
     col : int
+    pending : bool          //!< the last parse stopped before `lexer.tok`, unread: the next parse begins with it
 }
 
 //! The parser over a dasFlex lexer.
@@ -31,6 +32,7 @@ def parser_open(var p : Parser; src : string; file : string = "") {
     p.err = ""
     p.line = 0
     p.col = 0
+    p.pending = false
 }
 
 //! The text of token `t` from the input of `lx`.
@@ -190,22 +192,46 @@ def bison_substitute(kind_terms : array<int>; eof : int; ans : BisonAnswer) : in
 
 //! An action refuses the parse, bison's `YYERROR`: the parse stops with `text` at the position of
 //! the reduced production's right-hand-side symbol `k`, counted from 1 as bison's `@k`, or at the
-//! production's own position when `k` is 0 or past its right-hand side.
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+//! production's own position when `k` is 0 or past its right-hand side. Called only directly in a
+//! rule's action, which the macro rewrites to `bison`refuse`; anywhere else the compile fails.
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), unused_argument(p, text, k)]
 def bison_refuse(var p : auto; text : string; k : int = 0) {
+    concept_assert(false, "bison_refuse is called only directly in a [bison] rule's action: a helper returns what it found and the action refuses")
+}
+
+//! An action refuses the parse with `text` at `line`:`col` - a token argument's position, say; a
+//! negative `line` is the production's own position. Called only directly in a rule's action.
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), unused_argument(p, text, line, col)]
+def bison_refuse(var p : auto; text : string; line, col : int) {
+    concept_assert(false, "bison_refuse is called only directly in a [bison] rule's action: a helper returns what it found and the action refuses")
+}
+
+//! The refusal a `bison_refuse` call of an action is rewritten to: `p.line` -1 marks the position
+//! as symbol `k`'s, resolved by `bison_refused` after the action.
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def bison`refuse(var p : auto; text : string; k : int = 0) {
     p.failed = true
     p.err = text
     p.line = -1
     p.col = k
 }
 
-//! An action refuses the parse with `text` at `line`:`col` - a token argument's position, say.
+//! The refusal at `line`:`col` a `bison_refuse` call of an action is rewritten to; a negative
+//! `line` is the production's own position.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
-def bison_refuse(var p : auto; text : string; line, col : int) {
+def bison`refuse(var p : auto; text : string; line, col : int) {
     p.failed = true
     p.err = text
-    p.line = line
-    p.col = col
+    p.line = line < 0 ? -1 : line
+    p.col = line < 0 ? 0 : col
+}
+
+//! A parse that reached its accept with `failed` set - written by hand, not by `bison_refuse` -
+//! fails at the end of input: the text written, else `an action marked the parse failed`.
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def bison_failed_at_accept(var p : auto) {
+    let text = empty(p.err) ? "an action marked the parse failed" : p.err
+    bison_error_at(p, true, -1, -1, text)
 }
 
 //! The position of right-hand-side symbol `k` of a reduce whose right-hand side starts at `depth`

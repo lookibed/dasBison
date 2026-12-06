@@ -28,8 +28,8 @@ names no token fails it at its first rule, since the kind map would have no entr
 
 `bison_refuse(p, text)`, `bison_refuse(p, text, k)` and `bison_refuse(p, text, line, col)` are
 bison's `YYERROR` without error recovery: the action marks the parse failed and the driver stops it
-right after the action returns. The action itself goes on to its end and returns its value; the
-driver then pushes nothing - neither that value's goto state nor a position - runs no other action,
+right after the action returns. The action itself goes on to its end and returns its value, which
+the driver pushes on its value stack; it then pushes neither the goto state nor a position, runs no other action,
 calls neither the lexer nor the `reclassify` hook, and returns the default value with `p.failed`
 set, `p.line` / `p.col` the refusal's position and `p.err` `file:line:col: text`. The reduces of
 default states before it, under `most` and `consistent`, have run with their actions, as before any
@@ -52,9 +52,15 @@ stack (`#stack-positions`), which the driver keeps whenever some action of the g
 action's body before inference (`block_refuses`), by its name, in nested blocks too. The check
 after the action - `p.failed`, then `bison_refused` - goes only in the arms of the actions that
 call it. A grammar no action of which calls it gets neither the stack nor a check, so its driver
-is the one without the feature. An action that writes `p.failed` itself, or calls a function that
-calls `bison_refuse`, is not seen: the parse goes on. With the feature, the hot loop gains the
-position stack's work and each refusing arm one `p.failed` test.
+is the one without the feature. The macro renames each call it found to `bison`refuse`, the
+function that refuses; `bison_refuse` itself is a `concept_assert`, so a call anywhere else - a
+helper the action calls - fails the compile at that call, and a refusal the check would not see
+cannot be written. A helper that finds the reason returns it, and the action refuses. A negative
+`line` is the production's position. An action that writes `p.failed` itself is not checked after
+it: the parse goes on, and at the accept - one test per parse - a parse with `failed` set returns
+the default value with `p.err` `file:line:col: text` at the end of input, `text` the one written
+or `an action marked the parse failed`. With the feature, the hot loop gains the position stack's
+work and each refusing arm one `p.failed` test.
 
 ## The `on_error` hook {#error-hook}
 
@@ -82,12 +88,18 @@ optionally a terminal to take in place of the refused token: `end_input` the end
 `kind` a token kind. A substitution is taken when the state the token was refused in acts on it
 and the reduce bound did not refuse: with `end_input` the driver goes on with the end of input
 held and never calls the lexer again, so a parse that accepts returns its root and leaves the
-refused token in `p.lexer.tok`, unread past - a parser reading one construct out of a longer
-stream stops there; with `kind` the token takes that kind, as the `reclassify` hook's kind does,
+refused token in `p.lexer.tok`, unread past; with `kind` the token takes that kind, as the `reclassify` hook's kind does,
 and is shifted as it. A substitution the state does not act on is not taken, and the refusal is
 reported with the hook's text and position. A taken substitution is followed by a reduce, a shift
 or the accept, so between two shifts there are at most `LR_MAX_REDUCES` of them, and at the bound
-none is taken: a hook that answers a substitution on every refusal cannot loop.
+none is taken: a hook that answers a substitution on every refusal cannot loop. A substitution the
+state takes stands for the refused token until it is shifted: when a state refuses it after
+reduces, the hook is not called again - once per refused token - and the error is the default
+message of the ORIGINAL token at its position, its kind restored, with the read-time expected set,
+so most, consistent and accepting agree. An end-of-input substitution that reaches the accept sets
+`p.pending`: the token stays in `p.lexer.tok`, and the next parse on that parser begins with it
+instead of calling the lexer, which is how a parser reading one construct out of a longer stream
+reads the next; a caller that takes the token itself clears `pending` first.
 
 Without the argument the refusal is the one call of `bison_syntax_error`, as before: the hook adds
 nothing to the driver, and with it nothing outside the refusal's branch.

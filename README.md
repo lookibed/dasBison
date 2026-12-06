@@ -84,13 +84,13 @@ def main() {
 - An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
   recovery: the parse stops after the action, `p.err` is `file:line:col: text`, at the
   production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
-  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`.
+  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action fails the compile.
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`) and the stack now, and the expected set
   when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
-  `p.lexer.tok` - or another kind for it. Not called for a lexer error or an action's refusal.
+  `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver; `[bison(stack_reserve = N)]` reserves them when the program starts.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct

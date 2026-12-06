@@ -1771,8 +1771,9 @@ def rf_retag(p : Parser) : int {
 
 // Items an action refuses: a range refuses a low end past its high end at its high end, `@4`; `*`
 // refuses 0 at the token's own position; `/` refuses 0 at the production's position; `^` with an
-// empty `opt` refuses at the empty production's position; `+` writes `p.failed` by hand, which no
-// check reads
+// empty `opt` refuses at the empty production's position; `<` refuses 0 naming `@7`, past its
+// right-hand side; `<<` refuses 0 at a negative line; `+` writes `p.failed` by hand, which the
+// accept reads
 [bison(tokens = CTok, lexer = rf_lex)]
 def rf_most(var p : Parser) : string {
     rule("list", "item") <| $(a : string) => a
@@ -1807,6 +1808,14 @@ def rf_most(var p : Parser) : string {
     rule("item", "'+' NUM") <| $(t : FlexToken) : string {
         p.failed = true
         return "+{text(p.lexer, t)}"
+    }
+    rule("item", "'<' NUM") <| $(t : FlexToken) : string {
+        bison_refuse(p, "no zero lt", 7) if (text(p.lexer, t) == "0")
+        return "<{text(p.lexer, t)}"
+    }
+    rule("item", "'<' '<' NUM") <| $(t : FlexToken) : string {
+        bison_refuse(p, "no zero shift", -1, 2) if (text(p.lexer, t) == "0")
+        return "<<{text(p.lexer, t)}"
     }
     root("list")
 }
@@ -1882,14 +1891,16 @@ def test_action_refusal_held(t : T?) {
     t |> equal(rf_run(@@rf_accepting, "1 ^  7"), "calc.txt:1:6: empty opt [1:6] | num opt | 3")
 }
 
-[test(description = "only an action that calls bison_refuse is checked: an action that sets p.failed itself does not stop the parse; a refusing action stops the parse before the reclassify hook, which runs after the same action when it does not refuse")]
+[test(description = "only an action that calls bison_refuse is checked after it: an action that sets p.failed itself does not stop the parse, which fails at its accept at the end of input with no success value; a refusing action stops the parse before the reclassify hook, which runs after the same action when it does not refuse")]
 def test_action_refusal_scope(t : T?) {
     rf_reads = 0
     rf_log |> clear()
     var p : Parser
     parser_open(p, "+1 2", "calc.txt")
-    t |> equal(rf_most(p), "+1 2")
+    t |> equal(rf_most(p), "")
     t |> success(p.failed)
+    t |> equal(p.err, "calc.txt:1:5: an action marked the parse failed")
+    t |> equal(p.line, 1)
     t |> equal(rf_run(@@rf_hooked, "(2-5) 7"), "2..5 7 | range retag retag num | 7")
     t |> equal(rf_run(@@rf_hooked, "(5-2) 7"), "calc.txt:1:4: empty range [1:4] | range | 6")
 }
@@ -2243,12 +2254,18 @@ enum AlTok {
 
 def al_scan(var lx : AlLexer) : bool {
     return false if (lx.pos >= length(lx.kinds))
+    if (lx.kinds[lx.pos] == '!') {
+        lx.failed = true
+        lx.err = "bad byte"
+        return false
+    }
     lx.tok = AlToken(kind = lx.kinds[lx.pos], line = 1, col = lx.pos + 1, value = lx.values[lx.pos])
     lx.pos++
     return true
 }
 
-//! the parser of `src`: a digit is a NUM of its value, every other byte but a blank its own kind
+//! the parser of `src`: a digit is a NUM of its value, `!` a lexer error, every other byte but a
+//! blank its own kind
 def al_open(var p : AlParser; src : string) {
     p.lexer.kinds |> clear()
     p.lexer.values |> clear()
@@ -2354,4 +2371,164 @@ def test_reentrant_parse(t : T?) {
     var deep : AlParser
     al_open(deep, repeat("(", 60) + "8 + 1" + repeat(")", 60))
     t |> equal(al_count(deep, @@al_calc).blocks, 0ul)
+}
+
+[test(description = "bison_refuse past the right-hand side (@7 of two symbols) refuses at the production's position; a negative line refuses at the production's position too, never leaking the -1 marker")]
+def test_action_refusal_clamp(t : T?) {
+    t |> equal(rf_run(@@rf_most, "1 <0 3"), "calc.txt:1:3: no zero lt [1:3] | num | 3")
+    t |> equal(rf_run(@@rf_most, "1 <<0 3"), "calc.txt:1:3: no zero shift [1:3] | num | 4")
+    t |> equal(rf_run(@@rf_most, "1 <5 <<6"), "1 <5 <<6 | num | 7")
+}
+
+//! whether token `t` is the 0 a helper of `hp_list` finds: the helper returns it, the action refuses
+def hp_zero(p : Parser; t : FlexToken) : bool => text(p.lexer, t) == "0"
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def hp_list(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        bison_refuse(p, "helper says no") if (hp_zero(p, t))
+        return text(p.lexer, t)
+    }
+    rule("item", "'(' NUM ')'") <| $(t : FlexToken) : string {
+        bison_refuse(p, "paren says no") if (hp_zero(p, t))
+        return "({text(p.lexer, t)})"
+    }
+}
+
+[test(description = "a helper that finds the refusal returns it and the action calls bison_refuse: the first refusing item is reported at its own position, never a later arm; bison_refuse called in a helper fails the compile")]
+def test_refuse_in_helper(t : T?) {
+    for (src in ["0 1", "0", "0 1 (5)"]) {
+        var p : Parser
+        parser_open(p, src, "x.txt")
+        t |> equal(hp_list(p), "")
+        t |> equal(p.err, "x.txt:1:1: helper says no")
+        t |> equal(p.line, 1)
+    }
+    var q : Parser
+    parser_open(q, "1 (0)", "x.txt")
+    hp_list(q)
+    t |> equal(q.err, "x.txt:1:3: paren says no")
+    let body = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        nope(p)\n        return 1\n    \}\n"
+    let helper = replace(grammar_module(body), "[bison(",
+                         "def nope(var p : Parser) \{\n    bison_refuse(p, \"helper says no\")\n\}\n[bison(")
+    t |> has_issue(compile_issues("refuse_helper.das", helper),
+                   "bison_refuse is called only directly in a [bison] rule's action")
+    let direct = replace(grammar_module(body), "        nope(p)\n", "        bison_refuse(p, \"no\") if (n.line < 0)\n")
+    t |> equal(compile_issues("refuse_direct.das", direct), "")
+}
+
+[test(description = "positions = true without an on_error hook fails the compile: only the hook reads the position stack")]
+def test_positions_arg(t : T?) {
+    let tok = "enum Tok \{\n    NUM = 256\n\}\n"
+    let src = replace(tok_module(tok), "lexer = lx)", "lexer = lx, positions = true)")
+    t |> has_issue(compile_issues("positions.das", src),
+                   "[bison] positions = true keeps the stack's positions for the on_error hook, which needs on_error = fn")
+}
+
+[flex]
+def sb_lex(var lx : FlexLexer) : bool {
+    rule("[abcwz]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule("[ ]+") {
+    }
+}
+
+var private sb_calls : array<string>
+
+//! takes the end of input in place of every refused token, logging the token it was handed
+[unused_argument(p, expected)]
+def sb_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    sb_calls |> push("{r.name}@{r.line}:{r.col}")
+    return BisonAnswer(end_input = true)
+}
+
+[bison(tokens = CTok, lexer = sb_lex, on_error = sb_hook)]
+def sb_most(var p : Parser) : string {
+    rule("S", "'a' E") <| $(e : string) => "a{e}"
+    rule("S", "'b' E 'z'") <| $(e : string) => "b{e}z"
+    rule("E", "'c'") <| $() => "c"
+    rule("E", "'c' 'w'") <| $() => "cw"
+}
+
+[bison(tokens = CTok, lexer = sb_lex, on_error = sb_hook, default_reduction = "consistent")]
+def sb_consistent(var p : Parser) : string {
+    rule("S", "'a' E") <| $(e : string) => "a{e}"
+    rule("S", "'b' E 'z'") <| $(e : string) => "b{e}z"
+    rule("E", "'c'") <| $() => "c"
+    rule("E", "'c' 'w'") <| $() => "cw"
+}
+
+[bison(tokens = CTok, lexer = sb_lex, on_error = sb_hook, default_reduction = "accepting")]
+def sb_accepting(var p : Parser) : string {
+    rule("S", "'a' E") <| $(e : string) => "a{e}"
+    rule("S", "'b' E 'z'") <| $(e : string) => "b{e}z"
+    rule("E", "'c'") <| $() => "c"
+    rule("E", "'c' 'w'") <| $() => "cw"
+}
+
+[test(description = "on_error: a substitution taken and then refused after reduces reports the original token at its own position with the default message, and the hook is called once for it - the same under most, consistent and accepting")]
+def test_substitution_refused_later(t : T?) {
+    for (parse in [@@sb_most, @@sb_consistent, @@sb_accepting]) {
+        sb_calls |> clear()
+        var p : Parser
+        parser_open(p, "b c a", "x.txt")
+        t |> equal(invoke(parse, p), "")
+        t |> equal(p.err, "x.txt:1:5: unexpected 'a', expected one of: 'z', 'w'")
+        t |> equal(join(sb_calls, " "), "'a'@1:5")
+        t |> equal(text(p.lexer, p.lexer.tok), "a")
+        t |> success(!p.pending)
+    }
+}
+
+[test(description = "on_error: the token an end-of-input substitution leaves unread is pending - the next parse on the same parser begins with it; a caller that takes the token itself clears pending and the next parse reads on")]
+def test_substitution_resume(t : T?) {
+    oe_mode = "end"
+    var p : Parser
+    parser_open(p, "1 + 2 ) 3 + 4", "calc.txt")
+    t |> equal(oe_most(p), "(1+2)")
+    t |> success(p.pending)
+    t |> equal(text(p.lexer, p.lexer.tok), ")")
+    p.pending = false
+    t |> equal(oe_most(p), "(3+4)")
+    t |> success(!p.failed, p.err)
+    t |> success(!p.pending)
+    var q : Parser
+    parser_open(q, "1 + 2 ) 3 + 4", "calc.txt")
+    t |> equal(oe_most(q), "(1+2)")
+    t |> equal(oe_most(q), "")
+    t |> equal(q.err, "calc.txt:1:7: unexpected ')', expected one of: NUM, '('")
+}
+
+[bison(tokens = AlTok, lexer = al_scan)]
+def al_refusing(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) : int {
+        bison_refuse(p, "no nine") if (n.value == 9)
+        return n.value
+    }
+    rule("f", "'(' e ')'")
+}
+
+[test(description = "every return of the driver moves the kept stacks back: after a parse the lexer fails and after one an action refuses, both deeper than the warm-up, a good parse no deeper allocates nothing")]
+def test_no_allocation_after_failures(t : T?) {
+    var good : AlParser
+    al_open(good, repeat("(", 80) + "1 + 2" + repeat(")", 80))
+    t |> equal(al_count(good, @@al_refusing).value, 3)
+    t |> equal(al_count(good, @@al_refusing).blocks, 0ul)
+    var lexfail : AlParser
+    al_open(lexfail, repeat("(", 80) + "1 + !")
+    al_count(lexfail, @@al_refusing)
+    t |> equal(lexfail.err, "bad byte")
+    t |> equal(al_count(good, @@al_refusing).blocks, 0ul)
+    var refused : AlParser
+    al_open(refused, repeat("(", 80) + "1 + 9")
+    al_count(refused, @@al_refusing)
+    t |> equal(refused.err, "1:83: no nine")
+    t |> equal(al_count(good, @@al_refusing).blocks, 0ul)
 }

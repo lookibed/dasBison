@@ -36,7 +36,7 @@ The generated driver reads the lexer by field name, not by type: the macro emits
 function, and inference types each read against the parser struct that function takes - `Parser`
 for a dasFlex lexer, or any struct with `ParserStatus`'s fields (`failed`, `err`, `line`, `col`)
 and a `lexer`, the status fields typed as `ParserStatus` types them (`failed : bool`, `err :
-string`, `line`, `col : int`). `scan(var lexer) : bool` returns `true` with the token in
+string`, `line`, `col : int`, `pending : bool`). `scan(var lexer) : bool` returns `true` with the token in
 `lexer.tok`, or `false` at the end of input or, with `lexer.failed : bool` set, on an error the
 lexer words in `lexer.err : string` at `lexer.line` / `lexer.col : int`; `lexer.file : string`
 names the input, `""` none. Of a token the driver reads `kind : int`, `line` and `col : int`, and
@@ -170,7 +170,9 @@ stack's element type is `typedecl` of its rule's first action called on `default
 global has the type the local had, with no boxing. A parse moves each global into a local
 (`make_stacks`) and clears it - its length 0, its capacity kept - so nothing a failed parse left on
 a stack is seen by the next; before every return (accept, a refused token, a lexer error, an
-action's refusal) it moves each local back into its global (`make_stash`). Reuse needs no
+action's refusal) it moves each local back into its global (`make_stash`); after a good parse
+they hold its leftovers - the start state, the read-time states, tokens a reduce did not pop - which
+the next parse's clear drops. Reuse needs no
 declaration and changes no grammar: a parse no deeper than one before grows no stack, and
 `test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
 allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a failed parse
@@ -184,7 +186,8 @@ deeper than `N` allocates nothing in the driver either; without it the globals s
 A parse started inside an action of a running parse of the same function finds the globals empty,
 since the running parse holds them as locals, and grows stacks of its own; the outer parse's
 stacks are untouched. Each parse moves its stacks back when it returns, the inner one first, so
-the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). An array a move
+the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`), and a nested
+parse allocates its stacks on every call. An array a move
 overwrites is dropped as a local was before, and so is what a cleared stack held past its new
 length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
 finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
