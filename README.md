@@ -244,14 +244,13 @@ possibly in parentheses - and no other: a `(` the scan reads right after a decla
 after a `)` closing parentheses that end with the name, is the name's own list. The declarator's
 reduce on that list carries its names out through the enclosing parentheses; a list's `)` drops
 the names of the lists inside it (a parameter's own function-pointer list), and the lists after
-the own one (a returned function type's) carry nothing. At the file level the names wait for the
-body's `{` - the `{` after the declarator's last `)`, or after the K&R declarations an identifier
-list's names wait through - which declares them; any other declaration drops them, and a block
-or struct body holds no function definition, so its declarators carry nothing out. Enumerators
-are declared in the scope around their `enum`. Every close of a statement or block that runs
-before the next token is read is a default reduction; the `if` without `else` reads the token to
-rule out ELSE, so `c11_reclassify`, the `reclassify` hook, re-decides that token's kind after the
-scope closed.
+the own one (a returned function type's) carry nothing. Outside the parentheses the names wait
+for the body's `{` - the `{` right after a parameter list's `)`, or after the K&R declarations an
+identifier list's names wait through - which declares them; any other declaration drops them.
+Enumerators are declared in the scope around their `enum`. Every close of a statement or block
+that runs before the next token is read is a default reduction; the `if` without `else` reads the
+token to rule out ELSE, so `c11_reclassify`, the `reclassify` hook, re-decides that token's kind
+after the scope closed.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level (each `(` and `{` is a

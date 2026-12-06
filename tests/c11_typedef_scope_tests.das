@@ -82,12 +82,13 @@ let private OWN_LIST_CASES <- [
     ("typedef int T; void r(int a[sizeof(int (*)(int T))], int (*cb)(int (*)(int T))) \{ T t = 0; (void)t; (void)a; (void)cb; \}",
      "T:i r:i a:i T:i cb:i T:i T:t t:i t:i a:i cb:i"),
     ("typedef int T; int ((f))(int T) \{ return T; \}", "T:i f:i T:i T:i"),
-    ("typedef int T; int (*f(int T))(void (*cb)(int Z)) \{ return 0; \} T w;", "T:i f:i T:i cb:i Z:i T:t w:i"),
+    ("typedef int T; int (*f(int T))(void (*cb)(int Z)) \{ T = 0; return 0; \} T w;", "T:i f:i T:i cb:i Z:i T:i T:t w:i"),
     ("typedef int T; int kr(a) int a; \{ T t = a; return t; \}", "T:i kr:i a:i a:i T:t t:i a:i t:i"),
     ("typedef int T; int kr2(a) struct \{ int (*g)(int T); \} a; \{ T t = 0; (void)a; return t; \}",
      "T:i kr2:i a:i g:i T:i a:i T:t t:i a:i t:i"),
     ("typedef int T; struct s \{ int (*fp)(int T); struct \{ T y; \} z; \};", "T:i s:i fp:i T:i T:t y:i z:i"),
-    ("typedef int T; int (*fp)(int T) = \{ (int (*)(T))0 \};", "T:i fp:i T:i T:t")
+    ("typedef int T; int (*fp)(int T) = \{ (int (*)(T))0 \};", "T:i fp:i T:i T:t"),
+    ("typedef int T; int (*fp)(int T), y = sizeof((int)\{ (T)0 \});", "T:i fp:i T:i y:i T:t")
 ]
 
 [test(description = "a function definition's body declares the parameters of its own list only: a function returning a function pointer, three levels of it, a parameter's own function-pointer list, a typedef'd return, K&R, a declaration before another definition, parenthesized names and abstract declarators; a struct member's or an initialized declarator's list declares nothing in a later brace")]

@@ -40,7 +40,7 @@ struct C11Lexer {
     held : array<string>            //!< an own list's names on their way out to the file level
     held_knr : bool
     held_at : int                   //!< the parenthesis level `held` waits in, 0 when none
-    closed_list : bool              //!< the token before is the `)` of a file-level declarator's list
+    closed_list : bool              //!< the token before is the `)` of a declarator's parameter list
     last : int                      //!< the kind of the token handed out last
     before : int                    //!< the kind of the token before it
     before2 : int
@@ -157,20 +157,20 @@ def private arm_params(var lx : C11Lexer; knr : bool) {
     lx |> hold_at(top - 1)
 }
 
-//! the own list's names reach `level`: at the file level they wait for a body (an identifier list's
-//! through the K&R declarations too, after which a typedef name starts a declaration); a block or
-//! struct body has no function definition; a parenthesis holds them until it closes
+//! the own list's names reach `level`: a parenthesis holds them until it closes; outside one they
+//! wait for a body (an identifier list's through the K&R declarations too, after which a typedef
+//! name starts a declaration)
 def private hold_at(var lx : C11Lexer; level : int) {
     lx.held_at = 0
-    if (level == 0) {
-        lx.pending := lx.held
-        lx.armed = true
-        lx.knr = lx.held_knr
-        if (lx.knr) {
-            lx.nests[0].typed = false
-        }
-    } elif (lx.nests[level].paren) {
+    if (lx.nests[level].paren) {
         lx.held_at = level
+        return
+    }
+    lx.pending := lx.held
+    lx.armed = true
+    lx.knr = lx.held_knr
+    if (lx.knr) {
+        lx.nests[level].typed = false
     }
 }
 
@@ -265,7 +265,7 @@ def private settle(var lx : C11Lexer) {
         }
         lx.params |> resize(n.names)
         lx.nests[level - 1].tail = n.tail && !n.list
-        lx.closed_list = n.list && level == 1
+        lx.closed_list = n.list
         if (lx.held_at == level) {
             if (n.list) {
                 lx.held_at = 0
@@ -299,7 +299,7 @@ def private enter(var lx : C11Lexer) {
         lx.nests |> push(C11Nest(typed = in_enum, names = length(lx.params)))
         return if (in_enum)
         lx |> open_scope()
-        if (lx.armed && length(lx.nests) == 2 && (lx.closed_list || (lx.knr && b == ';'))) {
+        if (lx.armed && (lx.closed_list || (lx.knr && b == ';'))) {
             for (name in lx.pending) {
                 lx |> declare_kind(name, int(CTok.IDENTIFIER))
             }
