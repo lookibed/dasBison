@@ -162,6 +162,7 @@ def private resolve_cell(var t : LalrTables; gb : LalrBuilder; cell : int; var r
     }
     t.alt |> erase(cell)
     if (nonassoc) {
+        t.no_default |> insert(cell)
         c.removed |> push_from(survivors)
         c.how = PrecHow.nonassoc
         rep.nonassoc_errors++
@@ -198,6 +199,7 @@ def resolve_precedence(t : LalrTables; gb : LalrBuilder) : PrecResult {
     for (cell in cells) {
         resolve_cell(res.tables, gb, cell, res.report)
     }
+    set_default_reductions(res.tables, t.default_reduction)
     res.tables.conflicts = res.report.by_default
     res.tables.first_conflict = ""
     for (c in res.report.cells) {

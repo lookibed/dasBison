@@ -28,6 +28,14 @@ struct LalrBuilder {
     prec_prods : array<int>     //!< per production: the terminal whose precedence it takes, or -1
 }
 
+//! Bison's `%define lr.default-reduction`: which states reduce by default, on every lookahead with
+//! no action of its own. `most` is bison's default for LALR.
+enum DefaultReduction {
+    most        //!< every state with a reduce: a consistent state's, else its most frequent one
+    consistent  //!< only a consistent state: one reduce and no shift
+    accepting   //!< no state: the accept already reads the end of input
+}
+
 //! The finished tables. `action[state * nterms + term]`: 0 = error, `1 + s` = shift to state s,
 //! `-(1 + p)` = reduce by production p, `LALR_ACCEPT` on the end-of-input column `eof`.
 //! `goto_nt[state * nrules + rule]` = the state after a reduce, or -1. A cell with more than one
@@ -49,6 +57,11 @@ struct LalrTables {
     first_conflict : string
     err : string                //!< "" when the build succeeded, else why not
     err_rule : string           //!< the rule `err` is about, "" when it is about no rule
+    default_reduction : DefaultReduction    //!< the value `defred` and `defaulted` were set under
+    consistent : array<int>     //!< per state: the one production a consistent state reduces by, else -1
+    defred : array<int>         //!< per state: the default reduction's production, or -1
+    defaulted : array<bool>     //!< per state: every lookahead takes `defred`, so no token is read first
+    no_default : table<int>     //!< cells a `%nonassoc` tie made errors: `defred` never fills them
 }
 
 let LALR_ACCEPT = 2147483647   //!< the end-of-input action that marks acceptance
@@ -397,6 +410,80 @@ def private add_action(var b : Builder; var t : LalrTables; si, la, want : int) 
     t.alt[cell] |> push(want)
 }
 
+// the one production state `si` completes when it has no terminal transition and completes nothing
+// else, the augmented start excluded (its reduce is the accept, which reads the end of input); else -1
+def private lone_reduce(b : Builder; si : int) : int {
+    for (s in keys(b.states[si].trans)) {
+        return -1 if (!sym_is_rule(s))
+    }
+    var found = -1
+    var inscope cl <- closure0(b, b.states[si].kernel)
+    for (it in cl) {
+        continue if (it.dot < length(b.prods[it.prod].rhs))
+        return -1 if (it.prod == 0 || found >= 0)
+        found = it.prod
+    }
+    return found
+}
+
+// the reduce of the row of `state` most cells take, the lowest production on a tie; -1 for none
+def private most_frequent_reduce(t : LalrTables; state : int) : int {
+    var counts : table<int; int>
+    for (term in range(t.nterms)) {
+        let a = t.action[state * t.nterms + term]
+        if (a < 0) {
+            counts[-1 - a] = (counts?[-1 - a] ?? 0) + 1
+        }
+    }
+    var best = -1
+    var max_count = 0
+    for (p, n in keys(counts), values(counts)) {
+        if (n > max_count || (n == max_count && p < best)) {
+            best = p
+            max_count = n
+        }
+    }
+    return best
+}
+
+//! Set `defred` and `defaulted` of every state under `policy`, from `consistent`, the primary
+//! actions and `no_default`; `build_lalr` and `resolve_precedence` call it on the tables they return.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def set_default_reductions(var t : LalrTables; policy : DefaultReduction) {
+    t.default_reduction = policy
+    t.defred |> resize(t.nstates)
+    t.defaulted |> resize(t.nstates)
+    for (s in range(t.nstates)) {
+        var p = -1
+        if (policy != DefaultReduction.accepting) {
+            p = t.consistent[s]
+            if (p < 0 && policy == DefaultReduction.most) {
+                p = most_frequent_reduce(t, s)
+            }
+        }
+        t.defred[s] = p
+        var whole = p >= 0
+        for (term in range(t.nterms)) {
+            break if (!whole)
+            let cell = s * t.nterms + term
+            let a = t.action[cell]
+            whole = (a == 0 || a == reduce_action(p)) && !(t.no_default |> key_exists(cell))
+        }
+        t.defaulted[s] = whole
+    }
+}
+
+//! The action `state` takes on `term`: its cell's, else the reduce by `defred[state]` (as an action)
+//! when the cell is empty and not a `%nonassoc` error, else 0. The one place a driver applies
+//! a default reduction on a token it has read.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def lr_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int {
+    let cell = state * nterms + term
+    let a = action[cell]
+    return a if (a != 0 || defred[state] < 0 || no_default |> key_exists(cell))
+    return -(1 + defred[state])
+}
+
 def private build_tables(var b : Builder; var t : LalrTables) {
     let hash = hash_la(b)
     t.nstates = length(b.states)
@@ -405,7 +492,9 @@ def private build_tables(var b : Builder; var t : LalrTables) {
     for (g in t.goto_nt) {
         g = -1
     }
+    t.consistent |> resize(t.nstates)
     for (si in range(length(b.states))) {
+        t.consistent[si] = lone_reduce(b, si)
         for (s, to in keys(b.states[si].trans), values(b.states[si].trans)) {
             if (sym_is_rule(s)) {
                 t.goto_nt[si * t.nrules + sym_rule_of(s)] = to
@@ -503,10 +592,11 @@ def private check_well_formed(b : Builder; var t : LalrTables) {
     }
 }
 
-//! Build the LALR(1) tables of `gb` with `root` as the start rule. The result's `err` is
-//! non-empty for an undeclared symbol or a reachable rule that derives no terminal string, and the
-//! tables are then empty. A conflict is not an error: every action of the cell is kept (`alt`).
-def build_lalr(gb : LalrBuilder; root : int) : LalrTables {
+//! Build the LALR(1) tables of `gb` with `root` as the start rule, default reductions set under
+//! `policy`. The result's `err` is non-empty for an undeclared symbol or a reachable rule that
+//! derives no terminal string, and the tables are then empty. A conflict is not an error: every
+//! action of the cell is kept (`alt`).
+def build_lalr(gb : LalrBuilder; root : int; policy : DefaultReduction = DefaultReduction.most) : LalrTables {
     var t : LalrTables
     t.root = root
     t.term_names := gb.term_names
@@ -543,6 +633,7 @@ def build_lalr(gb : LalrBuilder; root : int) : LalrTables {
         build_lr0(b)
         compute_lookaheads(b)
         build_tables(b, t)
+        set_default_reductions(t, policy)
     }
     t.prods <- b.prods
     if (b.first_cell >= 0) {
@@ -581,6 +672,8 @@ struct LrParse {
     expected : array<int>       //!< terminal ids the parser would have taken at `pos`, ascending,
                                 //!< from the stack the refused token was read on
     reductions : array<int>     //!< the productions reduced, in order (indexes into `prods`)
+    reads : array<int>          //!< per reduction: the tokens read when it ran, the end of input counted
+    read : int                  //!< the tokens read in all, the end of input counted
     err : string
 }
 
@@ -655,7 +748,8 @@ def lr_stack_at_read(stack : array<int>; low : int; saved : array<int>) : array<
 }
 
 //! Run the tables over `tokens` (terminal ids, the end of input implied) with one stack, taking the
-//! primary action of a conflicting cell (`action`, never `alt`).
+//! primary action of a conflicting cell (`action`, never `alt`), and reading a token only when the
+//! state is not defaulted (`#default-reductions`).
 [arch(at="../ARCHITECTURE.md#driver")]
 def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
     var res : LrParse
@@ -669,11 +763,24 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
     var reduces = 0
     var low = 1
     var saved : array<int>
+    var term = -1
+    var held = false
     while (true) {
-        let term = pos < length(tokens) ? tokens[pos] : t.eof
         let top = stack[length(stack) - 1]
-        let known = pos >= length(tokens) || (term >= 0 && term < t.eof)
-        let a = known ? cell_action(t, top, term) : 0
+        var a = 0
+        if (!held && t.defaulted[top]) {
+            a = reduce_action(t.defred[top])
+        } else {
+            if (!held) {
+                term = pos < length(tokens) ? tokens[pos] : t.eof
+                held = true
+                res.read++
+                low = length(stack)
+                saved |> clear()
+            }
+            let known = pos >= length(tokens) || (term >= 0 && term < t.eof)
+            a = known ? lr_action(t.action, t.defred, t.no_default, t.nterms, top, term) : 0
+        }
         if (a == LALR_ACCEPT) {
             res.ok = true
             return <- res
@@ -681,10 +788,10 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
             stack |> push(a - 1)
             pos++
             reduces = 0
-            low = length(stack)
-            saved |> clear()
+            held = false
         } elif (a < 0 && reduces < LR_MAX_REDUCES) {
             res.reductions |> push(-1 - a)
+            res.reads |> push(res.read)
             reduces++
             lr_keep_popped(stack, low, saved, length(stack) - length(t.prods[-1 - a].rhs))
             if (!reduce_on(t, stack, -1 - a)) {
@@ -694,11 +801,13 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
         } else {
             res.pos = pos
             res.state = top
-            res.token = term
-            var inscope cols <- prod_columns(t)
-            var inscope at_read <- lr_stack_at_read(stack, low, saved)
-            res.expected <- lr_expected(t.action, t.goto_nt, cols.lhs, cols.len, t.nterms, t.nrules,
-                                        at_read)
+            res.token = held ? term : -1
+            if (held) {
+                var inscope cols <- prod_columns(t)
+                var inscope at_read <- lr_stack_at_read(stack, low, saved)
+                res.expected <- lr_expected(t.action, t.goto_nt, cols.lhs, cols.len, t.nterms, t.nrules,
+                                            at_read)
+            }
             let why = a < 0 ? "reduce loop" : "unexpected terminal {term}"
             res.err = "{why} in state {top}"
             return <- res
