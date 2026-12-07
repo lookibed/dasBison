@@ -513,3 +513,18 @@ def test_most_tie_lowest_production(t : T?) {
     t |> equal(r.token, tb.eof)
     t |> equal(r.expected, [tid(gb, "x"), tid(gb, "y")])
 }
+
+[test(description = "state_items: a state's kernel items as (production, dot) and in words - the start state, the accepting state with two kernel items, a state with two, a state after an opening parenthesis - and not their closure")]
+def test_state_items(t : T?) {
+    let gb <- expr_grammar()
+    let tb <- build_lalr(gb, gb.rule_index?["E"] ?? -1)
+    t |> equal(state_items(tb, 0), [int2(0, 0)])
+    t |> equal(state_items(tb, 1), [int2(0, 1), int2(1, 1)])
+    t |> equal(tb.action[1 * tb.nterms + tb.eof], LALR_ACCEPT)
+    let words <- [for (s in [0, 1, 2, 4]); join([for (it in state_items(tb, s)); describe_item(tb, it)], "; ")]
+    t |> equal(words[0], "<start> ::= . E")
+    t |> equal(words[1], "<start> ::= E .; E ::= E . + T")
+    t |> equal(words[2], "E ::= T .; T ::= T . * F")
+    t |> equal(words[3], "F ::= ( . E )")
+    t |> equal(length(tb.kernels), tb.nstates)
+}

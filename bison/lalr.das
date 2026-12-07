@@ -62,6 +62,7 @@ struct LalrTables {
     defred : array<int>         //!< per state: the default reduction's production, or -1
     defaulted : array<bool>     //!< per state: every lookahead takes `defred`, so no token is read first
     no_default : table<int>     //!< cells a `%nonassoc` tie made errors: `defred` never fills them
+    kernels : array<array<int2>> //!< per state: its kernel items, (production, dot) - `state_items`
 }
 
 let LALR_ACCEPT = 2147483647   //!< the end-of-input action that marks acceptance
@@ -379,6 +380,26 @@ def describe_prod(t : LalrTables; p : int) : string {
     }
 }
 
+//! The kernel items of state `s` - the items its goto or the start made, not their closure - as
+//! (table production, dot position) pairs: what was being parsed when the parser stood in `s`.
+[arch(at="../ARCHITECTURE.md#state-items")]
+def state_items(t : LalrTables; s : int) : array<int2> => <- clone_to_move(t.kernels[s])
+
+//! An item in words: `expr ::= expr '+' . expr`.
+[arch(at="../ARCHITECTURE.md#state-items")]
+def describe_item(t : LalrTables; item : int2) : string {
+    let pr & = unsafe(t.prods[item.x])
+    return build_string() $(var w) {
+        w |> write(t.rule_names[pr.lhs])
+        w |> write(" ::=")
+        for (s, i in pr.rhs, count()) {
+            w |> write(i == item.y ? " . " : " ")
+            w |> write(sym_is_rule(s) ? t.rule_names[sym_rule_of(s)] : t.term_names[s])
+        }
+        w |> write(" .") if (item.y == length(pr.rhs))
+    }
+}
+
 //! A cell's action in words: `shift to 12`, `reduce A ::= x`, `accept`, `error`.
 def describe_action(t : LalrTables; a : int) : string {
     if (a == LALR_ACCEPT) {
@@ -637,6 +658,7 @@ def build_lalr(gb : LalrBuilder; root : int; policy : DefaultReduction = Default
         compute_lookaheads(b)
         build_tables(b, t)
         set_default_reductions(t, policy)
+        t.kernels <- [for (st in b.states); [for (it in st.kernel); int2(it.prod, it.dot)]]
     }
     t.prods <- b.prods
     if (b.first_cell >= 0) {

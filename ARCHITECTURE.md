@@ -31,11 +31,12 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   in a right-hand side and in `%bison~` text. Emits no code.
 - `bison/bison_parser.das` - what a generated parser runs on: `ParserStatus`, `Parser` (the
   dasFlex parser), `parser_open`, `text(lx, token)`, and the helpers the driver calls (`bison_pop`, `bison_terminal`,
-  `bison_keep_popped`, `bison_expected`, `bison_syntax_error`, `bison_lexer_failed`). Builds no
-  tables.
+  `bison_keep_popped`, `bison_expected`, `bison_syntax_error`, `bison_lexer_failed`), an action's
+  `bison_refuse`, and the `on_error` hook's `BisonRefusal` and `BisonAnswer`. Builds no tables.
 - `bison/bison_macro.das` - the `[bison]` function annotation: reads the body's calls, builds and
   resolves the tables, and emits the globals, the action functions and the driver. Holds no
-  runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`.
+  runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
+  its errors: `ARCHITECTURE_ERRORS.md`.
 - `bison/bison_reader.das` - the `%bison~` reader: `bison_reader_source` (the text into the source
   of a `[bison]` function, `BisonReaderOutput`) and the `BisonReader` reader macro. Builds no
   tables and no AST; `bison_macro` requires it publicly, so `require bison/bison_macro` brings it.
@@ -109,7 +110,8 @@ first such rule; `err_rule` holds its name, so a front end places the error at t
 `lr_parse` runs one stack and takes the primary action of a cell (`action`, never `alt`), which is
 the shift in a shift/reduce cell - the dangling `else` binds to the inner `if`. It runs no
 actions and its tokens' kinds are fixed, so re-deciding a held token's kind after an action is the
-`[bison]` driver's alone (`ARCHITECTURE_MACRO.md#reclassify-hook`). Holding no
+`[bison]` driver's alone (`ARCHITECTURE_MACRO.md#reclassify-hook`), as are an action's refusal
+and the `on_error` hook (`ARCHITECTURE_ERRORS.md`). Holding no
 token, it takes `lr_no_read_action` - a defaulted state's reduce, below the reduce bound - and
 otherwise reads one; on a held token it takes the action through `lr_action`, so a default
 reduction applies on a token with no action of its own (`#default-reductions`). `LrParse.reads`
@@ -124,6 +126,21 @@ since the user's module sees only `bison/bison_parser`. The list is exact and no
 cells of a state. `LR_MAX_REDUCES` bounds the reductions between two shifts, so a cyclic grammar's
 primary actions cannot loop; at the bound the driver reads a token if it holds none, so every
 refusal names a token and its expected set.
+
+## State items {#state-items}
+
+A state is the set of items its kernel names: the items the start or a goto made, the dot just
+past the symbol the parser shifted or reduced into it. Their closure adds only dot-0 items, which
+say what may start next, not what is being parsed. `build_lalr` keeps each state's kernel in
+`kernels` as (table production, dot) pairs; `state_items(t, s)` returns them and `describe_item`
+words one as `expr ::= expr '+' . term` (a final dot as ` .`). A refused token's read-time top
+state therefore names the construct the token ended - what a production parser's error needs
+(clang's `expected ';' after expression`). The `[bison]` macro emits the words, not the pairs: with
+`state_items = "name"` the module gets the private global `name : array<array<string>>`, per state
+its kernel items in words, which the `on_error` hook reads by `r.read_states`' top; a grammar that
+does not ask gets no global and no other code. The C layer classifies states on the error path
+from those words (the left-hand side before ` ::=`, the symbol after the dot), so the emitted data
+is the one table it reads and nothing per shift or reduce.
 
 ## Default reductions {#default-reductions}
 

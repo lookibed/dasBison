@@ -1,8 +1,9 @@
 # dasBison architecture: the `[bison]` macro
 
 A companion of `ARCHITECTURE.md`, under the same contract (`ARCHITECTURE_COMMON.md`): the
-`[bison]` annotation over the core - its grammar, values, compile-time tables, generated driver and
-errors - and the `%bison~` reader, its text front end.
+`[bison]` annotation over the core - its grammar, values, compile-time tables and generated driver
+- and the `%bison~` reader, its text front end. How the driver fails - a refused token, an action's
+refusal, the `on_error` hook - is `ARCHITECTURE_ERRORS.md`.
 
 ## The `[bison]` macro {#macro}
 
@@ -35,7 +36,7 @@ The generated driver reads the lexer by field name, not by type: the macro emits
 function, and inference types each read against the parser struct that function takes - `Parser`
 for a dasFlex lexer, or any struct with `ParserStatus`'s fields (`failed`, `err`, `line`, `col`)
 and a `lexer`, the status fields typed as `ParserStatus` types them (`failed : bool`, `err :
-string`, `line`, `col : int`). `scan(var lexer) : bool` returns `true` with the token in
+string`, `line`, `col : int`, `pending : bool`). `scan(var lexer) : bool` returns `true` with the token in
 `lexer.tok`, or `false` at the end of input or, with `lexer.failed : bool` set, on an error the
 lexer words in `lexer.err : string` at `lexer.line` / `lexer.col : int`; `lexer.file : string`
 names the input, `""` none. Of a token the driver reads `kind : int`, `line` and `col : int`, and
@@ -159,6 +160,45 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
+## The driver's stacks {#macro-stacks}
+
+The driver's stacks - the states, the shifted tokens, the read-time states, with positions the
+position stack and its read-time copy, and one value stack per rule that yields - are `array`s
+kept between parses in a parse context: the public struct `<func>`Stacks`, a field per stack
+(`add_stack_context`). A value stack's element type is `typedecl` of its rule's first action called
+on `default<P>`, so each field has the type the local had, with no boxing. The macro emits
+`<func>_with(var p : P; var stacks : <func>`Stacks)`, the driver, and makes the annotated
+`<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays one
+function. `make_<func>_stacks(reserve)` makes a context with every stack reserved to `reserve`.
+
+A parse moves each field into a local (`make_stacks`) and clears it - its length 0, its capacity
+kept - so nothing a failed parse left on a stack is seen by the next; before every return (accept,
+a refused token, a lexer error, an action's refusal) it moves each local back into its field
+(`make_stash`); after a good parse they hold its leftovers - the start state, the read-time states,
+tokens a reduce did not pop - which the next parse's clear drops. Reuse needs no declaration and
+changes no grammar: a parse no deeper than one before over the same context grows no stack, and
+`test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
+allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a failed parse
+followed by a good one gives the good one's value and 0 blocks.
+
+`[bison(stack_reserve = N)]` initializes the global context with `make_<func>_stacks(N)`, so the
+reservation happens when the program's context starts and the FIRST one-argument parse no deeper
+than `N` allocates nothing in the driver either; without it the global starts empty. A caller
+that holds its own context reserves it when it makes it, and pays the memory only where it
+holds one (`test_parse_context`).
+
+A parse started inside an action of a running parse over the same context finds the fields empty,
+since the running parse holds them as locals, and grows stacks of its own on every call; the
+outer parse's stacks are untouched. Each parse moves its stacks back when it returns, the inner
+one first, so the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). A
+nested parse over a context of its own allocates nothing after its warm-up. An array a move
+overwrites is dropped as a local was before, and so is what a cleared stack held past its new
+length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
+finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
+action leaves its context empty, and the next parse grows it again. The global context is the
+program context's, so two contexts never share it; the hooks and actions are not handed it, and
+`BisonRefusal` carries copies.
+
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
@@ -169,7 +209,7 @@ left it: its kind, text and position. The hook reads them and whatever scope sta
 its lexer keep, without scanning; it takes the parser, not the lexer, because the scopes may live
 in either. It changes nothing: its one effect is the kind it returns, and the call allocates
 nothing. The driver's own state - the state stack, the value stacks, the held terminal - is locals
-of the emitted function, not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
+of the emitted function during a parse (`#macro-stacks`), not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
 the function's `var` parameter, so a `var` parameter compiles too; a hook that writes through it -
 the tests' hooks log their calls - must leave the lexer's position and `p.lexer.tok` alone.
 
@@ -203,24 +243,6 @@ Without the argument `make_retag` emits nothing: the arms are the ones above, wi
 branch. With it, each arm of an action production gains two comparisons of the held terminal
 (`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison of the returned
 kind with the token's; a changed kind costs the kind map's lookup and the error-state reset.
-
-## Parse errors {#macro-errors}
-
-A refused token - a zero cell, a kind the grammar does not know, the reduce bound - stops the
-parse: `p.failed` is set, `p.line` / `p.col` are the token's position (the lexer's at the end of
-input), the function returns a default-initialized value of its result type, and `p.err` is
-
-    file:line:col: unexpected TOKEN, expected one of: a, b, c
-
-with `file:` left out when the lexer has no file name. `TOKEN` and the expected names are the
-grammar's: an enum member's name, a quoted character as written, `end of input`; an unknown kind
-reads `token kind N`. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
-chain from the state stack the refused token was read on ends in a shift or accept for - the
-driver keeps the read-time states its reduces remove - computed by `bison_expected` from the
-emitted tables, so it is exact and in terminal order. A lexer error is the parser's
-error as the lexer worded it. A grammar error - an unknown name, a bad right-hand side, an action
-whose arguments do not match its values - fails the compile at the rule's line; a grammar that
-names no token fails it at its first rule, since the kind map would have no entry.
 
 ## Two front ends, one back end {#reader}
 

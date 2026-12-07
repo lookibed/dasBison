@@ -1,7 +1,7 @@
 # dasBison Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (package root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md` and its companion `ARCHITECTURE_MACRO.md`.
+docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md` and `ARCHITECTURE_ERRORS.md`.
 
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
@@ -83,9 +83,25 @@ defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-dr
 or read a field of the lexer or its token the lexer contract does not name, is a defect** - another
 lexer plugs in by those field names alone (`ARCHITECTURE_MACRO.md#lexer-contract`).
 
-**A diff that makes a `[bison]` parse error report a position, a token name or an expected set
-other than the refused token's, the grammar's names, and the reduce chains' set, or return without
-setting `failed`, is a defect** (`ARCHITECTURE_MACRO.md#macro-errors`).
+**A diff that makes a `[bison]` parse error without an `on_error` hook report a position, a token
+name or an expected set other than the refused token's, the grammar's names, and the reduce chains'
+set, or return without setting `failed`, is a defect** (`ARCHITECTURE_ERRORS.md#macro-errors`).
+
+**A diff that makes the `[bison]` driver of a grammar no action of which calls `bison_refuse`, or
+of one without `on_error` or `positions = true`, emit code for the feature it lacks is a defect** -
+each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
+`ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
+
+**A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
+same function over the same context - a parse started inside an action over its outer parse's
+context, which grows its own stacks, excepted - or lets a parse see what an earlier one left on a
+stack, is a defect** - the driver's stacks are kept between parses in a parse context and cleared
+at a parse's start (`ARCHITECTURE_MACRO.md#macro-stacks`).
+
+**A return path of the generated driver must move every kept stack back into its context
+(`make_stash`), and a new return path must come with an allocation-count row of a good parse after
+it** - a path that skips it leaves the context empty and the next parse grows it again
+(`ARCHITECTURE_MACRO.md#macro-stacks`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a

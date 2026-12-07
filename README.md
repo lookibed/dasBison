@@ -77,11 +77,22 @@ def main() {
 - `[bison(reclassify = fn)]` re-decides the held token after an action: `def fn(var p) : int`
   returns the kind of `p.lexer.tok` as the parser's scopes now have it (a name an action declared
   or a closed scope removed), and the driver goes on with that kind. It is called after every
-  action that runs while a token other than the end of input is held, never after a shift; without
-  the argument the driver has no call for it.
+  action that runs while a token other than the end of input is held, never after a shift.
 - A refused token sets `p.failed`, `p.line`, `p.col` and `p.err`
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.
+- An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
+  recovery: the parse stops after the action, `p.err` is `file:line:col: text`, at the
+  production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
+  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action fails the compile.
+- `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
+  array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
+  (its symbols' positions too with `positions = true`) and the stack now, and the expected set
+  when it asks; it answers a text and a position, or the
+  end of input in place of the token - the parse then accepts what it read and leaves the token in
+  `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
+- The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
+  the driver; `stack_reserve = N` reserves them; `func_with(p, make_func_stacks(N))` uses your own.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
   with `ParserStatus`'s fields (`failed : bool`, `err : string`, `line`, `col : int`) and a `lexer`
   that `lexer = scan` advances - `scan(var lx) : bool`, the token in `lx.tok` (`kind : int`,
@@ -256,8 +267,12 @@ the declarator's reduce on that list carries its names out through the enclosing
 list's `)` drops the names of the lists inside it (a parameter's own function-pointer list), and the
 lists after the own one (a returned function type's) carry nothing. Outside the parentheses the
 names wait for the `{` right after the list's `)`, which declares them; any declaration drops them.
-A K&R body declares nothing: an identifier list's names are identifiers already. `c11_reclassify`,
-the `reclassify` hook, re-decides the token held across an action that changed a scope.
+A K&R body declares nothing: an identifier list's names are identifiers already. An identifier list
+is only a definition's own list; its declaration list follows only it and declares each of its names
+once, with no initializer and no storage class but `register`. The actions refuse the rest through
+`bison_refuse` in clang's words at clang's place - a missing `;` at the end of the token before it,
+which the lexer records (`prev_end`); a struct member's identifier list too.
+`c11_reclassify`, the `reclassify` hook, re-decides the token held across a scope-changing action.
 
 **Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
 where a name is declared: after a type specifier of the same nesting level and before the level's
