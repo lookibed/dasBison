@@ -401,6 +401,7 @@ struct private RDecls {
     tokens : string
     lexer : string
     expected : int = -1
+    default_reduction : string  //!< `%define lr.default-reduction`'s value, "" when absent
     start : string
     start_line : int
     types : table<string; string>
@@ -527,7 +528,8 @@ def private strip_comments(line : string) : string {
     }
 }
 
-//! one line of the declarations: `%left` / `%right` / `%nonassoc`, `%expect`, `%start`, `%type`
+//! one line of the declarations: `%left` / `%right` / `%nonassoc`, `%expect`,
+//! `%define lr.default-reduction`, `%start`, `%type`
 def private declaration(var s : RScan; var decls : RDecls; line : string) {
     var inscope items : array<string>
     for (word in split_by_chars(line, " \t")) {
@@ -551,6 +553,11 @@ def private declaration(var s : RScan; var decls : RDecls; line : string) {
         if (decls.expected < 0) {
             fail(s, "%expect takes the number of shift/reduce conflicts")
         }
+    } elif (head == "%define" && length(items) == 3 && items[1] == "lr.default-reduction") {
+        decls.default_reduction = items[2]
+        if (items[2] != "most" && items[2] != "consistent" && items[2] != "accepting") {
+            fail(s, "%define lr.default-reduction takes most, consistent or accepting")
+        }
     } elif (head == "%start" && length(items) == 2) {
         decls.start = items[1]
         decls.start_line = s.line
@@ -558,7 +565,7 @@ def private declaration(var s : RScan; var decls : RDecls; line : string) {
     } elif (head == "%type") {
         type_line(s, decls, line)
     } else {
-        fail(s, "a declaration is %left, %right, %nonassoc, %expect N, %start NAME or %type <Type> NAMES")
+        fail(s, "a declaration is %left, %right, %nonassoc, %expect N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES")
     }
 }
 
@@ -688,7 +695,8 @@ def bison_reader_source(text : string) : BisonReaderOutput {
     }
     let rr <- plan_rules(s, decls, alts, root)
     let expected = decls.expected >= 0 ? ", expected = {decls.expected}" : ""
-    var o = ROut(text = "[bison(tokens = {decls.tokens}, lexer = {decls.lexer}{expected})] def {decls.name}(var p : Parser) : {decls.result} \{")
+    let dr = empty(decls.default_reduction) ? "" : ", default_reduction = \"{decls.default_reduction}\""
+    var o = ROut(text = "[bison(tokens = {decls.tokens}, lexer = {decls.lexer}{expected}{dr})] def {decls.name}(var p : Parser) : {decls.result} \{")
     for (dc in decls.calls) {
         put(o, dc.line, dc.call)
     }

@@ -95,6 +95,214 @@ def test_runtime_edges(t : T?) {
     t |> equal(p.err, "")
 }
 
+enum TnTok {
+    TYPE = 256
+    NAME
+    TYPENAME
+}
+
+//! a type-name lexer's token: the fields the driver reads and the word
+struct TnToken {
+    kind : int
+    line : int
+    col : int
+    word : string
+}
+
+//! a lexer over blank-separated words that asks the parser's table of declared names: `type` is the
+//! keyword, a declared name a TYPENAME, `;` itself, any other word a NAME
+struct TnLexer {
+    words : array<string>
+    pos : int
+    line : int
+    col : int
+    tok : TnToken
+    failed : bool
+    err : string
+    file : string
+    types : table<string>           //!< the names the `type NAME ;` actions declared
+    kinds : array<int>              //!< the kind of every token given, in order
+    given_at_action : array<int>    //!< per `type NAME ;` action: the tokens given when it ran
+}
+
+struct TnParser : ParserStatus {
+    lexer : TnLexer
+}
+
+//! one word per call, its column its 1-based index; `?` is the lexer's error
+def tn_scan(var lx : TnLexer) : bool {
+    return false if (lx.pos >= length(lx.words))
+    let w = lx.words[lx.pos]
+    lx.pos++
+    if (w == "?") {
+        lx.failed = true
+        lx.col = lx.pos
+        lx.err = "1:{lx.pos}: no token starts with '?'"
+        return false
+    }
+    lx.col = lx.pos + 1
+    var kind = int(TnTok.NAME)
+    if (w == ";") {
+        kind = ';'
+    } elif (w == "type") {
+        kind = int(TnTok.TYPE)
+    } elif (lx.types |> key_exists(w)) {
+        kind = int(TnTok.TYPENAME)
+    }
+    lx.tok = TnToken(kind = kind, line = 1, col = lx.pos, word = w)
+    lx.kinds |> push(kind)
+    return true
+}
+
+//! `src`'s tree through `parse`, or the error after the default value; the token kinds the lexer
+//! gave, the tokens given when each declaring action ran, and the parser's line:col
+def private tn_run(parse : function<(var p : TnParser) : string>; src : string) : tuple<out : string; kinds : array<int>; given : array<int>; at : string> {
+    var p : TnParser
+    p.lexer.words <- [for (w in split(src, " ")); w]
+    p.lexer.line = 1
+    p.lexer.col = 1
+    let v = invoke(parse, p)
+    return <- (out = p.failed ? "{v}|{p.err}" : v, kinds <- p.lexer.kinds, given <- p.lexer.given_at_action,
+               at = "{p.line}:{p.col}")
+}
+
+// the type-name language under bison's three lr.default-reduction values: `type NAME ;` declares
+// NAME in the table the lexer asks, so the next statement can use it as a type
+[bison(tokens = TnTok, lexer = tn_scan)]
+def tn_most(var p : TnParser) : string {
+    rule("prog", "stmt") <| $(s : string) => s
+    rule("prog", "prog stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : TnToken) : string {
+        p.lexer.types |> insert(n.word)
+        p.lexer.given_at_action |> push(length(p.lexer.kinds))
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : TnToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : TnToken) => "expr({n.word})"
+}
+
+[bison(tokens = TnTok, lexer = tn_scan, default_reduction = "consistent")]
+def tn_consistent(var p : TnParser) : string {
+    rule("prog", "stmt") <| $(s : string) => s
+    rule("prog", "prog stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : TnToken) : string {
+        p.lexer.types |> insert(n.word)
+        p.lexer.given_at_action |> push(length(p.lexer.kinds))
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : TnToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : TnToken) => "expr({n.word})"
+}
+
+[bison(tokens = TnTok, lexer = tn_scan, default_reduction = "accepting")]
+def tn_accepting(var p : TnParser) : string {
+    rule("prog", "stmt") <| $(s : string) => s
+    rule("prog", "prog stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : TnToken) : string {
+        p.lexer.types |> insert(n.word)
+        p.lexer.given_at_action |> push(length(p.lexer.kinds))
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : TnToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : TnToken) => "expr({n.word})"
+}
+
+[test(description = "under most and consistent the action of `type T ;` runs before the lexer is asked for the next token, so the lexer gives T as a TYPENAME; under accepting it runs after, T comes as a NAME and `T x` is refused at x")]
+def test_action_before_next_token(t : T?) {
+    let src = "type T ; T x ; y ;"
+    let typename = int(TnTok.TYPENAME)
+    let name = int(TnTok.NAME)
+    let kinds_seen <- [int(TnTok.TYPE), name, ';', typename, name, ';', name, ';']
+    for (parse in [@@tn_most, @@tn_consistent]) {
+        let r <- tn_run(parse, src)
+        t |> equal(r.out, "type(T) var(T x) expr(y)")
+        t |> equal(r.kinds, kinds_seen)
+    }
+    let old <- tn_run(@@tn_accepting, src)
+    t |> equal(old.out, "|1:5: unexpected NAME, expected one of: ';'")
+    t |> equal(old.kinds, [int(TnTok.TYPE), name, ';', name, name])
+}
+
+[test(description = "the lexer has given exactly the tokens of the statement when the action that ends it runs: 3 and then 3 more under most and consistent, one token past it (4, 7) under accepting; a declared name a later statement uses as a type reads as one under every value once a token separates them")]
+def test_tokens_given_at_action(t : T?) {
+    let src = "type A ; type B ; A a ;"
+    for (parse in [@@tn_most, @@tn_consistent]) {
+        let r <- tn_run(parse, src)
+        t |> equal(r.given, [3, 6])
+        t |> equal(r.out, "type(A) type(B) var(A a)")
+    }
+    let old <- tn_run(@@tn_accepting, src)
+    t |> equal(old.given, [4, 7])
+    t |> equal(old.out, "type(A) type(B) var(A a)")
+}
+
+[test(description = "a lexer error at the token after `type T ;` comes after the statement's defaulted reduces under most and consistent - the action has run, with 3 tokens given - and before them under accepting, which reads first; the error's text and position are the lexer's under every value")]
+def test_lexer_error_after_default_reduces(t : T?) {
+    let src = "type T ; ?"
+    for (parse in [@@tn_most, @@tn_consistent]) {
+        let r <- tn_run(parse, src)
+        t |> equal(r.out, "|1:4: no token starts with '?'")
+        t |> equal(r.at, "1:4")
+        t |> equal(r.given, [3])
+    }
+    let old <- tn_run(@@tn_accepting, src)
+    t |> equal(old.out, "|1:4: no token starts with '?'")
+    t |> equal(old.at, "1:4")
+    t |> equal(length(old.given), 0)
+}
+
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "consistent")]
+def calc_consistent(var p : Parser) : float {
+    prec_left("+", "-")
+    prec_left("*", "/")
+    rule("expr", "expr '+' expr") <| $(a : float; b : float) : float {
+        return a + b
+    }
+    rule("expr", "expr '-' expr") <| $(a, b : float) => a - b
+    rule("expr", "expr '*' expr") <| $(a, b : float) => a * b
+    rule("expr", "expr '/' expr") <| $(a, b : float) => a / b
+    rule("expr", "'(' expr ')'") <| $(e : float) => e
+    rule("expr", "NUM") <| $(t : FlexToken) => to_float(text(p.lexer, t))
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "accepting")]
+def calc_accepting(var p : Parser) : float {
+    prec_left("+", "-")
+    prec_left("*", "/")
+    rule("expr", "expr '+' expr") <| $(a : float; b : float) : float {
+        return a + b
+    }
+    rule("expr", "expr '-' expr") <| $(a, b : float) => a - b
+    rule("expr", "expr '*' expr") <| $(a, b : float) => a * b
+    rule("expr", "expr '/' expr") <| $(a, b : float) => a / b
+    rule("expr", "'(' expr ')'") <| $(e : float) => e
+    rule("expr", "NUM") <| $(t : FlexToken) => to_float(text(p.lexer, t))
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "consistent")]
+def assoc_consistent(var p : Parser) : float {
+    prec_nonassoc("<")
+    prec_left("+")
+    prec_right("^")
+    rule("expr", "expr '<' expr") <| $(a, b : float) => a < b ? 1.0 : 0.0
+    rule("expr", "expr '+' expr") <| $(a, b : float) => a + b
+    rule("expr", "expr '^' expr") <| $(a, b : float) => pow(a, b)
+    rule("expr", "NUM") <| $(t : FlexToken) => to_float(text(p.lexer, t))
+}
+
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "accepting")]
+def assoc_accepting(var p : Parser) : float {
+    prec_nonassoc("<")
+    prec_left("+")
+    prec_right("^")
+    rule("expr", "expr '<' expr") <| $(a, b : float) => a < b ? 1.0 : 0.0
+    rule("expr", "expr '+' expr") <| $(a, b : float) => a + b
+    rule("expr", "expr '^' expr") <| $(a, b : float) => pow(a, b)
+    rule("expr", "NUM") <| $(t : FlexToken) => to_float(text(p.lexer, t))
+}
+
 enum LoopTok {
     X = 1
 }
@@ -177,6 +385,51 @@ def ifs(var p : Parser) : string {
     rule("stmt", "IF stmt ELSE stmt") <| $(i : FlexToken; a : string; e : FlexToken;
                                            b : string) => "if({a}, {b})"
     rule("stmt", "X") <| $() => "x"
+}
+
+[bison(tokens = ITok, lexer = if_lex, expected = 1, default_reduction = "consistent")]
+def ifs_consistent(var p : Parser) : string {
+    rule("stmt", "IF stmt") <| $(i : FlexToken; s : string) => "if({s})"
+    rule("stmt", "IF stmt ELSE stmt") <| $(i : FlexToken; a : string; e : FlexToken;
+                                           b : string) => "if({a}, {b})"
+    rule("stmt", "X") <| $() => "x"
+}
+
+[bison(tokens = ITok, lexer = if_lex, expected = 1, default_reduction = "accepting")]
+def ifs_accepting(var p : Parser) : string {
+    rule("stmt", "IF stmt") <| $(i : FlexToken; s : string) => "if({s})"
+    rule("stmt", "IF stmt ELSE stmt") <| $(i : FlexToken; a : string; e : FlexToken;
+                                           b : string) => "if({a}, {b})"
+    rule("stmt", "X") <| $() => "x"
+}
+
+//! `src` through the dangling-else parser `parse`: its tree, or the error after it
+def private ifs_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    var p : Parser
+    parser_open(p, src)
+    let v = invoke(parse, p)
+    return p.failed ? "{v}|{p.err}" : v
+}
+
+[test(description = "the calculator, the precedence grammar and the dangling else give the same value or tree, or the same error text, under most, consistent and accepting, on every input of their tests")]
+def test_calc_same_under_every_value(t : T?) {
+    let inputs <- ["1+2*3", "(1+2)*3", "2-3-4", "8/2/2", " 1.5 * (2 + 2) ", "1+", "1 2", "2*(3\n+)",
+                   "1 + x", "(1", "1^2", "1@", "1#", "1+\n\n  ", "2*3"]
+    for (src in inputs) {
+        let most = run_parser(@@calc, src)
+        t |> equal(run_parser(@@calc_consistent, src), most, src)
+        t |> equal(run_parser(@@calc_accepting, src), most, src)
+    }
+    for (src in ["2^3^2", "1+2^2+1", "1<2", "1+1<2^2", "1<2<3", "1<", "<"]) {
+        let most = run_parser(@@assoc, src)
+        t |> equal(run_parser(@@assoc_consistent, src), most, src)
+        t |> equal(run_parser(@@assoc_accepting, src), most, src)
+    }
+    for (src in ["if if x else x", "if x else if x else x", "if x else", "else", "if"]) {
+        let most = ifs_run(@@ifs, src)
+        t |> equal(ifs_run(@@ifs_consistent, src), most, src)
+        t |> equal(ifs_run(@@ifs_accepting, src), most, src)
+    }
 }
 
 //! a hand-written lexer's token: the fields the generated driver reads, `kind`, `line`, `col`, and a
@@ -866,6 +1119,20 @@ def test_expected_arg(t : T?) {
     }
     let zero = replace(tok_module(tok), "lexer = lx)", "lexer = lx, expected = 0)")
     t |> equal(compile_issues("expected0.das", zero), "")
+}
+
+[test(description = "default_reduction takes bison's lr.default-reduction values: most, consistent and accepting compile, any other value or a non-string fails the compile")]
+def test_default_reduction_arg(t : T?) {
+    let tok = "enum Tok \{\n    NUM = 256\n\}\n"
+    let why = "[bison] default_reduction is bison's lr.default-reduction: \"most\", \"consistent\" or \"accepting\""
+    for (arg in ["\"all\"", "1", "\"Most\""]) {
+        let src = replace(tok_module(tok), "lexer = lx)", "lexer = lx, default_reduction = {arg})")
+        t |> has_issue(compile_issues("dr_bad.das", src), why)
+    }
+    for (arg in ["most", "consistent", "accepting"]) {
+        let src = replace(tok_module(tok), "lexer = lx)", "lexer = lx, default_reduction = \"{arg}\")")
+        t |> equal(compile_issues("dr_{arg}.das", src), "")
+    }
 }
 
 //! a module with the dangling else, `[bison(tokens = Tok, lexer = lx{args})]` on line 19 and its

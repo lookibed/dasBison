@@ -60,6 +60,30 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
     return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
 }
 
+//! The action of `state` on terminal `term` through the emitted tables: `lr_action`, the cell's
+//! action or the state's default reduce.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def bison_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int =>
+    lr_action(action, defred, no_default, nterms, state, term)
+
+//! The action a driver holding no token takes in `state` without reading one: `lr_no_read_action`,
+//! the default reduce of a defaulted state below the reduce bound, else 0.
+[arch(at="../ARCHITECTURE.md#default-reductions")]
+def bison_no_read_action(defaulted : array<bool>; defred : array<int>; state : int; held : bool; reduces : int) : int =>
+    lr_no_read_action(defaulted, defred, state, held, reduces)
+
+//! The production a reduce action `act` of the emitted tables reduces by (`reduce_prod`).
+def bison_reduce_prod(act : int) : int => reduce_prod(act)
+
+//! The set of `cells`: an emitted `no_default`, which the macro writes as the array of its cells.
+def bison_cell_set(cells : array<int>) : table<int> {
+    var out : table<int>
+    for (c in cells) {
+        out |> insert(c)
+    }
+    return <- out
+}
+
 //! Before a reduce cuts the state stack to `depth`: the states the token was read on that the cut
 //! removes go to `saved` (`lr_keep_popped`).
 def bison_keep_popped(states : array<int>; var low : int&; var saved : array<int>; depth : int) {

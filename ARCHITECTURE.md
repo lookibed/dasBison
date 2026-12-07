@@ -13,7 +13,8 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
 - `bison/lalr.das` - the core: `LalrBuilder` (`term_id`, `declare_terms`, `rule_id`,
   `add_production`, `term_sym`, `rule_sym`; `intern`, the name table under `term_id`, `rule_id`
   and the byte adapter's rules), `build_lalr` and its result `LalrTables`, the conflict report
-  (`describe_conflicts`, `describe_prod`, `describe_action`), the driver (`lr_parse`, `LrParse`),
+  (`describe_conflicts`, `describe_prod`, `describe_action`), the default reductions
+  (`DefaultReduction`, `set_default_reductions`, `lr_action`), the driver (`lr_parse`, `LrParse`),
   and `lr_expected`, the expected-set walk over flat tables that `lr_parse` and a `[bison]`
   parser both call. Knows nothing of bytes or text. `LalrBuilder.prec_terms` and `prec_prods`
   hold the precedence declarations; only `bison/prec.das` writes or reads them.
@@ -106,8 +107,12 @@ first such rule; `err_rule` holds its name, so a front end places the error at t
 ## The driver {#driver}
 
 `lr_parse` runs one stack and takes the primary action of a cell (`action`, never `alt`), which is
-the shift in a shift/reduce cell - the dangling `else` binds to the inner `if`. On a refusal it
-reports the token position, the state and the refused terminal, and the expected terminals: every
+the shift in a shift/reduce cell - the dangling `else` binds to the inner `if`. Holding no
+token, it takes `lr_no_read_action` - a defaulted state's reduce, below the reduce bound - and
+otherwise reads one; on a held token it takes the action through `lr_action`, so a default
+reduction applies on a token with no action of its own (`#default-reductions`). `LrParse.reads`
+records, per reduction, how many tokens (the end of input counted) had been read when it ran. On
+a refusal it reports the token position, the state and the refused terminal, and the expected terminals: every
 terminal that some reduce chain ends in a shift or accept for, from the stack the refused token was
 read on. An LALR state merged from several contexts reduces on a token none of them takes, so the
 stack at the refusal has lost terminals that were valid when the token was read; before each reduce,
@@ -115,7 +120,62 @@ stack at the refusal has lost terminals that were valid when the token was read;
 stack. A `[bison]` driver calls the same two, through `bison_keep_popped` and `bison_expected`,
 since the user's module sees only `bison/bison_parser`. The list is exact and not just the nonzero
 cells of a state. `LR_MAX_REDUCES` bounds the reductions between two shifts, so a cyclic grammar's
-primary actions cannot loop.
+primary actions cannot loop; at the bound the driver reads a token if it holds none, so every
+refusal names a token and its expected set.
+
+## Default reductions {#default-reductions}
+
+A default reduction is the reduce a state takes on every lookahead that has no action of its
+own; it is bison's `%define lr.default-reduction`, with bison's three values as
+`DefaultReduction`. `build_lalr(gb, root, policy)` sets it, `most` when no value is given (bison's
+default for LALR), and `resolve_precedence` sets it again on its copy under the input's value,
+since resolution changes the rows.
+
+- A state is consistent when it has no terminal shift and completes exactly one production
+  (bison's `state_lookaheads_count` in `src/lalr.c`). `LalrTables.consistent[s]` holds that
+  production, else -1. It is a property of the LR(0) state, taken before precedence: a state whose
+  shift precedence takes out stays inconsistent. A state that completes production 0 is never
+  consistent: that reduce is the accept, made on the end-of-input column, and is bison's shift of
+  `$end` - which bison reads too.
+- `most`: a consistent state's production; in any other state the reduce that most cells of its
+  row take, the lowest production on a tie (bison's `action_row` in `src/tables.c`, whose reduces
+  come in rule order). A state whose row has no reduce has none.
+- `consistent`: a consistent state's production; no other state has one.
+- `accepting`: no state has one. Bison's accepting state (`$accept: root $end .`) is reached by
+  reading `$end`; here the accept is the action on the end-of-input column, read the same way, so
+  the driver reads before every action.
+
+`defred[s]` is the production, -1 for none. `defaulted[s]` is true when every cell of the row is
+empty or that same reduce and none is in `no_default` - bison's `YYPACT_NINF` row, which its
+`yacc.c` reduces at `yydefault` without calling `yylex`. A driver holding no token takes
+`lr_no_read_action`: in a defaulted state, below `LR_MAX_REDUCES` reduces since the last shift, the
+reduce by `defred` without reading; else 0, and the driver reads. On a held token it takes
+`lr_action`: the cell's action, else the default reduce when the cell is empty, else an error.
+`no_default` holds the cells a `%nonassoc` tie made errors: bison keeps such a cell an explicit
+error beside a default.
+
+What moves, and what does not:
+- Whether a reduce runs before the next token is read depends on the path, not the state: it
+  does exactly when the driver holds no token, i.e. every state since the last shift was
+  defaulted. `S: t X; X: n | n l r` on `t n`: `S ::= t X .` is defaulted, but `X ::= n` reduced
+  in a state that shifts `l`, so the end of input is already held when `S ::= t X` runs. After a
+  statement whose states since its last shift are all defaulted, the lexer has given N tokens,
+  not N + 1. An action the lexer must see for the next token needs every state between it and
+  the previous shift defaulted; `defaulted` says which are.
+- Under `most` and `consistent` the reduces of defaulted states pending since the last shift, and
+  their actions, run before the lexer is called again - before a lexer error is reported as well
+  as before a refusal.
+- Under `most` a token with no action in an inconsistent state is reduced on until a state with no
+  default refuses it. Error detection moves later by reductions only, never by a shift: a default
+  reduce on a token leads to a shift of it only if the token is in the reduce's LALR lookahead,
+  and then the cell has the reduce of its own. So the refused token, its position, and the
+  expected set - the reduce chains from the read-time stack (`#driver`) - are the same under all
+  three values; `LrParse.state` and the reductions before the refusal are what change.
+- An accepted sentence reduces the same productions in the same order under every value.
+
+The `[bison]` generated driver applies the same rule from the emitted `defred`, `defaulted` and
+`no_default`, through `bison_no_read_action` and `bison_action`, which call `lr_no_read_action`
+and `lr_action` (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 ## The precedence layer {#precedence}
 

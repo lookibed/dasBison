@@ -232,10 +232,16 @@ def private plan_values(var spec : BisonSpec; g : TextGrammar) : BisonValues {
     return <- vals
 }
 
-//! the private global `name` initialized as `to_array_move([vals...])`
+//! the private global `name` initialized as `to_array_move([vals...])`, or as `set_fn(<that>)`
+//! when `set_fn` names a function that makes the global's value of the array
 def private table_global(name : string; vals : array<auto>; at : LineInfo;
-                         var errors : das_string) : bool {
+                         var errors : das_string; set_fn : string = "") : bool {
     var init = convert_to_expression(vals, at)
+    if (!empty(set_fn)) {
+        var call = new ExprCall(at = at, name := set_fn)
+        call.arguments |> emplace(init)
+        init = call
+    }
     if (!(compiling_module() |> add_global_private_var(name, at, init))) {
         errors := "can't add the global {name}"
         return false
@@ -440,8 +446,28 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     return arm
 }
 
-//! the parser function's body: the value stacks, then the loop that reads a token when it needs
-//! one and shifts, reduces, accepts or fails on the table's action
+//! the driver's read with no lookahead held: the lexer's token through the kind map, its `false`
+//! as the end of input or its error, and the read-time stack marked
+def private make_read(p, lexer, g_kind_terms : string; eof : int) : array<ExpressionPtr> {
+    return <- qmacro_block_to_array() {
+        if (bison`term == -1) {
+            if ($c(lexer)($i(p).lexer)) {
+                bison`term = bison_terminal($i(g_kind_terms), $i(p).lexer.tok.kind)
+            } elif ($i(p).lexer.failed) {
+                bison_lexer_failed($i(p))
+                return <- bison`none
+            } else {
+                bison`term = $v(eof)
+            }
+            bison`low = length(bison`states)
+            bison`saved |> clear()
+        }
+    }
+}
+
+//! the parser function's body: the value stacks, then the loop that reduces by default in a
+//! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
+//! its action
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues;
                         lexer : string; result_type : TypeDeclPtr; at : LineInfo) : ExpressionPtr {
@@ -453,11 +479,15 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let g_names = "{f}`bison`names"
     let g_lhs = "{f}`bison`lhs"
     let g_len = "{f}`bison`len"
+    let g_defred = "{f}`bison`defred"
+    let g_defaulted = "{f}`bison`defaulted"
+    let g_no_default = "{f}`bison`no_default"
     let root_stack = stack_name(g.root)
     var stacks <- make_stacks(spec, vals, at)
     var checks <- make_type_checks(spec, g, vals)
     var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, g_goto)]
     var rtype <- clone_type(result_type)
+    var read <- make_read(p, lexer, g_kind_terms, t.eof)
     var head <- qmacro_block_to_array() {
         var bison`none : $t(rtype)
         var bison`states : array<int>
@@ -470,20 +500,16 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`reduces = 0
         var bison`low = 0
         while (true) {
-            if (bison`term == -1) {
-                if ($c(lexer)($i(p).lexer)) {
-                    bison`term = bison_terminal($i(g_kind_terms), $i(p).lexer.tok.kind)
-                } elif ($i(p).lexer.failed) {
-                    bison_lexer_failed($i(p))
-                    return <- bison`none
-                } else {
-                    bison`term = $v(t.eof)
-                }
-                bison`low = length(bison`states)
-                bison`saved |> clear()
-            }
             let bison`top = bison`states[length(bison`states) - 1]
-            let bison`act = bison`term >= 0 ? $i(g_action)[bison`top * $v(t.nterms) + bison`term] : 0
+            var bison`act = bison_no_read_action($i(g_defaulted), $i(g_defred), bison`top, bison`term != -1,
+                                                 bison`reduces)
+            if (bison`act == 0) {
+                $b(read)
+                if (bison`term >= 0) {
+                    bison`act = bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms),
+                                             bison`top, bison`term)
+                }
+            }
             if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
                 bison`states |> push(bison`act - 1)
                 bison`toks |> push($i(p).lexer.tok)
@@ -503,7 +529,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 return <- bison`none
             }
             bison`reduces++
-            let bison`prod = -1 - bison`act
+            let bison`prod = bison_reduce_prod(bison`act)
             let bison`depth = length(bison`states) - $i(g_len)[bison`prod]
             bison_keep_popped(bison`states, bison`low, bison`saved, bison`depth)
             $b(arms)
@@ -525,11 +551,13 @@ def private string_arg(args : AnnotationArgumentList; name, absent : string) : s
     return arg is tString ? arg as tString : absent
 }
 
-//! The annotation's arguments: the token enum, the lexer, and `expected` (-1 when absent).
+//! The annotation's arguments: the token enum, the lexer, `expected` (-1 when absent) and
+//! `default_reduction` (`most` when absent).
 struct private BisonArgs {
     tokens : string
     lexer : string
     expected : int
+    default_reduction : DefaultReduction
     err : string
 }
 
@@ -544,6 +572,15 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
         ba.err = "[bison] expected = N takes the number of shift/reduce conflicts, an int of 0 or more"
+    }
+    let dr_arg = find_arg(args, "default_reduction")
+    let dr = dr_arg is tString ? dr_arg as tString : ""
+    if (dr == "consistent") {
+        ba.default_reduction = DefaultReduction.consistent
+    } elif (dr == "accepting") {
+        ba.default_reduction = DefaultReduction.accepting
+    } elif (!(dr_arg is nothing) && dr != "most" && empty(ba.err)) {
+        ba.err = "[bison] default_reduction is bison's lr.default-reduction: \"most\", \"consistent\" or \"accepting\""
     }
     return ba
 }
@@ -707,12 +744,16 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     var names := t.term_names
     names[t.eof] = "end of input"
     let cols <- prod_columns(t)
+    let no_default <- [for (c in keys(t.no_default)); c]
     return (table_global("{f}`bison`action", t.action, at, errors)
         && table_global("{f}`bison`goto", t.goto_nt, at, errors)
         && table_global("{f}`bison`kind_terms", kind_terms, at, errors)
         && table_global("{f}`bison`names", names, at, errors)
         && table_global("{f}`bison`lhs", cols.lhs, at, errors)
-        && table_global("{f}`bison`len", cols.len, at, errors))
+        && table_global("{f}`bison`len", cols.len, at, errors)
+        && table_global("{f}`bison`defred", t.defred, at, errors)
+        && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
+        && table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
 }
 
 //! the structure `t` names, null for any other type and for a name the parse left unresolved
@@ -773,7 +814,7 @@ class BisonMacro : AstFunctionAnnotation {
             let site = g.err_rule >= 0 ? spec.rules[g.err_rule].site : prec_site
             return fail_rule("[bison] {g.err}", site, errors)
         }
-        let built <- build_lalr(g.builder, g.root)
+        let built <- build_lalr(g.builder, g.root, ba.default_reduction)
         if (!empty(built.err)) {
             let rule = g.builder.rule_index?[built.err_rule] ?? -1
             let at_rule = find_index_if(g.builder.prods) $(pr) => pr.lhs == rule

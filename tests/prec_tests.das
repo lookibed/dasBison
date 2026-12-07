@@ -395,3 +395,56 @@ def test_no_conflicts(t : T?) {
     t |> equal(res.tables.action, tb.action)
     t |> equal(res.tables.conflicts, 0)
 }
+
+// the resolved tables again with their default reductions set under `policy`
+def private resolved_under(res : PrecResult; policy : DefaultReduction) : LalrTables {
+    var c := res.tables
+    set_default_reductions(c, policy)
+    return <- c
+}
+
+[test(description = "default reductions are set on the resolved rows under the input's value: under most E ::= E + E . whose + shift %left took out reads no token, under consistent it has no default since the state had a shift before resolution; trees are the same under all three values")]
+def test_defaults_after_precedence(t : T?) {
+    var gb <- arith(["+"])
+    prec_left(gb, terms(gb, ["+"]))
+    let tb <- build_lalr(gb, rule_id(gb, "E"), DefaultReduction.consistent)
+    t |> equal(tb.default_reduction, DefaultReduction.consistent)
+    let res <- resolve_precedence(tb, gb)
+    t |> equal(res.tables.default_reduction, DefaultReduction.consistent)
+    let most <- resolved_under(res, DefaultReduction.most)
+    var found = 0
+    for (s in range(most.nstates)) {
+        let p = most.defred[s]
+        continue if (p < 0 || describe_prod(most, p) != "E ::= E + E")
+        found++
+        t |> success(most.defaulted[s], "under most the resolved row is the default alone")
+        t |> equal(res.tables.defred[s], -1, "not consistent: a shift on + before resolution")
+        t |> equal(res.tables.consistent[s], -1)
+    }
+    t |> equal(found, 1)
+    for (policy in [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting]) {
+        let pt <- resolved_under(res, policy)
+        for (text, tree in ["1 + 2 + 3", "( 1 + 2 ) + 3", "1"], ["+(+(1, 2), 3)", "+(+(1, 2), 3)", "1"]) {
+            t |> equal(parse_tree(pt, gb, text), tree, "{policy}")
+        }
+    }
+    let r <- lr_parse(most, tokens(gb, "1 + + 2"))
+    t |> equal(r.pos, 2)
+    t |> equal(r.expected, [term_id(gb, "("), term_id(gb, "num")])
+}
+
+[test(description = "under most a %nonassoc error cell stays an error in a state with a default reduction: a < b < c is refused at the second < in E ::= E < E . after two reductions, the default not taken")]
+def test_nonassoc_keeps_error_under_most(t : T?) {
+    var gb <- arith(["<", "+"])
+    prec_nonassoc(gb, terms(gb, ["<"]))
+    prec_left(gb, terms(gb, ["+"]))
+    let res <- resolve_precedence(build_lalr(gb, rule_id(gb, "E")), gb)
+    t |> equal(res.tables.default_reduction, DefaultReduction.most)
+    t |> equal(length(res.tables.no_default), 1)
+    let r <- lr_parse(res.tables, tokens(gb, "a < b < c"))
+    t |> success(!r.ok)
+    t |> equal(r.pos, 3)
+    t |> equal(length(r.reductions), 2)
+    t |> equal(describe_prod(res.tables, res.tables.defred[r.state]), "E ::= E < E")
+    t |> success(!res.tables.defaulted[r.state], "the error cell keeps the state reading")
+}

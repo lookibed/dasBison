@@ -305,7 +305,7 @@ def test_duplicate_actions(t : T?) {
     t |> success(ends_with(tb.first_conflict, " on y: reduce F ::="), tb.first_conflict)
 }
 
-[test(description = "lr_parse stops a cycle of primary reduces - the default keeps A ::= B, the earlier production, on the end of input - at the cap and refuses, and refuses the end-of-input id inside the token array as an unknown terminal")]
+[test(description = "lr_parse stops a cycle of primary reduces - the default keeps A ::= B, the earlier production, on the end of input - at the cap and refuses the end of input it reads there with no expected terminal, as the [bison] driver does; and refuses the end-of-input id inside the token array as an unknown terminal")]
 def test_parse_edges(t : T?) {
     {
         var gb : LalrBuilder
@@ -319,6 +319,9 @@ def test_parse_edges(t : T?) {
         t |> success(!r.ok)
         t |> success(starts_with(r.err, "reduce loop in state "), r.err)
         t |> equal(length(r.reductions), LR_MAX_REDUCES)
+        t |> equal(r.pos, 1)
+        t |> equal(r.token, res.tables.eof)
+        t |> equal(r.expected, array<int>())
     }
     let gb <- expr_grammar()
     let tb <- build_lalr(gb, gb.rule_index?["E"] ?? -1)
@@ -326,4 +329,187 @@ def test_parse_edges(t : T?) {
     t |> success(!r.ok)
     t |> equal(r.pos, 1)
     t |> equal(r.token, tb.eof)
+}
+
+// `P ::= P St | St`, `St ::= x ;`: every state after a `;` reduces by one production alone
+def private statements() : LalrBuilder {
+    var gb : LalrBuilder
+    prod(gb, "P", "P St")
+    prod(gb, "P", "St")
+    prod(gb, "St", "x ;")
+    return <- gb
+}
+
+// `tb` with its default reductions set again under `policy`
+def private under(tb : LalrTables; policy : DefaultReduction) : LalrTables {
+    var c := tb
+    set_default_reductions(c, policy)
+    return <- c
+}
+
+// each state's default reduction as `production` or `production, read` (a defaulted state), sorted
+def private defaults_of(tb : LalrTables) : array<string> {
+    var out <- [for (s in range(tb.nstates)); "{describe_prod(tb, tb.defred[s])}{tb.defaulted[s] ? ", no read" : ""}";
+                where tb.defred[s] >= 0]
+    sort(out)
+    return <- out
+}
+
+[test(description = "defred per state under each lr.default-reduction value: most defaults every consistent state and the most frequent reduce of the expression grammar's E ::= T . and E ::= E + T . states, consistent only the four one-reduce states, accepting none; only a state whose whole row is its default reads no token")]
+def test_default_reductions(t : T?) {
+    let gb <- expr_grammar()
+    let tb <- build_lalr(gb, gb.rule_index?["E"] ?? -1)
+    t |> equal(tb.default_reduction, DefaultReduction.most)
+    let consistent <- ["F ::= ( E ), no read", "F ::= id, no read", "T ::= F, no read", "T ::= T * F, no read"]
+    var most <- ["E ::= E + T", "E ::= T"]
+    most |> push_from(consistent)
+    sort(most)
+    t |> equal(defaults_of(tb), most)
+    t |> equal(defaults_of(under(tb, DefaultReduction.consistent)), consistent)
+    t |> equal(length(defaults_of(under(tb, DefaultReduction.accepting))), 0)
+    var sg <- statements()
+    let st <- build_lalr(sg, rule_id(sg, "P"))
+    let all <- ["P ::= P St, no read", "P ::= St, no read", "St ::= x ;, no read"]
+    t |> equal(defaults_of(st), all)
+    t |> equal(defaults_of(under(st, DefaultReduction.consistent)), all)
+    t |> equal(length(defaults_of(under(st, DefaultReduction.accepting))), 0)
+    for (s in range(st.nstates)) {
+        let accepts = st.action[s * st.nterms + st.eof] == LALR_ACCEPT
+        t |> success(!accepts || st.defred[s] < 0, "the accepting state {s} reads the end of input")
+    }
+}
+
+[test(description = "with consistent or most a reduce after a complete statement runs when the lexer has given N tokens, with accepting at N + 1; the end of input is read once, after which the parser accepts")]
+def test_reads_before_reduce(t : T?) {
+    var gb <- statements()
+    let tb <- build_lalr(gb, rule_id(gb, "P"))
+    let input <- tokens(gb, "x ; x ;")
+    for (policy, reads in [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting],
+            [[2, 2, 4, 4], [2, 2, 4, 4], [3, 3, 5, 5]]) {
+        let r <- lr_parse(under(tb, policy), input)
+        t |> success(r.ok, "{policy}")
+        t |> equal(r.reads, reads, "{policy}")
+        t |> equal(r.read, length(input) + 1, "{policy}: the end of input read once")
+    }
+    var one : LalrBuilder
+    prod(one, "S", "a")
+    let ot <- build_lalr(one, rule_id(one, "S"))
+    for (policy, reads in [DefaultReduction.most, DefaultReduction.accepting], [[1], [2]]) {
+        let r <- lr_parse(under(ot, policy), tokens(one, "a"))
+        t |> success(r.ok, "{policy}")
+        t |> equal(r.reads, reads, "{policy}")
+        t |> equal(r.read, 2, "{policy}: accepted on the end of input, nothing read after it")
+    }
+}
+
+[test(description = "under most a syntax error is found after the extra default reduces, never after a shift: id id is refused at the same token with the same expected set under every value, after 0, 2 and 3 reductions, in a state with no default reduction")]
+def test_error_after_default_reduces(t : T?) {
+    let gb <- expr_grammar()
+    let tb <- build_lalr(gb, gb.rule_index?["E"] ?? -1)
+    let input <- tokens(gb, "id id")
+    for (policy, done in [DefaultReduction.accepting, DefaultReduction.consistent, DefaultReduction.most],
+            [array<string>(), ["F ::= id", "T ::= F"], ["F ::= id", "T ::= F", "E ::= T"]]) {
+        let pt <- under(tb, policy)
+        let r <- lr_parse(pt, input)
+        t |> success(!r.ok, "{policy}")
+        t |> equal(r.pos, 1, "{policy}")
+        t |> equal(r.token, tid(gb, "id"), "{policy}")
+        t |> equal(r.expected, [tid(gb, "+"), tid(gb, "*"), tb.eof], "{policy}")
+        t |> equal([for (p in r.reductions); describe_prod(pt, p)], done, "{policy}")
+        t |> equal(pt.defred[r.state], -1, "{policy}: refused where no default applies")
+    }
+}
+
+// `sentences` under most and consistent against accepting: an accepted one reduces the same
+// productions in the same order, a refused one stops at the same token with the same expected set
+def private same_trees(t : T?; gb : LalrBuilder; tb : LalrTables; sentences : array<string>) {
+    let old <- under(tb, DefaultReduction.accepting)
+    for (s in sentences) {
+        let want <- lr_parse(old, tokens(gb, s))
+        for (policy in [DefaultReduction.most, DefaultReduction.consistent]) {
+            let r <- lr_parse(under(tb, policy), tokens(gb, s))
+            t |> equal(r.ok, want.ok, "{policy}: {s}")
+            if (want.ok) {
+                t |> equal(r.reductions, want.reductions, "{policy}: {s}")
+            }
+            t |> equal(r.pos, want.pos, "{policy}: {s}")
+            t |> equal(r.token, want.token, "{policy}: {s}")
+            t |> equal(r.expected, want.expected, "{policy}: {s}")
+        }
+    }
+}
+
+[test(description = "every fixture grammar of these tests reduces an accepted sentence by the same productions in the same order under most, consistent and accepting - accepting being the driver that reads before every action - and refuses a bad one at the same token with the same expected set")]
+def test_same_trees(t : T?) {
+    {
+        let gb <- expr_grammar()
+        let tb <- build_lalr(gb, gb.rule_index?["E"] ?? -1)
+        same_trees(t, gb, tb, ["id", "id + id * id", "( id + id ) * id", "( ( id ) )", "id + * id", "( id +", "id id"])
+    }
+    {
+        var gb <- merged_lookaheads()
+        same_trees(t, gb, build_lalr(gb, rule_id(gb, "S")), ["a c x", "b c y", "a c z x", "a c y", "b c z"])
+    }
+    {
+        var gb <- dangling_else()
+        let tb <- build_lalr(gb, rule_id(gb, "S"))
+        same_trees(t, gb, tb, ["if cond then if cond then other else other", "other", "if cond then other else", "else"])
+    }
+    {
+        var gb : LalrBuilder
+        prod(gb, "L", "")
+        prod(gb, "L", "L item")
+        same_trees(t, gb, build_lalr(gb, rule_id(gb, "L")), ["", "item item item"])
+    }
+    {
+        var gb : LalrBuilder
+        prod(gb, "S", "A B c")
+        prod(gb, "A", "a")
+        prod(gb, "B", "")
+        prod(gb, "B", "b")
+        same_trees(t, gb, build_lalr(gb, rule_id(gb, "S")), ["a c", "a b c", "a b", "c"])
+    }
+    {
+        var gb <- statements()
+        same_trees(t, gb, build_lalr(gb, rule_id(gb, "P")), ["x ;", "x ; x ; x ;", "x ; ;", "x x"])
+    }
+}
+
+[test(description = "whether a reduce runs before the next read depends on the path, not the state: in S ::= t X, X ::= n | n l r on t n, X ::= n reduces in a state that shifts l, so the end of input is already read when the defaulted S ::= t X . reduces - the reads are the same under most and accepting")]
+def test_read_held_by_path(t : T?) {
+    var gb : LalrBuilder
+    prod(gb, "S", "t X")
+    prod(gb, "X", "n")
+    prod(gb, "X", "n l r")
+    let tb <- build_lalr(gb, rule_id(gb, "S"))
+    let after_t = tb.action[tid(gb, "t")] - 1
+    let after_x = tb.goto_nt[after_t * tb.nrules + rule_id(gb, "X")]
+    t |> success(tb.defaulted[after_x], "S ::= t X . is defaulted under most")
+    let input <- tokens(gb, "t n")
+    for (policy in [DefaultReduction.most, DefaultReduction.accepting]) {
+        let pt <- under(tb, policy)
+        let r <- lr_parse(pt, input)
+        t |> success(r.ok, "{policy}")
+        t |> equal([for (p in r.reductions); describe_prod(pt, p)], ["X ::= n", "S ::= t X"], "{policy}")
+        t |> equal(r.reads, [3, 3], "{policy}")
+    }
+}
+
+[test(description = "most breaks a tie of reduce counts by the lowest production: in S ::= A x | B y, A ::= a, B ::= a the state after a defaults to A ::= a on the end of input, which reduces before the end of input is refused")]
+def test_most_tie_lowest_production(t : T?) {
+    var gb : LalrBuilder
+    prod(gb, "S", "A x")
+    prod(gb, "S", "B y")
+    prod(gb, "A", "a")
+    prod(gb, "B", "a")
+    let tb <- build_lalr(gb, rule_id(gb, "S"))
+    let after_a = tb.action[tid(gb, "a")] - 1
+    t |> equal(describe_prod(tb, tb.defred[after_a]), "A ::= a")
+    t |> success(!tb.defaulted[after_a], "x and y take different reduces")
+    let r <- lr_parse(tb, tokens(gb, "a"))
+    t |> success(!r.ok)
+    t |> equal([for (p in r.reductions); describe_prod(tb, p)], ["A ::= a"])
+    t |> equal(r.pos, 1)
+    t |> equal(r.token, tb.eof)
+    t |> equal(r.expected, [tid(gb, "x"), tid(gb, "y")])
 }

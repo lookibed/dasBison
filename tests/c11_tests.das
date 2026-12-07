@@ -62,7 +62,7 @@ def test_c11_bytes(t : T?) {
     t |> equal(res.report.by_precedence, 0)
 }
 
-[test(description = "the C11 grammar with one integer terminal per token builds to the same 479 states and the same two conflicts, which resolve_precedence reports as two default shifts and the driver still parses through", timeout = 1200)]
+[test(description = "the C11 grammar with one integer terminal per token builds to the same 479 states and the same two conflicts, which resolve_precedence reports as two default shifts and the driver still parses through, by the same reductions under every lr.default-reduction value", timeout = 1200)]
 def test_c11_int(t : T?) {
     var gb : GrammarBuilder
     let root = build_c11(gb)
@@ -95,6 +95,13 @@ def test_c11_int(t : T?) {
     let toks <- [for (w in split(words, " ")); lb.term_index?[w] ?? -1]
     let r <- lr_parse(res.tables, toks)
     t |> success(r.ok, r.err)
+    for (policy in [DefaultReduction.consistent, DefaultReduction.accepting]) {
+        var other := res.tables
+        set_default_reductions(other, policy)
+        let again <- lr_parse(other, toks)
+        t |> success(again.ok, "{policy}")
+        t |> equal(again.reductions, r.reductions, "{policy}: the tree of most")
+    }
     let ifs <- [for (p in r.reductions); describe_prod(res.tables, p);
                 where starts_with(describe_prod(res.tables, p), "selection_statement ::= IF")]
     t |> equal(ifs, ["selection_statement ::= IF '(' expression ')' statement ELSE statement",

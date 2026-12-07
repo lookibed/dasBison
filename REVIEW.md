@@ -34,6 +34,16 @@ defect** - every column layout, the byte adapter's included, assumes it
 **A diff that makes `lr_parse` take an action from `alt`, or report `expected` other than through
 the reduce chains from the stack, is a defect** (`ARCHITECTURE.md#driver`).
 
+**A diff that changes a cell of `action` or `no_default`, or `consistent`, after
+`set_default_reductions` without calling it again is a defect** - `defred` and `defaulted` go out
+of step with the rows, and a sentence parses to another tree (`ARCHITECTURE.md#default-reductions`).
+
+**A diff that makes a driver holding no token choose between a reduce and a read other than
+through `lr_no_read_action`, or take a default reduction on a token it holds other than through
+`lr_action`, is a defect** - a default taken elsewhere parses a sentence to another tree, a read
+decided elsewhere runs actions at another point of the lexer's input
+(`ARCHITECTURE.md#default-reductions`).
+
 **A diff that makes `build_lalr` or anything it calls choose between the actions of a cell by
 precedence, associativity or a default is a defect** - resolution is the precedence layer's, over
 a copy of the tables (`ARCHITECTURE.md#precedence`).

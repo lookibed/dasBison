@@ -20,6 +20,19 @@ def test_typedef_after_declaration(t : T?) {
                "t.c:1:1: unexpected IDENTIFIER, expected one of: {DECLARATION_START}")
 }
 
+[test(description = "a typedef in a block is a type at the next statement, a for's declaration clause included; a typedef name is a type from the end of its declarator (C11 6.2.1p7), in a later declarator of its own list too")]
+def test_typedef_next_statement(t : T?) {
+    let in_block = parse_c11("void f(void) \{ typedef int T; T y; \}")
+    t |> success(in_block.accepted, in_block.err)
+    t |> equal(in_block.typedefs, 1)
+    let for_clause = parse_c11("void f(void) \{ typedef int T; for (T i = 0; i < 1; i++) ; \}")
+    t |> success(for_clause.accepted, for_clause.err)
+    t |> equal(for_clause.typedefs, 1)
+    let same_list = parse_c11("typedef int A, (*F)(A x); F f;")
+    t |> success(same_list.accepted, same_list.err)
+    t |> equal(same_list.typedefs, 2)
+}
+
 [test(description = "a parameter list inside a typedef's declarator keeps its own specifier flag: the function pointer is a type, its parameter is not, and a declarator after a function type is one again")]
 def test_typedef_through_parameters(t : T?) {
     t |> equal(parse_c11("typedef void (*handler)(int sig); handler h; sig x;", "h.c").err,
