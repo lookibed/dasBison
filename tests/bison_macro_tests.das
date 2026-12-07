@@ -236,6 +236,351 @@ def test_tokens_given_at_action(t : T?) {
     t |> equal(old.out, "type(A) type(B) var(A a)")
 }
 
+enum ScTok {
+    TYPE = 256
+    NAME
+    TYPENAME
+    IF
+    ELSE
+    FN
+}
+
+//! a scope-language token: the fields the driver reads and the word
+struct ScToken {
+    kind : int
+    line : int
+    col : int
+    word : string
+}
+
+//! a lexer over blank-separated words that asks its own scope stack: a declared name is a
+//! TYPENAME; with `oracle` it asks nothing, and a word written `@T` is the TYPENAME T
+struct ScLexer {
+    words : array<string>
+    pos : int
+    line : int
+    col : int
+    tok : ScToken
+    failed : bool
+    err : string
+    file : string
+    oracle : bool
+    declared : array<string>        //!< the declared type names, innermost scope last
+    marks : array<int>              //!< per open scope: the length of `declared` when it opened
+    params : array<string>          //!< a function head's parameters, declared when its body opens
+    held : array<string>            //!< the word of the held token at each reclassify call
+    forced : string                 //!< a word the reclassify hook turns into an ELSE
+}
+
+struct ScParser : ParserStatus {
+    lexer : ScLexer
+}
+
+//! the kind of word `w` as the scope stack has it now
+def sc_kind(lx : ScLexer; w : string) : int {
+    if (w == "type") {
+        return int(ScTok.TYPE)
+    } elif (w == "if") {
+        return int(ScTok.IF)
+    } elif (w == "else") {
+        return int(ScTok.ELSE)
+    } elif (w == "fn") {
+        return int(ScTok.FN)
+    } elif (length(w) == 1 && find(";()\{\}", w) >= 0) {
+        return first_character(w)
+    }
+    return int(!lx.oracle && find_index(lx.declared, w) >= 0 ? ScTok.TYPENAME : ScTok.NAME)
+}
+
+//! one word per call, its column its 1-based index
+def sc_scan(var lx : ScLexer) : bool {
+    return false if (lx.pos >= length(lx.words))
+    var w = lx.words[lx.pos]
+    lx.pos++
+    lx.col = lx.pos + 1
+    let typed = lx.oracle && starts_with(w, "@")
+    w = typed ? slice(w, 1) : w
+    lx.tok = ScToken(kind = typed ? int(ScTok.TYPENAME) : sc_kind(lx, w), line = 1, col = lx.pos, word = w)
+    return true
+}
+
+//! the reclassify hook: the held token's kind as the scope stack has it now, ELSE for the forced word
+def sc_reclassify(var p : ScParser) : int {
+    p.lexer.held |> push(p.lexer.tok.word)
+    return p.lexer.tok.word == p.lexer.forced ? int(ScTok.ELSE) : sc_kind(p.lexer, p.lexer.tok.word)
+}
+
+//! a scope opens: the function head's parameters are its first names
+def sc_open(var lx : ScLexer) {
+    lx.marks |> push(length(lx.declared))
+    lx.declared |> push_from(lx.params)
+    lx.params |> clear()
+}
+
+//! the innermost scope closes: its names are gone
+def sc_close(var lx : ScLexer) {
+    lx.declared |> resize(lx.marks[length(lx.marks) - 1])
+    lx.marks |> pop()
+}
+
+//! `src`'s tree through `parse` (the error after the default value on a failure) and the words the
+//! reclassify hook was called on
+def private sc_run(parse : function<(var p : ScParser) : string>; src : string; oracle : bool = false;
+                   forced : string = "") : tuple<out : string; held : array<string>> {
+    var p : ScParser
+    p.lexer.words <- [for (w in split(src, " ")); w]
+    p.lexer.line = 1
+    p.lexer.col = 1
+    p.lexer.oracle = oracle
+    p.lexer.forced = forced
+    let v = invoke(parse, p)
+    return <- (out = p.failed ? "{v}|{p.err}" : v, held <- p.lexer.held)
+}
+
+// the scope language: an `if` is a scope its head opens and its reduce closes, after the token past
+// it is read to see it is no `else`; a function body is a scope of the head's parameter, opened by
+// the empty `body_open` after the token past `{` is read; `type NAME ;` declares in the innermost
+[bison(tokens = ScTok, lexer = sc_scan, expected = 1, reclassify = sc_reclassify)]
+def sc_most(var p : ScParser) : string {
+    rule("prog", "item")
+    rule("prog", "prog item") <| $(a, s : string) => "{a} {s}"
+    rule("item", "stmt")
+    rule("item", "fn_head body") <| $(h, b : string) => "fn {h} {b}"
+    rule("fn_head", "FN NAME '(' NAME ')'") <| $(f, n, x : ScToken) : string {
+        p.lexer.params |> push(x.word)
+        return "{n.word}({x.word})"
+    }
+    rule("body", "'\{' '\}'") <| $() => "\{\}"
+    rule("body", "'\{' body_open stmts '\}'") <| $(s : string) : string {
+        sc_close(p.lexer)
+        return "\{{s}\}"
+    }
+    rule("body_open", "") <| $() {
+        sc_open(p.lexer)
+    }
+    rule("stmts", "stmt")
+    rule("stmts", "stmts stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : ScToken) : string {
+        p.lexer.declared |> push(n.word)
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : ScToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : ScToken) => "expr({n.word})"
+    rule("stmt", "if_head stmt") <| $(c, s : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s})"
+    }
+    rule("stmt", "if_head stmt ELSE stmt") <| $(c, s : string; e : ScToken; s2 : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s} else {s2})"
+    }
+    rule("if_head", "IF '(' NAME ')'") <| $(i, n : ScToken) : string {
+        sc_open(p.lexer)
+        return n.word
+    }
+}
+
+[bison(tokens = ScTok, lexer = sc_scan, expected = 1, reclassify = sc_reclassify, default_reduction = "consistent")]
+def sc_consistent(var p : ScParser) : string {
+    rule("prog", "item")
+    rule("prog", "prog item") <| $(a, s : string) => "{a} {s}"
+    rule("item", "stmt")
+    rule("item", "fn_head body") <| $(h, b : string) => "fn {h} {b}"
+    rule("fn_head", "FN NAME '(' NAME ')'") <| $(f, n, x : ScToken) : string {
+        p.lexer.params |> push(x.word)
+        return "{n.word}({x.word})"
+    }
+    rule("body", "'\{' '\}'") <| $() => "\{\}"
+    rule("body", "'\{' body_open stmts '\}'") <| $(s : string) : string {
+        sc_close(p.lexer)
+        return "\{{s}\}"
+    }
+    rule("body_open", "") <| $() {
+        sc_open(p.lexer)
+    }
+    rule("stmts", "stmt")
+    rule("stmts", "stmts stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : ScToken) : string {
+        p.lexer.declared |> push(n.word)
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : ScToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : ScToken) => "expr({n.word})"
+    rule("stmt", "if_head stmt") <| $(c, s : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s})"
+    }
+    rule("stmt", "if_head stmt ELSE stmt") <| $(c, s : string; e : ScToken; s2 : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s} else {s2})"
+    }
+    rule("if_head", "IF '(' NAME ')'") <| $(i, n : ScToken) : string {
+        sc_open(p.lexer)
+        return n.word
+    }
+}
+
+[bison(tokens = ScTok, lexer = sc_scan, expected = 1, reclassify = sc_reclassify, default_reduction = "accepting")]
+def sc_accepting(var p : ScParser) : string {
+    rule("prog", "item")
+    rule("prog", "prog item") <| $(a, s : string) => "{a} {s}"
+    rule("item", "stmt")
+    rule("item", "fn_head body") <| $(h, b : string) => "fn {h} {b}"
+    rule("fn_head", "FN NAME '(' NAME ')'") <| $(f, n, x : ScToken) : string {
+        p.lexer.params |> push(x.word)
+        return "{n.word}({x.word})"
+    }
+    rule("body", "'\{' '\}'") <| $() => "\{\}"
+    rule("body", "'\{' body_open stmts '\}'") <| $(s : string) : string {
+        sc_close(p.lexer)
+        return "\{{s}\}"
+    }
+    rule("body_open", "") <| $() {
+        sc_open(p.lexer)
+    }
+    rule("stmts", "stmt")
+    rule("stmts", "stmts stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : ScToken) : string {
+        p.lexer.declared |> push(n.word)
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : ScToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : ScToken) => "expr({n.word})"
+    rule("stmt", "if_head stmt") <| $(c, s : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s})"
+    }
+    rule("stmt", "if_head stmt ELSE stmt") <| $(c, s : string; e : ScToken; s2 : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s} else {s2})"
+    }
+    rule("if_head", "IF '(' NAME ')'") <| $(i, n : ScToken) : string {
+        sc_open(p.lexer)
+        return n.word
+    }
+}
+
+[bison(tokens = ScTok, lexer = sc_scan, expected = 1)]
+def sc_plain(var p : ScParser) : string {
+    rule("prog", "item")
+    rule("prog", "prog item") <| $(a, s : string) => "{a} {s}"
+    rule("item", "stmt")
+    rule("item", "fn_head body") <| $(h, b : string) => "fn {h} {b}"
+    rule("fn_head", "FN NAME '(' NAME ')'") <| $(f, n, x : ScToken) : string {
+        p.lexer.params |> push(x.word)
+        return "{n.word}({x.word})"
+    }
+    rule("body", "'\{' '\}'") <| $() => "\{\}"
+    rule("body", "'\{' body_open stmts '\}'") <| $(s : string) : string {
+        sc_close(p.lexer)
+        return "\{{s}\}"
+    }
+    rule("body_open", "") <| $() {
+        sc_open(p.lexer)
+    }
+    rule("stmts", "stmt")
+    rule("stmts", "stmts stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : ScToken) : string {
+        p.lexer.declared |> push(n.word)
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : ScToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : ScToken) => "expr({n.word})"
+    rule("stmt", "if_head stmt") <| $(c, s : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s})"
+    }
+    rule("stmt", "if_head stmt ELSE stmt") <| $(c, s : string; e : ScToken; s2 : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s} else {s2})"
+    }
+    rule("if_head", "IF '(' NAME ')'") <| $(i, n : ScToken) : string {
+        sc_open(p.lexer)
+        return n.word
+    }
+}
+
+[bison(tokens = ScTok, lexer = sc_scan, expected = 1, default_reduction = "accepting")]
+def sc_plain_accepting(var p : ScParser) : string {
+    rule("prog", "item")
+    rule("prog", "prog item") <| $(a, s : string) => "{a} {s}"
+    rule("item", "stmt")
+    rule("item", "fn_head body") <| $(h, b : string) => "fn {h} {b}"
+    rule("fn_head", "FN NAME '(' NAME ')'") <| $(f, n, x : ScToken) : string {
+        p.lexer.params |> push(x.word)
+        return "{n.word}({x.word})"
+    }
+    rule("body", "'\{' '\}'") <| $() => "\{\}"
+    rule("body", "'\{' body_open stmts '\}'") <| $(s : string) : string {
+        sc_close(p.lexer)
+        return "\{{s}\}"
+    }
+    rule("body_open", "") <| $() {
+        sc_open(p.lexer)
+    }
+    rule("stmts", "stmt")
+    rule("stmts", "stmts stmt") <| $(a, s : string) => "{a} {s}"
+    rule("stmt", "TYPE NAME ';'") <| $(k, n : ScToken) : string {
+        p.lexer.declared |> push(n.word)
+        return "type({n.word})"
+    }
+    rule("stmt", "TYPENAME NAME ';'") <| $(ty, n : ScToken) => "var({ty.word} {n.word})"
+    rule("stmt", "NAME ';'") <| $(n : ScToken) => "expr({n.word})"
+    rule("stmt", "if_head stmt") <| $(c, s : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s})"
+    }
+    rule("stmt", "if_head stmt ELSE stmt") <| $(c, s : string; e : ScToken; s2 : string) : string {
+        sc_close(p.lexer)
+        return "if({c}: {s} else {s2})"
+    }
+    rule("if_head", "IF '(' NAME ')'") <| $(i, n : ScToken) : string {
+        sc_open(p.lexer)
+        return n.word
+    }
+}
+
+[test(description = "reclassify: an if's scope closes in the if's reduce, after the token past it is read as a TYPENAME of that scope; the hook makes it a NAME again under most, consistent and accepting, the tree the oracle lexer gives; without the hook the token stays a TYPENAME and is refused")]
+def test_reclassify_if_scope(t : T?) {
+    let src = "type A ; if ( c ) type T ; T ; A a ;"
+    let tree = "type(A) if(c: type(T)) expr(T) var(A a)"
+    t |> equal(sc_run(@@sc_plain, "type A ; if ( c ) type T ; T ; @A a ;", true).out, tree)
+    for (parse in [@@sc_most, @@sc_consistent, @@sc_accepting]) {
+        t |> equal(sc_run(parse, src).out, tree)
+    }
+    t |> equal(sc_run(@@sc_plain, src).out, "|1:12: unexpected ';', expected one of: NAME")
+    t |> equal(sc_run(@@sc_plain_accepting, src).out, tree)
+}
+
+[test(description = "reclassify: a function body's scope is opened by an empty rule's action after the token past the opening brace is read as a NAME, and closed by the body's action; the hook makes the parameter a TYPENAME inside and a NAME after, under most, consistent and accepting, the oracle lexer's tree; without the hook the first use is refused")]
+def test_reclassify_function_body(t : T?) {
+    let src = "fn f ( P ) \{ P x ; \} P ;"
+    let tree = "fn f(P) \{var(P x)\} expr(P)"
+    t |> equal(sc_run(@@sc_plain, "fn f ( P ) \{ @P x ; \} P ;", true).out, tree)
+    for (parse in [@@sc_most, @@sc_consistent, @@sc_accepting]) {
+        t |> equal(sc_run(parse, src).out, tree)
+    }
+    for (parse in [@@sc_plain, @@sc_plain_accepting]) {
+        t |> equal(sc_run(parse, src).out, "|1:8: unexpected NAME, expected one of: ';'")
+    }
+}
+
+[test(description = "reclassify: the hook is called after an action only while a token is held - never after a shift, after a pass-through, or after an action that ran before the next read: under most and consistent twice, on the token past the if; under accepting after every action but the two the end of input follows, each on the token read before it; never at the end of input")]
+def test_reclassify_calls(t : T?) {
+    let src = "x ; if ( c ) y ; z ;"
+    t |> equal(join(sc_run(@@sc_most, src).held, " "), "z z")
+    t |> equal(join(sc_run(@@sc_consistent, src).held, " "), "z z")
+    t |> equal(join(sc_run(@@sc_accepting, src).held, " "), "if y z z z")
+}
+
+[test(description = "reclassify: a token the hook turns into a kind the state refuses is reported as that kind, with the expected set of the state it is refused in; under accepting the same word is re-decided while the if still takes an ELSE, so it is shifted as one and the next token is refused")]
+def test_reclassify_error(t : T?) {
+    t |> equal(sc_run(@@sc_most, "if ( c ) x ; y ;", false, "y").out,
+               "|1:7: unexpected ELSE, expected one of: FN, NAME, TYPE, TYPENAME, IF, end of input")
+    t |> equal(sc_run(@@sc_accepting, "if ( c ) x ; y ;", false, "y").out,
+               "|1:8: unexpected ';', expected one of: NAME, TYPE, TYPENAME, IF")
+}
+
 [test(description = "a lexer error at the token after `type T ;` comes after the statement's defaulted reduces under most and consistent - the action has run, with 3 tokens given - and before them under accepting, which reads first; the error's text and position are the lexer's under every value")]
 def test_lexer_error_after_default_reduces(t : T?) {
     let src = "type T ; ?"
@@ -1171,6 +1516,40 @@ def test_expected_mismatch(t : T?) {
                    "[bison] calc: expected 0 reduce/reduce conflicts, found 1:\nState ")
 }
 
+//! the module of a grammar with one reduce/reduce conflict and no shift/reduce one, `args` added to
+//! its annotation
+def private rr_module(args : string) : string {
+    let rr = ("    rule(\"s\", \"a NUM\") <| $(a : int; n : FlexToken) => a\n"
+        + "    rule(\"s\", \"b NUM\") <| $(b : int; n : FlexToken) => b\n"
+        + "    rule(\"a\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + "    rule(\"b\", \"NUM\") <| $(n : FlexToken) => 2\n")
+    return replace(bison_module(TOK_ENUM, rr), "lexer = lx)", "lexer = lx{args})")
+}
+
+[test(description = "expected_rr = N is bison's %expect-rr: a grammar with one reduce/reduce conflict compiles clean at 1, alone or beside expected = 0, and fails the compile at 0 and at 2 with the count and the cells; a negative or non-int count fails the compile")]
+def test_expected_rr(t : T?) {
+    t |> equal(compile_issues("rr1.das", rr_module(", expected_rr = 1")), "")
+    t |> equal(compile_issues("rr1sr.das", rr_module(", expected = 0, expected_rr = 1")), "")
+    t |> has_issue(compile_issues("rr0.das", rr_module(", expected_rr = 0")),
+                   "[bison] calc: expected 0 reduce/reduce conflicts, found 1:\nState ")
+    t |> has_issue(compile_issues("rr2.das", rr_module(", expected_rr = 2")),
+                   "[bison] calc: expected 2 reduce/reduce conflicts, found 1:\nState ")
+    let why = "[bison] expected_rr = N takes the number of reduce/reduce conflicts, an int of 0 or more"
+    for (arg in ["\"1\"", "-1"]) {
+        t |> has_issue(compile_issues("rr_bad.das", rr_module(", expected_rr = {arg}")), why)
+    }
+}
+
+[test(description = "conflict_mismatch with expected_rr checks each count against its own number: the reduce/reduce one against expected_rr, the shift/reduce one only when expected is given")]
+def test_mismatch_expected_rr(t : T?) {
+    let report = PrecReport(shift_reduce = 1, reduce_reduce = 2)
+    t |> equal(conflict_mismatch("g", report, -1, 2), "")
+    t |> equal(conflict_mismatch("g", report, 1, 2), "")
+    t |> equal(conflict_mismatch("g", report, 0, 2), "[bison] g: expected 0 shift/reduce conflicts, found 1")
+    t |> equal(conflict_mismatch("g", report, -1, 1), "[bison] g: expected 1 reduce/reduce conflicts, found 2")
+    t |> equal(conflict_mismatch("g", report, 1), "[bison] g: expected 0 reduce/reduce conflicts, found 2")
+}
+
 //! the debug agent category `LogCapture` is installed under
 let private LOG_CAPTURE = "bison_macro_tests_log"
 
@@ -1252,6 +1631,17 @@ def test_conflict_warning_reduce_reduce_only(t : T?) {
     var issues = ""
     let hits = logged_hits("warn_rr.das:14: [bison] calc: 0 shift/reduce, 1 reduce/reduce conflicts, resolved by default:\nState ") $ {
         issues = compile_issues("warn_rr.das", grammar_module(body))
+    }
+    t |> equal(issues, "")
+    t |> equal(hits, 1)
+}
+
+[test(description = "expected_rr alone, matching the grammar's reduce/reduce count, leaves its shift/reduce conflicts a warning: the dangling else with expected_rr = 0 compiles clean and logs the shift/reduce line")]
+def test_expected_rr_only_warns_shift_reduce(t : T?) {
+    let warning = "[bison] ifs: 1 shift/reduce, 0 reduce/reduce conflicts, resolved by default:\nState 4 conflicts: 1 shift/reduce\n"
+    var issues = ""
+    let hits = logged_hits("warn_rr_only.das:20: {warning}") $ {
+        issues = compile_issues("warn_rr_only.das", dangling_module("", ", expected_rr = 0"))
     }
     t |> equal(issues, "")
     t |> equal(hits, 1)

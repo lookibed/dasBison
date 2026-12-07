@@ -65,13 +65,20 @@ def main() {
   warning in a module that requires `daslib/style_lint`, a log line otherwise.
   `[bison(expected = N)]` is yacc's `%expect`: the grammar must have exactly `N` shift/reduce
   conflicts and no reduce/reduce one, or the compile fails with bison's counts
-  (`expected 1 shift/reduce conflicts, found 2`) and the cells.
+  (`expected 1 shift/reduce conflicts, found 2`) and the cells. `[bison(expected_rr = N)]` is
+  bison's `%expect-rr`: exactly `N` reduce/reduce conflicts, each won by the production written
+  first, or the compile fails the same way.
 - `[bison(default_reduction = "most")]` is bison's `%define lr.default-reduction`: `most` (the
   default), `consistent` or `accepting`. Under `most` and `consistent` a state whose only action is
   one reduce reduces without asking the lexer. An action runs before the next token is scanned
   exactly when every state since the last shift was such a state - then a name it declares is
   seen by the lexer at that token; a reduce in a state that also shifts reads the next token
   first (`S: t X; X: n | n l r` on `t n`: `S ::= t X` runs with the end already read).
+- `[bison(reclassify = fn)]` re-decides the held token after an action: `def fn(var p) : int`
+  returns the kind of `p.lexer.tok` as the parser's scopes now have it (a name an action declared
+  or a closed scope removed), and the driver goes on with that kind. It is called after every
+  action that runs while a token other than the end of input is held, never after a shift; without
+  the argument the driver has no call for it.
 - A refused token sets `p.failed`, `p.line`, `p.col` and `p.err`
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.
@@ -107,7 +114,8 @@ expr : expr '+' expr          { $$ = $1 + $3 }
 ```
 
 - The header names the parser, its result type, the token enum and the lexer. Before `%rules`:
-  `%left` / `%right` / `%nonassoc`, `%expect N` (the annotation's `expected`),
+  `%left` / `%right` / `%nonassoc`, `%expect N` (the annotation's `expected`), `%expect-rr N`
+  (its `expected_rr`),
   `%define lr.default-reduction VALUE` (the annotation's `default_reduction`), `%start NAME` (else the first rule is the root),
   `%type <Type> names`. The text ends at `%%`.
 - `$n` is the n-th symbol of the right-hand side, quoted characters counted; reading one that
@@ -206,3 +214,72 @@ rules a change must keep: `ARCHITECTURE.md`, `ARCHITECTURE_MACRO.md`, `REVIEW.md
 The C11 example (`examples/c11`, and `tests/c11_showcase_tests.das` through it) requires dasFlex's C
 lexer by a relative path, `../../../dasFlex/examples/c_lexer/c_lexer.das`: it assumes a dasFlex
 checkout beside the dasBison one (`<dir>/dasBison`, `<dir>/dasFlex`).
+
+## The C11 example
+
+`examples/c11/c11_parser.das` is the C11 grammar of Degener/Lee through `[bison]`, every yacc
+production one rule with its yacc right-hand side, over dasFlex's C lexer. It checks syntax; its
+other job is the kind of every word, which the actions and the scan keep together under bison's
+default `most`. Two conflicts are left: the dangling else shifts by default (`expected = 1`), and
+`_Atomic (` is the type specifier `_Atomic ( type-name )` (C11 6.7.2.4), two precedence lines
+putting `'('` above ATOMIC. `c11_tokens` drops GNU `__attribute__`, `__asm__` and `__typeof__`
+with their parenthesized arguments and `__extension__`, `__inline`, `__restrict`, and joins
+adjacent string literals.
+
+**Typedef names.** `storage_class_specifier` yields whether it is TYPEDEF; the innermost
+`declaration_specifiers` reduction (the list's last specifier, right recursion) pushes that flag on
+`p.specifiers`, each enclosing one widens it, and the consumers of a list (`declaration`,
+`function_definition`, `parameter_declaration`) pop it. `init_declarator` - reduced on the `,` or
+`;` after it, before the next token is read - makes its name a TYPEDEF_NAME in the lexer's
+symbol table under TYPEDEF, an IDENTIFIER otherwise.
+
+**Scopes.** `C11Lexer` keeps an undo log of the symbol kinds a scope changed; closing a scope puts
+them back. The scopes of ordinary names are clang's (C11 6.2.1): a compound statement, a selection
+or iteration statement and each of its substatements, braced or not (C11 6.8.4p3, 6.8.5p5), and a
+parameter list. A struct body, an initializer's braces and a compound literal are none - an
+enumerator declared in one belongs to the scope around it. The scan opens a scope as it reads the
+token: a `{` where a statement starts or after a function declarator's `)` (not after `=`, `struct`,
+`union` or `enum`, nor after a cast's `)`), the `(` after `if`, `switch`, `while` or `for`, the
+first token of a substatement (after a condition's `)`, `else` or `do`), and the `(` of a parameter
+list of a declarator - right after a declarator's name or after a `)` - before any of its names, so
+an enumerator of a parameter's type is the list's. The production's action closes a statement's
+scope and its last substatement's; `else` closes the substatement before it as it is read, and so
+does a do's `while` - read after a `;` or `}` at the `do`'s nesting depth - so the words after them
+are read in the scope around; a list's closes once the token after its `)` is asked for, so the
+reduce of the function declarator still sees the names. Each scope carries what opened it and closes
+by that tag: an `if` without `else` reads the token past its statement to rule out ELSE, and when
+that token is a `{`, the block's scope is already open when the `if`'s action closes the `if`'s
+scope - the block stays open as the `if`'s sibling, and what the `if`'s scope changed goes back
+under it. The body's scope holds the parameters and enumerators of the declarator's own list - the
+first list after the function's name (C11 6.7.6.3), the name possibly in parentheses - and no other:
+the declarator's reduce on that list carries its names out through the enclosing parentheses; a
+list's `)` drops the names of the lists inside it (a parameter's own function-pointer list), and the
+lists after the own one (a returned function type's) carry nothing. Outside the parentheses the
+names wait for the `{` right after the list's `)`, which declares them; any declaration drops them.
+A K&R body declares nothing: an identifier list's names are identifiers already. `c11_reclassify`,
+the `reclassify` hook, re-decides the token held across an action that changed a scope.
+
+**Declarator names.** A word whose symbol is a TYPEDEF_NAME reaches the parser as an IDENTIFIER
+where a name is declared: after a type specifier of the same nesting level and before the level's
+`=` (each `(` and `{` is a level; `;`, a `,` inside parentheses, the end of a compound statement and
+the end of an identifier list end the names of a level, a `,` ends an initializer), in an enumerator
+list, after `struct`, `union`, `enum`, `.`, `->` and `goto`, and as a label - followed by `:` where
+a statement starts, which the scan reads one token ahead to know. A declarator's grouping
+parenthesis - a `(` before the level's declarator name - reads names as its level does, `int
+(*T)(void)` declaring T; in a parameter's declarator only where the parentheses open a pointer (the
+first token past them is `*`), so `(int (*T))` names the parameter T and `(int (T))` stays a
+function type taking T (C11 6.7.6.3p11); a `(` after the name, as an array bound's `(T)1`, is no
+group; a cast's, `sizeof`'s and `_Atomic`'s parenthesis opens a level of its own, and
+`_Atomic(...)`'s action marks the level outside its `)`. A declared name is in scope from the end of
+its declarator (C11 6.2.1p7): the declarator's reduce, run with the `=` held, declares an
+initialized name before the initializer is read, so in `T T = sizeof(T);` the last T is the object.
+An enumerator is in scope from the end of its definition, its value included: the `enumerator`
+reduce, run with the `,` or `}` held, declares it, so in `enum { T = sizeof(T) }` the second T is
+the typedef. A type specifier's action marks its level; the `;` and `)` effects wait until the token
+after them is asked for, so the actions that token's reduces run see the level they belong to. The
+scan and the hook answer through one function, `c11_word_kind`.
+
+`tests/c11_typedef_scope_tests.das` holds the 19 typedef-scope cases, the own-list cases, and the
+scope, substatement, declarator-name, parameter-declarator, enumerator and label cases, with clang's
+reading of every word, and the inputs clang refuses or that close what was never opened, refused as
+syntax errors.

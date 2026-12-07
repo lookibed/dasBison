@@ -8,6 +8,7 @@ require bison/lalr
 require bison/prec
 require daslib/strings_boost
 require strings
+require math
 
 // A grammar written as yacc-like text: one right-hand side string per production over rule names,
 // token names and quoted characters, built into an `LalrBuilder` whose terminals carry the token
@@ -270,15 +271,20 @@ def conflict_warning(name : string; report : PrecReport) : string {
     return "[bison] {name}: {sr} shift/reduce, {rr} reduce/reduce conflicts, resolved by default:\n{format_report(report)}"
 }
 
-//! The compile error of a grammar whose conflicts are not the ones `expected` (yacc's `%expect`)
-//! names, "" when they are: bison's two counts, `expected` shift/reduce and no reduce/reduce one.
-def conflict_mismatch(name : string; report : PrecReport; expected : int) : string {
+//! The compile error of a grammar whose conflicts are not the ones `expected` (yacc's `%expect`) and
+//! `expected_rr` (bison's `%expect-rr`) name, "" when they are: bison's two counts, each checked
+//! against its own number; -1 leaves the shift/reduce count unchecked, and the reduce/reduce one at
+//! 0 when `expected` is given.
+def conflict_mismatch(name : string; report : PrecReport; expected : int; expected_rr : int = -1) : string {
     let sr = report.shift_reduce
     let rr = report.reduce_reduce
-    return "" if (sr == expected && rr == 0)
-    let sr_part = sr != expected ? "expected {expected} shift/reduce conflicts, found {sr}" : ""
-    let sep = sr != expected && rr != 0 ? "; " : ""
-    let rr_part = rr != 0 ? "expected 0 reduce/reduce conflicts, found {rr}" : ""
+    let want_rr = max(expected_rr, 0)
+    let sr_bad = expected >= 0 && sr != expected
+    let rr_bad = rr != want_rr
+    return "" if (!sr_bad && !rr_bad)
+    let sr_part = sr_bad ? "expected {expected} shift/reduce conflicts, found {sr}" : ""
+    let sep = sr_bad && rr_bad ? "; " : ""
+    let rr_part = rr_bad ? "expected {want_rr} reduce/reduce conflicts, found {rr}" : ""
     let cells = format_report(report)
     let listed = empty(cells) ? "" : ":\n{cells}"
     return "[bison] {name}: {sr_part}{sep}{rr_part}{listed}"

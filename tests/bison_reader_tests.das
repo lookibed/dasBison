@@ -94,6 +94,29 @@ def test_dangling_else(t : T?) {
     t |> equal(ifs(p), "if(x, if(x, x))")
 }
 
+// one reduce/reduce conflict on NUM after X, declared by %expect-rr 1 and resolved by rule order
+%bison~ rr_text : string, tokens = RTok, lexer = r_lex
+%expect-rr 1
+%type <string> a b
+%rules
+s : a NUM { $$ = "s({$1})" }
+  | b NUM { $$ = "s({$1})" }
+  ;
+a : X { $$ = "a" } ;
+b : X { $$ = "b" } ;
+%%
+
+[test(description = "%expect-rr N is the annotation's expected_rr: the text grammar with one reduce/reduce conflict compiles, and the conflict goes to the production written first")]
+def test_expect_rr(t : T?) {
+    var p : Parser
+    parser_open(p, "x 1")
+    t |> equal(rr_text(p), "s(a)")
+    let out = bison_reader_source(" e : int, tokens = T, lexer = lx\n%expect 1\n%expect-rr 2\n%rules\ne : N \{ $$ = 1 \} ;\n")
+    t |> equal(out.err, "")
+    var inscope lines <- split(out.source, "\n")
+    t |> equal(lines[0], "[bison(tokens = T, lexer = lx, expected = 1, expected_rr = 2)] def e(var p : Parser) : int \{")
+}
+
 // the effects the actions of `sums` and `marks` ran, in reduce order
 var private g_log : array<string>
 
@@ -405,8 +428,10 @@ def test_reader_errors(t : T?) {
                     err = "%left names its tokens", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%expect x\n%rules\ne : N ;\n",
                     err = "%expect takes the number of shift/reduce conflicts", line = 1),
+        ReaderError(text = " e : int, tokens = T, lexer = lx\n%expect-rr -1\n%rules\ne : N ;\n",
+                    err = "%expect-rr takes the number of reduce/reduce conflicts", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%token N\n%rules\ne : N ;\n",
-                    err = "a declaration is %left, %right, %nonassoc, %expect N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES", line = 1),
+                    err = "a declaration is %left, %right, %nonassoc, %expect N, %expect-rr N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%define lr.default-reduction all\n%rules\ne : N ;\n",
                     err = "%define lr.default-reduction takes most, consistent or accepting", line = 1),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%rules\n\n",

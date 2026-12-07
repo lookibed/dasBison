@@ -401,6 +401,7 @@ struct private RDecls {
     tokens : string
     lexer : string
     expected : int = -1
+    expected_rr : int = -1
     default_reduction : string  //!< `%define lr.default-reduction`'s value, "" when absent
     start : string
     start_line : int
@@ -528,7 +529,16 @@ def private strip_comments(line : string) : string {
     }
 }
 
-//! one line of the declarations: `%left` / `%right` / `%nonassoc`, `%expect`,
+//! a declaration's count: the number `word` spells, -1 for anything else
+def private count_word(word : string) : int {
+    var digits = !empty(word)
+    for (c in word) {
+        digits &&= is_number(c)
+    }
+    return digits ? to_int(word) : -1
+}
+
+//! one line of the declarations: `%left` / `%right` / `%nonassoc`, `%expect`, `%expect-rr`,
 //! `%define lr.default-reduction`, `%start`, `%type`
 def private declaration(var s : RScan; var decls : RDecls; line : string) {
     var inscope items : array<string>
@@ -545,13 +555,14 @@ def private declaration(var s : RScan; var decls : RDecls; line : string) {
         }
         decls.calls |> push((line = s.line, call = "prec_{slice(head, 1)}({join(names, ", ")})"))
     } elif (head == "%expect" && length(items) == 2) {
-        var digits = !empty(items[1])
-        for (c in items[1]) {
-            digits &&= is_number(c)
-        }
-        decls.expected = digits ? to_int(items[1]) : -1
+        decls.expected = count_word(items[1])
         if (decls.expected < 0) {
             fail(s, "%expect takes the number of shift/reduce conflicts")
+        }
+    } elif (head == "%expect-rr" && length(items) == 2) {
+        decls.expected_rr = count_word(items[1])
+        if (decls.expected_rr < 0) {
+            fail(s, "%expect-rr takes the number of reduce/reduce conflicts")
         }
     } elif (head == "%define" && length(items) == 3 && items[1] == "lr.default-reduction") {
         decls.default_reduction = items[2]
@@ -565,7 +576,7 @@ def private declaration(var s : RScan; var decls : RDecls; line : string) {
     } elif (head == "%type") {
         type_line(s, decls, line)
     } else {
-        fail(s, "a declaration is %left, %right, %nonassoc, %expect N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES")
+        fail(s, "a declaration is %left, %right, %nonassoc, %expect N, %expect-rr N, %define lr.default-reduction VALUE, %start NAME or %type <Type> NAMES")
     }
 }
 
@@ -695,8 +706,9 @@ def bison_reader_source(text : string) : BisonReaderOutput {
     }
     let rr <- plan_rules(s, decls, alts, root)
     let expected = decls.expected >= 0 ? ", expected = {decls.expected}" : ""
+    let expected_rr = decls.expected_rr >= 0 ? ", expected_rr = {decls.expected_rr}" : ""
     let dr = empty(decls.default_reduction) ? "" : ", default_reduction = \"{decls.default_reduction}\""
-    var o = ROut(text = "[bison(tokens = {decls.tokens}, lexer = {decls.lexer}{expected}{dr})] def {decls.name}(var p : Parser) : {decls.result} \{")
+    var o = ROut(text = "[bison(tokens = {decls.tokens}, lexer = {decls.lexer}{expected}{expected_rr}{dr})] def {decls.name}(var p : Parser) : {decls.result} \{")
     for (dc in decls.calls) {
         put(o, dc.line, dc.call)
     }
