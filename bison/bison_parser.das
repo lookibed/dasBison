@@ -163,6 +163,7 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
     r.col = at_end ? p.lexer.col : p.lexer.tok.col
     r.bound = bound
     r.read_states |> clear()
+    r.read_states |> reserve(low + length(saved))
     for (i in range(low)) {
         r.read_states |> push(states[i])
     }
@@ -173,6 +174,7 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
     r.states |> push_from(r.read_states)
     r.takes_end = lr_takes_on(action, goto_nt, lhs, len, nterms, nrules, r.states, eof)
     r.states |> clear()
+    r.states |> reserve(top)
     for (i in range(top)) {
         r.states |> push(states[i])
     }
@@ -187,6 +189,7 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
 //! removed, kept in `saved` last removed first.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>) {
+    r.read_positions |> reserve(low + length(saved))
     for (i in range(low)) {
         r.read_positions |> push(at[i])
     }
