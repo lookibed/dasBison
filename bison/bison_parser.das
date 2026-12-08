@@ -41,6 +41,35 @@ def text(lx : FlexLexer; t : FlexToken) : string {
     return slice(lx.bytes, t.start, t.start + t.len)
 }
 
+//! The operation counters a `[bison(counters = true)]` driver adds up in its context's `counts`,
+//! indexed by `int(BisonCount.<name>)`; `total` is the counter count.
+enum BisonCount {
+    turns                   //!< loop turns
+    defred_reads            //!< `defred[top]` reads, one per turn
+    defaulted_reads         //!< `defaulted[top]` reads, turns with no token held
+    lexer_calls             //!< calls of the lexer
+    action_reads            //!< ACTION cell reads
+    shifts
+    reductions
+    free_units              //!< reductions with no pop, push or call: the goto only
+    action_calls            //!< calls of a production's action function
+    goto_reads              //!< GOTO cell reads
+    dispatch_tests          //!< tests of the production number on a reduce's way to its work
+    state_pushes            //!< state stack: entries pushed
+    state_writes            //!< state stack: entries written in place
+    token_pushes
+    token_pops
+    value_pops
+    value_pushes
+    saved_pushes            //!< read-time states kept on a reduce below the read
+    refusals                //!< refusals of the held token
+    accepts
+    total
+}
+
+//! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
+typedef BisonCounts = int64[20]
+
 //! The top value of a value stack, moved out and popped.
 def bison_pop(var stack : array<auto(TT)>) : TT -const -& {
     var top <- stack[length(stack) - 1]

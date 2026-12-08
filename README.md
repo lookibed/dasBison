@@ -96,6 +96,9 @@ def main() {
   is built), allocates. A hook copies what it keeps past its return.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver; `stack_reserve = N` reserves them; `func_with(p, make_func_stacks(N))` uses your own.
+- `counters = true` counts the driver's operations - loop turns, table reads, shifts, reductions,
+  stack pushes and pops, refusals - into `ctx.counts[int(BisonCount.<name>)]` of the parse context,
+  for a test that pins the work per token; without it the driver has no counting code.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
   with `ParserStatus`'s fields (`failed : bool`, `err : string`, `line`, `col : int`) and a `lexer`
   that `lexer = scan` advances - `scan(var lx) : bool`, the token in `lx.tok` (`kind : int`,

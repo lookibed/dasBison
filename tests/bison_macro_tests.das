@@ -10,6 +10,7 @@ require flex/flex_macro
 require daslib/debugger
 require daslib/ast_boost
 require daslib/strings_boost
+require daslib/enum_trait
 require math
 require _compile_issues
 require _bison_run
@@ -2323,6 +2324,16 @@ def al_reserved(var p : AlParser) : int {
     rule("f", "'(' e ')'")
 }
 
+[bison(tokens = AlTok, lexer = al_scan, counters = true)]
+def al_counted(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+}
+
 //! the heap blocks one parse of `p` by `parse` allocates, and its value
 def al_count(var p : AlParser; parse : function<(var p : AlParser) : int>) : tuple<blocks : uint64; value : int> {
     p.lexer.pos = 0
@@ -3267,7 +3278,7 @@ def dt_chain(var p : Parser) : int {  // nolint:STYLE038 - a grammar is one rule
     root("n299")
 }
 
-[test(description = "the reduce dispatch reaches every production's arm: a grammar of 300 productions reduces one NUM by each in order, and each action logs its own production")]
+[test(description = "the reduce table reaches every production's work: a grammar of 300 productions reduces one NUM by each in order, and each action logs its own production")]
 def test_dispatch_every_production(t : T?) {
     dt_log |> clear()
     var p : Parser
@@ -3493,99 +3504,40 @@ def private dispatch_module(n : int) : string {
         + "    rule(\"n0\", \"NUM\") <| $(n : FlexToken) => 0\n{chain}    root(\"n{n - 1}\")\n\}\n")
 }
 
-//! the reduce dispatch of a driver body: per table production, the `bison`prod` tests a reduce by it
-//! takes before its arm, and the arm's text
-struct private ArmWalk {
-    tests : table<int; int>
-    text : table<int; string>
-}
-
-//! `e` as a test of `bison`prod`: x 1 for `==`, 2 for `<`, 0 for any other expression; y the constant
-def private prod_test(e : Expression?) : int2 {
-    return int2(0) if (!(e is ExprOp2))
-    let op = e as ExprOp2
-    return int2(0) if (!(op.left is ExprVar) || !(op.right is ExprConstInt) || (op.left as ExprVar).name != "bison`prod")
-    return int2(op.op == "==" ? 1 : 2, (op.right as ExprConstInt).value)
-}
-
-//! the `if` an `else` holds alone, or null
-def private else_if(e : Expression?) : ExprIfThenElse const? {
-    return null if (e == null)
-    return e as ExprIfThenElse if (e is ExprIfThenElse)
-    return null if (!(e is ExprBlock))
-    let blk = e as ExprBlock
-    return null if (length(blk.list) != 1 || !(blk.list[0] is ExprIfThenElse))
-    return blk.list[0] as ExprIfThenElse
-}
-
-//! walks the blocks, loops and branches of `e`, `tests` the `bison`prod` tests on the path so far: an
-//! arm's `else` and the statements after it in its block are reached past its test; an `else if`
-//! chain is walked in a loop, however long
-def private arm_walk(e : Expression?; tests : int; var w : ArmWalk) {
-    return if (e == null)
-    if (e is ExprWhile) {
-        arm_walk((e as ExprWhile).body, tests, w)
-    } elif (e is ExprIfThenElse) {
-        var ite : ExprIfThenElse const? = e as ExprIfThenElse
-        var n = tests
-        while (ite != null) {
-            let pt = prod_test(ite.cond)
-            n += pt.x != 0 ? 1 : 0
-            if (pt.x == 1) {
-                w.tests |> insert(pt.y, n)
-                w.text |> insert(pt.y, describe(ite.if_true))
-            } else {
-                arm_walk(ite.if_true, n, w)
-            }
-            let next = else_if(ite.if_false)
-            arm_walk(ite.if_false, n, w) if (next == null)
-            ite = next
-        }
-    } elif (e is ExprBlock) {
-        var n = tests
-        for (s in (e as ExprBlock).list) {
-            arm_walk(s, n, w)
-            n += s is ExprIfThenElse && prod_test((s as ExprIfThenElse).cond).x != 0 ? 1 : 0
-        }
-    }
-}
-
-//! the dispatch of the driver `func` of `dispatch_module(n)`, and the whole body's text
-def private walk_driver(n : int; func : string) : tuple<walk : ArmWalk; text : string; issues : string> {
-    var w : ArmWalk
+//! the text of the function `func` of `dispatch_module(n)`, "" when the module declares none
+def private walk_driver(n : int; func : string) : tuple<text : string; issues : string> {
     var text = ""
-    let issues = compiled_body("dispatch.das", dispatch_module(n), "{func}_with") $(body) {
-        arm_walk(body, 0, w)
+    let issues = compiled_body("dispatch.das", dispatch_module(n), func) $(body) {
         text = describe(body)
     }
-    return <- (walk <- w, text = text, issues = issues)
+    return (text = text, issues = issues)
 }
 
-[test(description = "the reduce dispatch is a search tree: in a chain of 300 productions every production's arm is reached after at most 18 tests of the production - 2 log2 of the count - where a chain of arms takes up to 300")]
-def test_dispatch_is_a_tree(t : T?) {
-    let got <- walk_driver(300, "ch")
+[test(description = "a reduce reaches its production's work in one read: in the driver of a chain of 300 productions the production number is only declared and used as an index - no comparison on it - and the reduce table is read at it once")]
+def test_reduce_reads_its_production(t : T?) {
+    let got = walk_driver(300, "ch_with")
     t |> equal(got.issues, "")
-    t |> equal(length(got.walk.tests), 300)
-    var most = 0
-    for (n in values(got.walk.tests)) {
-        most = max(most, n)
-    }
-    t |> success(most <= 18, "{most} tests to reach an arm")
+    let named = count(got.text, "bison`prod")
+    let declared = count(got.text, "let bison`prod")
+    let indexed = count(got.text, "[bison`prod]")
+    t |> success(named > 0, "the driver names the production")
+    t |> equal(named, declared + indexed, got.text)
+    t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
-[test(description = "the arm of an action-less unit production moves no value - it names no value stack, pops and pushes nothing - while the arm of a production with an action pops and pushes")]
-def test_unit_arm_moves_nothing(t : T?) {
-    let got <- walk_driver(2, "uf")
-    t |> equal(got.issues, "")
-    let unit = got.walk.text?[3] ?? "missing"
-    let sum = got.walk.text?[2] ?? "missing"
-    t |> success(find(sum, "bison`v`") >= 0, sum)
-    t |> success(find(unit, "bison`v`") < 0 && find(unit, "pop") < 0 && find(unit, "emplace") < 0, unit)
+[test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that pops its values and pushes the result")]
+def test_unit_reduce_has_no_function(t : T?) {
+    let unit = walk_driver(2, "uf`bison`red`2")
+    t |> equal(unit.issues, "")
+    t |> equal(unit.text, "")
+    let sum = walk_driver(2, "uf`bison`red`1")
+    t |> equal(sum.issues, "")
+    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison_pop") >= 0 && find(sum.text, "emplace") >= 0, sum.text)
 }
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
 def test_loop_head_inline(t : T?) {
-    let got <- walk_driver(2, "uf")
+    let got = walk_driver(2, "uf_with")
     t |> equal(got.issues, "")
     t |> success(find(got.text, "uf`bison`defaulted") >= 0, "the head reads the defaulted row")
     for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
@@ -3601,4 +3553,45 @@ def test_unit_class_type_mismatch(t : T?) {
     t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
     t |> has_issue(issues, "mism.das:18:")
     t |> equal(count(issues, "error["), 1, issues)
+}
+
+//! the counters of a parse of `src` by `al_counted` over a fresh context, by name
+def private al_counts(src : string) : table<string; int64> {
+    var p : AlParser
+    al_open(p, src)
+    var ctx <- make_al_counted_stacks(0)
+    al_counted_with(p, ctx)
+    var out : table<string; int64>
+    for (c in each(BisonCount.turns)) {
+        break if (c == BisonCount.total)
+        out |> insert("{c}", ctx.counts[int(c)])
+    }
+    return <- out
+}
+
+[test(description = "counters = true adds up the driver's operations in the parse context's counts: the exact totals of a 2,001-token sum with unit chains and default reductions, and of a refused parse")]
+def test_operation_counts(t : T?) {
+    let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
+    t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
+    let sum <- {
+        "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
+        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l, "state_pushes" => 5l,
+        "state_writes" => 4666l, "token_pushes" => 2001l, "token_pops" => 2001l, "value_pops" => 1999l,
+        "value_pushes" => 2000l, "saved_pushes" => 2667l, "refusals" => 0l, "accepts" => 1l
+    }
+    for (k, v in keys(sum), values(sum)) {
+        t |> equal(got?[k] ?? -1l, v, k)
+    }
+    let bad <- al_counts("1 + + 2")
+    let refused <- {
+        "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
+        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l, "state_pushes" => 2l,
+        "state_writes" => 3l, "token_pushes" => 2l, "token_pops" => 1l, "value_pops" => 0l,
+        "value_pushes" => 1l, "saved_pushes" => 1l, "refusals" => 1l, "accepts" => 0l
+    }
+    for (k, v in keys(refused), values(refused)) {
+        t |> equal(bad?[k] ?? -1l, v, k)
+    }
 }

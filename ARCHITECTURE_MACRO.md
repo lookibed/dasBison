@@ -140,16 +140,27 @@ most for under split JIT code generation; `lr_action` and `lr_no_read_action` st
 `lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
 loop's run to `lr_parse`'s over the same tables. A shift writes the
 state and pushes the token and drops the lookahead; accept pops the root's value and returns it; a
-reduce saves the read-time states its cut removes, then dispatches on the production to its arm,
-one per production, which pops the right-hand side's values (into locals, last symbol first, so
-the arguments never depend on evaluation order), calls the action function, pushes its result on
-the rule's stack and writes the goto state. The arms, as many as the grammar's
-productions, sit in a binary search on the production (`arm_tree`): an `if (prod < m)` splits a
-range of more than four arms at its middle, and a range of at most four is a chain of
-`if (prod == k) { ... continue }`. A reduce takes about log2 of the production count tests in
-the interpreter, which runs an if chain test by test, where a flat chain would take half the
-count on average; every arm stays an ordinary block the interpreter and LLVM both take as
-written, and the search changes neither the arms nor their order of effects nor the tables. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
+reduce saves the read-time states its cut removes, then reads the reduce table at the production:
+one entry per table production, built at compile time, the address of the production's reduce
+function or null. The reduce function, `<func>`bison`red`<i>`, takes the parser and the parse
+context by reference; it pops the right-hand side's values (into locals, last symbol first, so the
+arguments never depend on evaluation order), calls the action function, and pushes its result on
+the rule's stack; with an action that calls `bison_refuse` in the grammar, it answers whether its
+action refused. A null entry is a reduce that moves no value and runs nothing - an action-less
+unit rule whose class shares one stack (`ARCHITECTURE_STACKS.md#unit-reduce`) - so the call is
+skipped. The goto after it is one uniform block for every production: the `lhs` and `len`
+columns give the rule and the cut, the GOTO cell the state, written in place or pushed. A reduce
+thus finds its work by one indexed read and makes no test of the production's number, where a
+chain or a search of tests on it would cost a test per step in the interpreter, which runs an if
+chain test by test; daslang has no `switch` for the compiler to turn into a jump. The reduce
+functions are plain functions and the table holds function pointers, not lambdas: nothing is
+captured, and a reduce allocates nothing. The table is filled by an `[init]` function of the
+module rather than by its global's initializer, because an action may start a parse of the same
+grammar, and a global initialized from functions that read it is an initialization loop.
+The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
+refusal record and the root's value stack - as local references into the context it moved in
+whole (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
+production. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
 at the bound the driver reads a token if it holds none, so the refusal names one and its expected
 set, as `lr_parse` does.
 
@@ -175,6 +186,19 @@ When an action runs, relative to the lexer:
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
+
+## Operation counters {#op-counters}
+
+`[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
+`int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
+loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
+unit ones and action calls apart), tests of the production number on a reduce's way to its work,
+state pushes and in-place writes, token and value pushes and pops, read-time states kept,
+refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+(`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
+every counting statement is absent - `tick` returns no statement - and the driver is the one the
+grammar has without the option. Counters are for counting, not for timing: a counted driver runs
+an extra statement per operation.
 
 ## The reclassify hook {#reclassify-hook}
 
