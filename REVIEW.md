@@ -105,14 +105,25 @@ each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 
 **A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
 same function over the same context - a parse started inside an action over its outer parse's
-context, which grows its own stacks, excepted - or lets a parse see what an earlier one left on a
-stack, is a defect** - the driver's stacks are kept between parses in a parse context and cleared
-at a parse's start (`ARCHITECTURE_STACKS.md#macro-stacks`).
+context, which runs on a fresh context of its own, excepted - or lets a parse read a slot an
+earlier one left above its tops, is a defect** - the driver's stacks are kept between parses in a
+parse context and a parse starts by resetting its integer tops (`ARCHITECTURE_STACKS.md#macro-stacks`).
 
-**A return path of the generated driver must move every kept stack back into its context
-(`make_stash`), and a new return path must come with an allocation-count row of a good parse after
-it** - a path that skips it leaves the context empty and the next parse grows it again
-(`ARCHITECTURE_STACKS.md#macro-stacks`).
+**A diff that makes the generated driver move, copy or clear a kept stack per parse, or push, pop,
+emplace or resize an array per shift or reduce anywhere but in `bison_grow` behind a slot past the
+stack's length, is a defect** - every stack is written in place under an integer top, so a parse's
+start costs a fixed number of stores whatever the number of stacks, and a shift or reduce is stores
+and reads; `test_operation_counts` pins the slot counts and a warm parse's zero `stack_grows`
+(`ARCHITECTURE_STACKS.md#stack-tops`, `ARCHITECTURE_STACKS.md#value-slots`).
+
+**A reduce must move each value or token its action takes out of its slot and write its value in
+slot `depth` only after every read** - the left-hand side's slot is the right-hand side's first, so
+a write before the reads overwrites the first argument (`ARCHITECTURE_STACKS.md#value-slots`).
+
+**A return path of the generated driver must release the context's in-use mark
+(`make_release`), and a new return path must come with an allocation-count row of a good parse after
+it** - a path that skips it leaves the mark set and every later parse over the context runs on a
+fresh one (`ARCHITECTURE_STACKS.md#macro-stacks`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a

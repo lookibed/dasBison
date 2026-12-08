@@ -2910,16 +2910,19 @@ def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) :
     return (bytes = heap_bytes_allocated() - before, got = got)
 }
 
-[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left on the shared stack hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice")]
+[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context allocates the same bytes, so what failed parses leave in slots below their tops does not pile up")]
 def test_unit_reduce_heap_values(t : T?) {
     let inputs <- ["1 + 2 + 3", "((4 + 5))", "1 + 2 + 3 + 0", "1 + + 2", "((1 + 2 + 3 + 0))", "(((7"]
     let want = "303; 399; calc.txt:1:1: empty; calc.txt:1:5: unexpected '+', expected one of: NUM; calc.txt:1:1: empty; calc.txt:1:5: unexpected end of input, expected one of: ')', '+'"
+    var last = 0ul
     for (round in range(4)) {
         let free = uh_round(@@uh_free, inputs)
         let moved = uh_round(@@uh_moved, inputs)
         t |> equal(free.got, want)
         t |> equal(moved.got, want)
         t |> equal(free.bytes, moved.bytes) if (round > 0)
+        t |> equal(free.bytes, last) if (round > 1)
+        last = free.bytes
     }
 }
 
@@ -3525,14 +3528,14 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
-[test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that pops its values and pushes the result")]
+[test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that reads its values out of their slots at the reduce's depth and writes the result in a slot of its stack")]
 def test_unit_reduce_has_no_function(t : T?) {
     let unit = walk_driver(2, "uf`bison`red`2")
     t |> equal(unit.issues, "")
     t |> equal(unit.text, "")
     let sum = walk_driver(2, "uf`bison`red`1")
     t |> equal(sum.issues, "")
-    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison_pop") >= 0 && find(sum.text, "emplace") >= 0, sum.text)
+    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth") >= 0 && find(sum.text, "bison_grow") >= 0, sum.text)
 }
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
@@ -3576,9 +3579,9 @@ def test_operation_counts(t : T?) {
     let sum <- {
         "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
-        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l, "state_pushes" => 5l,
-        "state_writes" => 4666l, "token_pushes" => 2001l, "token_pops" => 2001l, "value_pops" => 1999l,
-        "value_pushes" => 2000l, "saved_pushes" => 2667l, "refusals" => 0l, "accepts" => 1l
+        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
+        "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
+        "value_writes" => 2000l, "saved_writes" => 2667l, "refusals" => 0l, "accepts" => 1l
     }
     for (k, v in keys(sum), values(sum)) {
         t |> equal(got?[k] ?? -1l, v, k)
@@ -3587,11 +3590,39 @@ def test_operation_counts(t : T?) {
     let refused <- {
         "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
-        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l, "state_pushes" => 2l,
-        "state_writes" => 3l, "token_pushes" => 2l, "token_pops" => 1l, "value_pops" => 0l,
-        "value_pushes" => 1l, "saved_pushes" => 1l, "refusals" => 1l, "accepts" => 0l
+        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
+        "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
+        "value_writes" => 1l, "saved_writes" => 1l, "refusals" => 1l, "accepts" => 0l
     }
     for (k, v in keys(refused), values(refused)) {
         t |> equal(bad?[k] ?? -1l, v, k)
     }
+    let grows = int(BisonCount.stack_grows)
+    t |> success((got?["stack_grows"] ?? 0l) > 0l, "a fresh context's stacks grow")
+    var p : AlParser
+    var ctx <- make_al_counted_stacks(0)
+    for (src in ["1 + 2 * 3", "1 + + 2", "(((1 + 2)))"]) {
+        al_open(p, src)
+        al_counted_with(p, ctx)
+        let before = ctx.counts[grows]
+        al_open(p, src)
+        al_counted_with(p, ctx)
+        t |> equal(ctx.counts[grows] - before, 0l, "a parse no deeper than the one before grows no stack: '{src}'")
+    }
+}
+
+[test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
+def test_stacks_in_place(t : T?) {
+    let driver = walk_driver(2, "uf_with")
+    t |> equal(driver.issues, "")
+    let reduce = walk_driver(2, "uf`bison`red`1")
+    t |> equal(reduce.issues, "")
+    for (text in [driver.text, reduce.text]) {
+        for (op in ["push(", "pop(", "emplace(", "clear(", "resize(", "bison_pop("]) {
+            t |> success(find(text, op) < 0, "{op} in {text}")
+        }
+        t |> success(find(text, "bison_grow(") >= 0, "the slot write's cold path")
+    }
+    t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
+    t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
 }
