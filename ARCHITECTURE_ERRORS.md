@@ -88,6 +88,14 @@ end-of-input answer is how a hook ends a construct read out of a longer stream, 
 does so refuses the token after every construct, on input that parses: a hook that tests
 `takes_end` first and answers `end_input` pays one walk there, never the set.
 
+The record is the parse context's (`ARCHITECTURE_STACKS.md#macro-stacks`), not a fresh value per
+refusal: `bison_refusal` writes it in place - the two state stacks and the positions refilled into
+arrays that keep their capacity, `names` copied on the context's first refusal only, the
+`takes_end` walk made on the `states` array before it is refilled - so a parser that refuses the
+token after every construct allocates nothing for the record once its context is warm
+(`test_refusal_record_reused`). The hook gets it by reference, as before; a hook that keeps any of
+it past its return copies what it keeps, since the next refusal rewrites it.
+
 The answer is a text, with `""` the default message's; a position, `line` -1 the default one; and
 optionally a terminal to take in place of the refused token: `end_input` the end of input, or
 `kind` a token kind. A substitution is taken when the state the token was refused in acts on it
@@ -115,14 +123,15 @@ The driver keeps a position stack - an `int2` (line, col) per state-stack entry,
 `(0, 0)` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
 either it keeps none and its driver is the one without the feature. A shift pushes the token's
 position; a reduce replaces the right-hand side's positions with the production's (its first
-symbol's, an empty one's as `#action-refusal` gives it). Like the states, the positions the
-reduces after a read remove below the read-time top are kept (`bison_keep_popped_at`) and cleared
+symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
+the left-hand side takes, so only an empty right-hand side writes one
+(`ARCHITECTURE_STACKS.md#stack-tops`). Like the states, the positions the
+reduces after a read remove below the read-time top are kept and cleared
 when a new token is held, so the stack the token was read on is whole at a refusal under every
 default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
-triggered still has its position. The hot loop gains a push per shift, and per reduce a resize, a
-push and the keep's comparison.
+triggered still has its position. The hot loop gains a store per shift, and per reduce the keep's comparison.
 
-`BisonRefusal.read_positions` (`bison_at_read`) lies beside `read_states`: entry `i` is the
+`BisonRefusal.read_positions` (`bison_refusal_at`) lies beside `read_states`: entry `i` is the
 position of the symbol the state `read_states[i]` was entered on. `bison_position_at(r, d)` reads
 it by depth, 0 the top - the symbol just below the refused token - and answers `int2(-1, -1)` for
 the start state's entry, a depth past the stack, a negative one, or a driver without positions. A
@@ -130,7 +139,7 @@ kernel item `X ::= a b . c` of the state at depth 0 puts `b` at depth 0 and `a` 
 symbol `j` places before the dot lies at depth `j - 1`. Under `accepting`, and on a cell under
 every mode, the read-time stack still holds the constructs the refused token closed, so a hook
 looking for an unclosed opener skips each one a closer above it closes. The copy is made on the
-refusal only, once per hook call.
+refusal only, once per hook call, into the record's own array.
 
 The end of the token before the refused one is the lexer's to keep: the driver never holds two
 tokens, and a copy per shift would be paid by every parse for the error path. A lexer that records,

@@ -31,12 +31,12 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   in a right-hand side and in `%bison~` text. Emits no code.
 - `bison/bison_parser.das` - what a generated parser runs on: `ParserStatus`, `Parser` (the
   dasFlex parser), `parser_open`, `text(lx, token)`, and the helpers the driver calls (`bison_pop`, `bison_terminal`,
-  `bison_keep_popped`, `bison_expected`, `bison_syntax_error`, `bison_lexer_failed`), an action's
+  `bison_expected`, `bison_syntax_error`, `bison_lexer_failed`), an action's
   `bison_refuse`, and the `on_error` hook's `BisonRefusal` and `BisonAnswer`. Builds no tables.
 - `bison/bison_macro.das` - the `[bison]` function annotation: reads the body's calls, builds and
   resolves the tables, and emits the globals, the action functions and the driver. Holds no
   runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
-  its errors: `ARCHITECTURE_ERRORS.md`.
+  its driver's stacks: `ARCHITECTURE_STACKS.md`; its errors: `ARCHITECTURE_ERRORS.md`.
 - `bison/bison_reader.das` - the `%bison~` reader: `bison_reader_source` (the text into the source
   of a `[bison]` function, `BisonReaderOutput`) and the `BisonReader` reader macro. Builds no
   tables and no AST; `bison_macro` requires it publicly, so `require bison/bison_macro` brings it.
@@ -121,7 +121,7 @@ terminal that some reduce chain ends in a shift or accept for, from the stack th
 read on. An LALR state merged from several contexts reduces on a token none of them takes, so the
 stack at the refusal has lost terminals that were valid when the token was read; before each reduce,
 `lr_keep_popped` keeps the read-time states the reduce removes, and `lr_stack_at_read` rebuilds that
-stack. A `[bison]` driver calls the same two, through `bison_keep_popped` and `bison_expected`,
+stack. A `[bison]` driver keeps the popped states as `lr_keep_popped` does, written into its loop, and calls `lr_expected` through `bison_expected`,
 since the user's module sees only `bison/bison_parser`. The list is exact and not just the nonzero
 cells of a state. `LR_MAX_REDUCES` bounds the reductions between two shifts, so a cyclic grammar's
 primary actions cannot loop; at the bound the driver reads a token if it holds none, so every
@@ -193,8 +193,8 @@ What moves, and what does not:
 - An accepted sentence reduces the same productions in the same order under every value.
 
 The `[bison]` generated driver applies the same rule from the emitted `defred`, `defaulted` and
-`no_default`, through `bison_no_read_action` and `bison_action`, which call `lr_no_read_action`
-and `lr_action` (`ARCHITECTURE_MACRO.md#macro-driver`).
+`no_default`, `lr_no_read_action`'s and `lr_action`'s rules written into its loop
+(`ARCHITECTURE_MACRO.md#macro-driver`).
 
 ## The precedence layer {#precedence}
 

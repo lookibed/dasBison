@@ -222,6 +222,8 @@ struct private BisonValues {
     rule_yields : array<bool>
     rule_action : array<int>        //!< per rule: the production whose action types its values, -1
     values : array<array<int>>      //!< per production: the right-hand-side positions that carry values
+    stack_of : array<int>           //!< per rule: the rule whose value stack it shares, itself for its own
+    unit_free : array<bool>         //!< per production: a unit pass-through whose reduce moves no value
 }
 
 def private rule_name(spec : BisonSpec; i : int) : string =>
@@ -289,7 +291,43 @@ def private plan_values(var spec : BisonSpec; g : TextGrammar) : BisonValues {
     for (i in range(length(spec.rules))) {
         check_action(spec, vals, g.builder.prods[i].lhs, i)
     }
+    share_unit_stacks(spec, g, vals)
     return <- vals
+}
+
+//! the rule whose stack rule `r` shares: the least rule of its class
+def private stack_root(vals : BisonValues; r : int) : int {
+    var k = r
+    while (vals.stack_of[k] != k) {
+        k = vals.stack_of[k]
+    }
+    return k
+}
+
+//! the unit pass-throughs `a: b` - no action, one right-hand symbol, a rule, both rules yielding -
+//! whose reduce moves no value: `a` and `b` share one value stack
+[arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
+def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : BisonValues) {
+    let nrules = length(vals.rule_yields)
+    vals.stack_of |> reserve(nrules)
+    for (r in range(nrules)) {
+        vals.stack_of |> push(r)
+    }
+    vals.unit_free |> resize(length(spec.rules))
+    for (i, rl in count(), spec.rules) {
+        let prod & = unsafe(g.builder.prods[i])
+        continue if (rl.action != null || length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
+        let a = prod.lhs
+        let b = sym_rule_of(prod.rhs[0])
+        continue if (!vals.rule_yields[a] || !vals.rule_yields[b])
+        let ra = stack_root(vals, a)
+        let rb = stack_root(vals, b)
+        vals.stack_of[max(ra, rb)] = min(ra, rb)
+        vals.unit_free[i] = true
+    }
+    for (r in range(nrules)) {
+        vals.stack_of[r] = stack_root(vals, r)
+    }
 }
 
 //! the private global `name` initialized as `to_array_move([vals...])`, or as `set_fn(<that>)`
@@ -312,8 +350,8 @@ def private table_global(name : string; vals : array<auto>; at : LineInfo;
 //! the name of the private function production `i`'s action becomes
 def private action_name(spec : BisonSpec; i : int) : string => "{spec.func_name}`bison`act`{i}"
 
-//! the value stack of rule `r`
-def private stack_name(r : int) : string => "bison`v`{r}"
+//! the value stack of rule `r`: its class's, named after the class's least rule
+def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.stack_of[r]}"
 
 //! production `i`'s action as a private function: the parser, then the action's arguments, each
 //! `var` - the value is the action's own, popped off its stack
@@ -393,9 +431,12 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
     if (spec.positions) {
         out |> push_from(["bison`at", "bison`saved_at"])
     }
+    if (!empty(spec.on_error)) {
+        out |> push("bison`refusal")
+    }
     for (r, k in count(), vals.rule_action) {
-        continue if (k < 0)
-        out |> push(stack_name(r))
+        continue if (k < 0 || vals.stack_of[r] != r)
+        out |> push(stack_name(vals, r))
     }
     return <- out
 }
@@ -426,8 +467,10 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
         return <- qmacro_type(type<array<int2>>)
     } elif (name == "bison`states" || name == "bison`saved") {
         return <- qmacro_type(type<array<int>>)
+    } elif (name == "bison`refusal") {
+        return <- qmacro_type(type<BisonRefusal>)
     }
-    while (vals.rule_action[stack] < 0) {
+    while (vals.rule_action[stack] < 0 || vals.stack_of[stack] != stack) {
         stack++
     }
     var call = action_call(spec, vals.rule_action[stack], none, true, at, tp)
@@ -438,7 +481,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
 //! the parse context: the public struct `<func>`Stacks` with a field per kept stack,
 //! `make_<func>_stacks(reserve)` that reserves each, and the private global the one-argument parse
 //! uses, reserved to `stack_reserve` when the context starts
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
                               var errors : das_string) : bool {
     var st = new Structure(at = at, name := context_name(spec))
@@ -450,6 +493,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
     var reserves : array<ExpressionPtr>
     reserves |> reserve(length(spec.stacks))
     for (name in spec.stacks) {
+        continue if (name == "bison`refusal")
         reserves |> push <| qmacro_expr() {
             bison`s.$f(name) |> reserve(bison`reserve)
         }
@@ -478,7 +522,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
 //! the parse over a context: `<func>_with(var p : P; var ctx : <func>`Stacks)` with the
 //! driver's body, after the context; the annotated function's own body becomes that call on the
 //! global context
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : FunctionPtr; var body : ExpressionPtr;
                               var errors : das_string) : bool {
     let at = func.at
@@ -514,12 +558,16 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : F
 //! a parse's stacks: each kept stack moved out of its global, so a parse started inside an action
 //! of a running one finds the global empty and grows stacks of its own, then cleared, its capacity
 //! kept
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
+    out |> reserve(2 * length(spec.stacks))
     for (name in spec.stacks) {
-        out |> push_from <| qmacro_block_to_array() {
+        out |> push <| qmacro_expr() {
             var $i(name) <- bison`ctx.$f(name)
+        }
+        continue if (name == "bison`refusal")
+        out |> push <| qmacro_expr() {
             $i(name) |> clear()
         }
     }
@@ -527,7 +575,7 @@ def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
 }
 
 //! before every return of the driver: each stack moved back into its global for the next parse
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private make_stash(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     out |> reserve(length(spec.stacks))
@@ -550,16 +598,20 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar;
         let k = vals.rule_action[lhs]
         continue if (k < 0 || k == i)
         let at = rl.site.at
-        let lhs_stack = stack_name(lhs)
+        var theirs = action_call(spec, k, none, true, at, null)
         if (rl.action != null) {
             var mine = action_call(spec, i, none, true, at, null)
             let msg = "[bison] {rule_name(spec, i)}: the action returns another type than the one of {rule_name(spec, k)}"
-            out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($i(lhs_stack)[0]), $v(msg)))
+            out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
         } else {
             let s = g.builder.prods[i].rhs[vals.values[i][0]]
-            let from = sym_is_rule(s) ? stack_name(sym_rule_of(s)) : "bison`toks"
             let msg = "[bison] {rule_name(spec, i)}: the value passed on is not of the type of {rule_name(spec, k)}"
-            out |> push <| qmacro(static_assert(typeinfo stripped_typename($i(from)[0]) == typeinfo stripped_typename($i(lhs_stack)[0]), $v(msg)))
+            if (sym_is_rule(s)) {
+                var from = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, null)
+                out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(from)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+            } else {
+                out |> push <| qmacro(static_assert(typeinfo stripped_typename(bison`toks[0]) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+            }
         }
         out[length(out) - 1].at = at
     }
@@ -577,7 +629,7 @@ def private make_pops(vals : BisonValues; prod : Production; i : int;
         let s = prod.rhs[j]
         let carries = find_index(vals.values[i], j) >= 0
         continue if (sym_is_rule(s) && !carries)
-        let from = sym_is_rule(s) ? stack_name(sym_rule_of(s)) : "bison`toks"
+        let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
         if (carries && pass_args) {
             let aname = "bison`a{j}"
             pops |> push <| qmacro_expr() {
@@ -597,7 +649,7 @@ def private make_pops(vals : BisonValues; prod : Production; i : int;
 def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args : array<string>;
                         at : LineInfo) : array<ExpressionPtr> {
     let rl & = unsafe(spec.rules[i])
-    let lhs_stack = stack_name(lhs)
+    let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
     if (rl.action == null) {
         if (vals.rule_yields[lhs]) {
@@ -619,6 +671,20 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
     return <- reduce
 }
 
+//! production `i`'s pops and its value, none for a unit reduce that moves no value
+[arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
+def private make_values(spec : BisonSpec; vals : BisonValues; prod : Production; i : int;
+                        at : LineInfo) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (vals.unit_free[i])
+    let rl & = unsafe(spec.rules[i])
+    let pass_args = rl.action == null || !empty(rl.action.arguments)
+    var out <- make_pops(vals, prod, i, pass_args)
+    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
+    out |> push_from <| make_reduce(spec, vals, i, prod.lhs, args, at)
+    return <- out
+}
+
 //! the reduce by production `i` (table production `i + 1`): pop its states and values, run the
 //! action or pass the one value on, push the result and the goto state
 def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, nrules, eof : int;
@@ -628,19 +694,11 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     let prod & = unsafe(g.builder.prods[i])
     let lhs = prod.lhs
     let nrhs = length(prod.rhs)
-    let pass_args = rl.action == null || !empty(rl.action.arguments)
-    var pops <- make_pops(vals, prod, i, pass_args)
-    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
-    var reduce <- make_reduce(spec, vals, i, lhs, args, at)
+    var values <- make_values(spec, vals, prod, i, at)
     let tprod = i + 1
-    var head <- qmacro_block_to_array() {
-        bison`states |> resize(length(bison`states) - $v(nrhs))
-    }
     var refusal <- make_refusal(spec, i, nrhs, eof)
     var tail <- make_reduce_at(spec, nrhs, eof)
-    tail |> push_from <| qmacro_block_to_array() {
-        bison`states |> push($i(g_goto)[bison`states[length(bison`states) - 1] * $v(nrules) + $v(lhs)])
-    }
+    tail |> push_from <| make_goto(g_goto, nrules, lhs, nrhs)
     if (rl.action != null) {
         tail |> reserve(length(tail) + length(retag) + 1)
         for (e in retag) {
@@ -655,7 +713,7 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
         }
     }
     var then_blk = ((arm as ExprBlock).list[0] as ExprIfThenElse).if_true as ExprBlock
-    for (part in [head, pops, reduce, refusal, tail]) {
+    for (part in [values, refusal, tail]) {
         for (e in part) {
             then_blk.list |> push(e)
         }
@@ -711,15 +769,42 @@ def private make_refusal(spec : BisonSpec; i, nrhs, eof : int) : array<Expressio
     }
 }
 
-//! the positions after a reduce, kept only with the position stack: the left-hand side's replaces
-//! its right-hand side's
+//! the goto after a reduce of `nrhs` symbols to rule `lhs`: the state in the slot of the
+//! right-hand side's first, the stack's top just above it
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
+def private make_goto(g_goto : string; nrules, lhs, nrhs : int) : array<ExpressionPtr> {
+    if (nrhs > 0) {
+        return <- qmacro_block_to_array() {
+            bison`states[bison`depth] = $i(g_goto)[bison`states[bison`depth - 1] * $v(nrules) + $v(lhs)]
+            bison`sp = bison`depth + 1
+        }
+    }
+    return <- qmacro_block_to_array() {
+        let bison`to = $i(g_goto)[bison`states[bison`depth - 1] * $v(nrules) + $v(lhs)]
+        if (bison`depth == length(bison`states)) {
+            bison`states |> push(bison`to)
+        } else {
+            bison`states[bison`depth] = bison`to
+        }
+        bison`sp = bison`depth + 1
+    }
+}
+
+//! the positions after a reduce, kept only with the position stack: the left-hand side's is its
+//! right-hand side's first, already in its slot; an empty right-hand side's is the held token's, else
+//! the lexer's, written in the slot it takes
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def private make_reduce_at(spec : BisonSpec; nrhs, eof : int) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
-    return <- none if (!spec.positions)
+    return <- none if (!spec.positions || nrhs > 0)
     let p = spec.param
     return <- qmacro_block_to_array() {
-        bison_reduce_at(bison`at, bison`depth, $v(nrhs), $i(p), bison`term >= 0 && bison`term != $v(eof))
+        let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term >= 0 && bison`term != $v(eof))
+        if (bison`depth == length(bison`at)) {
+            bison`at |> push(bison`pos)
+        } else {
+            bison`at[bison`depth] = bison`pos
+        }
     }
 }
 
@@ -750,7 +835,7 @@ def private make_read(spec : BisonSpec; lexer, g_kind_terms : string; eof : int)
             } else {
                 bison`term = $v(eof)
             }
-            bison`low = length(bison`states)
+            bison`low = bison`sp
             bison`saved |> clear()
             $b(clear_at)
         }
@@ -770,11 +855,21 @@ def private make_retag(p, hook, g_kind_terms : string; eof : int; positions : bo
             if (bison`kind != $i(p).lexer.tok.kind) {
                 $i(p).lexer.tok.kind = bison`kind
                 bison`term = bison_terminal($i(g_kind_terms), bison`kind)
-                bison`low = length(bison`states)
+                bison`low = bison`sp
                 bison`saved |> clear()
                 $b(clear_at)
             }
         }
+    }
+}
+
+//! with the position stack, the refusal's read-time positions
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def private make_refusal_at(positions : bool) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!positions)
+    return <- qmacro_block_to_array() {
+        bison_refusal_at(bison`refusal, bison`at, bison`low, bison`saved_at)
     }
 }
 
@@ -802,9 +897,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
     }
     let hook = spec.on_error
-    var read_at = (spec.positions
-        ? qmacro(bison_at_read(bison`at, bison`low, bison`saved_at))
-        : qmacro(bison_no_positions()))
+    var read_at <- make_refusal_at(spec.positions)
     return <- qmacro_block_to_array() {
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
@@ -817,11 +910,11 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
             return <- bison`none
         }
         let bison`bound = bison`act != 0
-        var bison`ans = $c(hook)($i(p), bison_refusal($i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
-                                                     bison`states, bison`low, bison`saved, $e(read_at),
-                                                     $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                     $v(t.nterms), $v(t.nrules)),
-                                  $() : array<int> {
+        bison_refusal(bison`refusal, $i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
+                      bison`states, bison`sp, bison`low, bison`saved,
+                      $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules))
+        $b(read_at)
+        var bison`ans = $c(hook)($i(p), bison`refusal, $() : array<int> {
             return <- bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                      bison`states, bison`low, bison`saved)
         })
@@ -866,10 +959,19 @@ def private make_positions(spec : BisonSpec) : PositionCode {
         bison`at |> push(int2(0, 0))
     }
     var shift <- qmacro_block_to_array() {
-        bison`at |> push(int2($i(p).lexer.tok.line, $i(p).lexer.tok.col))
+        let bison`pos = int2($i(p).lexer.tok.line, $i(p).lexer.tok.col)
+        if (bison`sp == length(bison`at)) {
+            bison`at |> push(bison`pos)
+        } else {
+            bison`at[bison`sp] = bison`pos
+        }
     }
     var keep <- qmacro_block_to_array() {
-        bison_keep_popped_at(bison`at, bison`low, bison`saved_at, bison`depth)
+        var bison`k = bison`low
+        while (bison`k > bison`depth) {
+            bison`k--
+            bison`saved_at |> push(bison`at[bison`k])
+        }
     }
     return <- PositionCode(init <- init, shift <- shift, keep <- keep)
 }
@@ -904,7 +1006,7 @@ def private make_resume(spec : BisonSpec; g_kind_terms : string) : array<Express
         if ($i(p).pending) {
             $i(p).pending = false
             bison`term = bison_terminal($i(g_kind_terms), $i(p).lexer.tok.kind)
-            bison`low = length(bison`states)
+            bison`low = bison`sp
         }
     }
 }
@@ -929,6 +1031,46 @@ def private make_accept(spec : BisonSpec; root_stack : string; var pending : arr
     }
 }
 
+//! before a reduce cuts the stacks to `depth`: the read-time states and positions the cut removes
+//! kept, as `lr_keep_popped` keeps them
+[arch(at="../ARCHITECTURE.md#driver")]
+def private make_keep(var keep_at : array<ExpressionPtr>) : array<ExpressionPtr> {
+    return <- qmacro_block_to_array() {
+        if (bison`low > bison`depth) {
+            $b(keep_at)
+            while (bison`low > bison`depth) {
+                bison`low--
+                bison`saved |> push(bison`states[bison`low])
+            }
+        }
+    }
+}
+
+//! the loop head after the top state and its default reduce are read: with no token held in a
+//! defaulted state below the bound its reduce (`lr_no_read_action`'s rule), else `read` and the
+//! cell's action or the default reduce (`lr_action`'s rule)
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
+    let f = spec.func_name
+    let g_action = "{f}`bison`action"
+    let g_defaulted = "{f}`bison`defaulted"
+    let g_no_default = "{f}`bison`no_default"
+    return <- qmacro_block_to_array() {
+        if (bison`term == -1 && $i(g_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
+            bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+        } else {
+            $b(read)
+            if (bison`term >= 0) {
+                let bison`cell = bison`top * $v(t.nterms) + bison`term
+                bison`act = $i(g_action)[bison`cell]
+                if (bison`act == 0 && bison`def >= 0 && !($i(g_no_default) |> key_exists(bison`cell))) {
+                    bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+                }
+            }
+        }
+    }
+}
+
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
@@ -937,22 +1079,20 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                         lexer : string; result_type : TypeDeclPtr; at : LineInfo) : ExpressionPtr {
     let p = spec.param
     let f = spec.func_name
-    let g_action = "{f}`bison`action"
     let g_goto = "{f}`bison`goto"
     let g_kind_terms = "{f}`bison`kind_terms"
     let g_names = "{f}`bison`names"
     let g_len = "{f}`bison`len"
     let g_defred = "{f}`bison`defred"
-    let g_defaulted = "{f}`bison`defaulted"
-    let g_no_default = "{f}`bison`no_default"
-    let root_stack = stack_name(g.root)
+    let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec)
     var checks <- make_type_checks(spec, g, vals)
     var positions <- make_positions(spec)
     let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof, spec.positions)
     var arms <- make_arms(spec, g, vals, t, g_goto, retag)
     var rtype <- clone_type(result_type)
-    var read <- make_read(spec, lexer, g_kind_terms, t.eof)
+    var look <- make_look(spec, t, make_read(spec, lexer, g_kind_terms, t.eof))
+    var keep <- make_keep(positions.keep)
     var refused <- make_refused(spec, t, g_names, g_kind_terms)
     var head <- qmacro_block_to_array() {
         var bison`none : $t(rtype)
@@ -962,6 +1102,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var accept <- make_accept(spec, root_stack, subst.accept)
     var run <- qmacro_block_to_array() {
         bison`states |> push(0)
+        var bison`sp = 1
         $b(positions.init)
         var bison`term = -1
         var bison`reduces = 0
@@ -971,20 +1112,19 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`orig_kind = 0
         $b(resume)
         while (true) {
-            let bison`top = bison`states[length(bison`states) - 1]
-            var bison`act = bison_no_read_action($i(g_defaulted), $i(g_defred), bison`top, bison`term != -1,
-                                                 bison`reduces)
-            if (bison`act == 0) {
-                $b(read)
-                if (bison`term >= 0) {
-                    bison`act = bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms),
-                                             bison`top, bison`term)
-                }
-            }
+            let bison`top = bison`states[bison`sp - 1]
+            let bison`def = $i(g_defred)[bison`top]
+            var bison`act = 0
+            $b(look)
             if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
-                bison`states |> push(bison`act - 1)
+                if (bison`sp == length(bison`states)) {
+                    bison`states |> push(bison`act - 1)
+                } else {
+                    bison`states[bison`sp] = bison`act - 1
+                }
                 bison`toks |> push($i(p).lexer.tok)
                 $b(positions.shift)
+                bison`sp++
                 bison`term = -1
                 bison`reduces = 0
                 $b(subst.shift)
@@ -997,10 +1137,9 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 $b(refused)
             }
             bison`reduces++
-            let bison`prod = bison_reduce_prod(bison`act)
-            let bison`depth = length(bison`states) - $i(g_len)[bison`prod]
-            $b(positions.keep)
-            bison_keep_popped(bison`states, bison`low, bison`saved, bison`depth)
+            let bison`prod = -1 - bison`act
+            let bison`depth = bison`sp - $i(g_len)[bison`prod]
+            $b(keep)
             $b(arms)
         }
     }

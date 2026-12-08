@@ -2703,6 +2703,250 @@ def test_on_error_expected_lazy(t : T?) {
     t |> success(wide_read.blocks >= narrow_read.blocks + 52ul, "{wide_read.blocks} vs {narrow_read.blocks}")
 }
 
+// sums with int values, so a parse ended by an end-of-input substitution allocates no value
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook)]
+def rr_sum(var p : Parser) : int {
+    rule("expr", "expr '+' NUM") <| $(a : int; n : FlexToken) => a + to_int(text(p.lexer, n))
+    rule("expr", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    root("expr")
+}
+
+[test(description = "on_error: the refusal record is the parse context's, rewritten in place - once the context is warm, a parse ended by an end-of-input substitution allocates no heap block for it")]
+def test_refusal_record_reused(t : T?) {
+    lz_mode = "takes"
+    for (round in range(3)) {
+        var p : Parser
+        parser_open(p, "1 + 2 + 3 ) 4", "calc.txt")
+        let before = heap_allocation_count()
+        let v = rr_sum(p)
+        let blocks = heap_allocation_count() - before
+        t |> equal(v, 6)
+        t |> success(p.pending, "the refused token is left pending")
+        t |> equal(blocks, 0ul) if (round > 0)
+    }
+}
+
+[test(description = "on_error: a refusal after a deeper one over the same context is handed only its own stacks - the record's arrays keep the deeper one's capacity, not its entries")]
+def test_refusal_record_after_deeper(t : T?) {
+    let fresh = oe_run(@@oe_most, "stacks", "1 )")
+    let deep = oe_run(@@oe_most, "stacks", "1 + 2 * 3 * 4 + 5 * 6 )")
+    t |> success(length(deep) > length(fresh), deep)
+    t |> equal(oe_run(@@oe_most, "stacks", "1 )"), fresh)
+    t |> equal(fresh, "calc.txt:1:3: ')' read on [ 0, 2] now [ 0, 1] | 1 | 2 | )")
+}
+
+[test(description = "the state and position stacks keep their length between parses and an integer top marks their use: after a deep parse over the same context, a shallow one gives the value, the action's refusal position and the hook's stacks a first parse gives")]
+def test_stack_tops_after_deeper(t : T?) {
+    let refused = oe_run(@@oe_most, "", "1 + ( 0 )")
+    let stacks = oe_run(@@oe_most, "stacks", "2 * 3 )")
+    let value = oe_run(@@oe_most, "end", "2 * 3 + 4 ) 5")
+    t |> equal(refused, "calc.txt:1:5: zero in parentheses | 0 | 5 | )")
+    let deep = "1" + repeat(" + 2 * 3", 40) + " + ( 7 )"
+    t |> success(!starts_with(oe_run(@@oe_most, "", deep), "calc.txt"), "the deep parse succeeds")
+    t |> equal(oe_run(@@oe_most, "", "1 + ( 0 )"), refused)
+    t |> equal(oe_run(@@oe_most, "stacks", "2 * 3 )"), stacks)
+    t |> equal(oe_run(@@oe_most, "end", "2 * 3 + 4 ) 5"), value)
+}
+
+var private uc_mode = ""
+
+//! the on_error hook of the `uc_*` grammars: under "log" the refusal's facts as the error text -
+//! the token, both stacks, takes_end, the expected set; under "end" the end of input when it is expected
+[unused_argument(p)]
+def uc_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    if (uc_mode == "log") {
+        let want = join([for (x in invoke(expected)); r.names[x]], ", ")
+        return BisonAnswer(text = "{r.name} read on {r.read_states} now {r.states} end {r.takes_end} want {want}")
+    }
+    return BisonAnswer(end_input = r.takes_end)
+}
+
+// an expression ladder whose unit rules carry no action - each reduce by one moves no value - with
+// refusals that read positions through the chains, and a root whose unit rule converts the value
+[bison(tokens = CTok, lexer = calc_lex, on_error = uc_hook)]
+def uc_free(var p : Parser) : string {
+    rule("top", "expr") <| $(a : int) => "={a}"
+    rule("expr", "expr '+' term") <| $(a, b : int) : int {
+        bison_refuse(p, "zero term", 3) if (b == 0)
+        return a + b
+    }
+    rule("expr", "term")
+    rule("term", "term '*' unary") <| $(a, b : int) : int {
+        bison_refuse(p, "zero factor", 3) if (b == 0)
+        return a * b
+    }
+    rule("term", "unary")
+    rule("unary", "'-' unary") <| $(a : int) => -a
+    rule("unary", "post")
+    rule("post", "prim")
+    rule("post", "post '^'") <| $(a : int) => a * a
+    rule("prim", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    rule("prim", "'(' expr ')'") <| $(a : int) => a
+    root("top")
+}
+
+// `uc_free` with an action on every unit rule that passes its value on - the reduce that moves it
+[bison(tokens = CTok, lexer = calc_lex, on_error = uc_hook)]
+def uc_moved(var p : Parser) : string {
+    rule("top", "expr") <| $(a : int) => "={a}"
+    rule("expr", "expr '+' term") <| $(a, b : int) : int {
+        bison_refuse(p, "zero term", 3) if (b == 0)
+        return a + b
+    }
+    rule("expr", "term") <| $(a : int) => a
+    rule("term", "term '*' unary") <| $(a, b : int) : int {
+        bison_refuse(p, "zero factor", 3) if (b == 0)
+        return a * b
+    }
+    rule("term", "unary") <| $(a : int) => a
+    rule("unary", "'-' unary") <| $(a : int) => -a
+    rule("unary", "post") <| $(a : int) => a
+    rule("post", "prim") <| $(a : int) => a
+    rule("post", "post '^'") <| $(a : int) => a * a
+    rule("prim", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    rule("prim", "'(' expr ')'") <| $(a : int) => a
+    root("top")
+}
+
+//! the value or error of `parse` over `src` with the `uc_hook` in `mode`, and the token left
+def uc_run(parse : function<(var p : Parser) : string>; mode, src : string) : string {
+    uc_mode = mode
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let what = p.failed ? p.err : v
+    return "{what} | {p.pending} | {text(p.lexer, p.lexer.tok)}"
+}
+
+[test(description = "unit reductions with no action move no value: an expression ladder whose unit rules have none gives the values, the converting root's text, the action refusals' positions read through the chains, and the hook's refused token, both stacks, takes_end and expected set of the same ladder with a pass-on action on every unit rule")]
+def test_unit_reduce_free(t : T?) {
+    let inputs <- [
+        "1 + 2 * 3", "-(4 + 5) * 6 + 7", "((((8))))", "3 ^ ^ + 2 ^", "1 + 2 * (3 + 4 * (5 + 6)) + - - 7",
+        "1 + 0", "2 * 3 + (0)", "4 * (5 + 0)", "6 * 0", "7 * -(0)",
+        "1 + 2 )", "1 + * 3", "(1 + 2", "1 2", "-", ")", "1 + 2 * 3 ) 4", "(5) (6)"]
+    for (mode in ["log", "end"]) {
+        for (src in inputs) {
+            t |> equal(uc_run(@@uc_free, mode, src), uc_run(@@uc_moved, mode, src))
+        }
+    }
+    t |> equal(uc_run(@@uc_free, "log", "-(4 + 5) * 6 + 7"), "=-47 | false | 7")
+    t |> equal(uc_run(@@uc_free, "log", "1 + 2 * (3 + 4 * (5 + 6)) + - - 7"), "=102 | false | 7")
+    t |> equal(uc_run(@@uc_free, "log", "2 * 3 + (0)"), "calc.txt:1:9: zero term | false | )")
+    t |> equal(uc_run(@@uc_free, "log", "7 * -(0)"), "calc.txt:1:5: zero factor | false | )")
+    t |> equal(uc_run(@@uc_free, "end", "1 + 2 * 3 ) 4"), "=7 | true | )")
+    t |> success(starts_with(uc_run(@@uc_free, "log", "1 + * 3"), "calc.txt:1:5: '*' read on"), "a refusal inside a chain")
+}
+
+// lists - values that own heap data - passed up a unit chain with no action, by its shared stack
+[bison(tokens = CTok, lexer = calc_lex)]
+def uh_free(var p : Parser) : int {
+    rule("top", "wrap") <| $(var l : array<int>) : int {
+        bison_refuse(p, "empty", 1) if (length(l) > 3 && l[3] == 0)
+        return length(l) * 100 + l[length(l) - 1]
+    }
+    rule("wrap", "list")
+    rule("wrap", "'(' wrap ')'") <| $(var l : array<int>) : array<int> {
+        l |> push(-1)
+        return <- l
+    }
+    rule("list", "list '+' NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(to_int(text(p.lexer, n)))
+        return <- l
+    }
+    rule("list", "NUM") <| $(n : FlexToken) => [to_int(text(p.lexer, n))]
+    root("top")
+}
+
+// `uh_free` with an action on its unit rule that moves the list on
+[bison(tokens = CTok, lexer = calc_lex)]
+def uh_moved(var p : Parser) : int {
+    rule("top", "wrap") <| $(var l : array<int>) : int {
+        bison_refuse(p, "empty", 1) if (length(l) > 3 && l[3] == 0)
+        return length(l) * 100 + l[length(l) - 1]
+    }
+    rule("wrap", "list") <| $(var l : array<int>) : array<int> {
+        return <- l
+    }
+    rule("wrap", "'(' wrap ')'") <| $(var l : array<int>) : array<int> {
+        l |> push(-1)
+        return <- l
+    }
+    rule("list", "list '+' NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(to_int(text(p.lexer, n)))
+        return <- l
+    }
+    rule("list", "NUM") <| $(n : FlexToken) => [to_int(text(p.lexer, n))]
+    root("top")
+}
+
+//! the value or error of `parse` over `src`
+def uh_run(parse : function<(var p : Parser) : int>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    return p.failed ? p.err : "{v}"
+}
+
+//! the heap bytes one round of `uh_run` over `inputs` adds, and its answers
+def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) : tuple<bytes : uint64; got : string> {
+    let before = heap_bytes_allocated()
+    let got = join([for (src in inputs); uh_run(parse, src)], "; ")
+    return (bytes = heap_bytes_allocated() - before, got = got)
+}
+
+[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left on the shared stack hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice")]
+def test_unit_reduce_heap_values(t : T?) {
+    let inputs <- ["1 + 2 + 3", "((4 + 5))", "1 + 2 + 3 + 0", "1 + + 2", "((1 + 2 + 3 + 0))", "(((7"]
+    let want = "303; 399; calc.txt:1:1: empty; calc.txt:1:5: unexpected '+', expected one of: NUM; calc.txt:1:1: empty; calc.txt:1:5: unexpected end of input, expected one of: ')', '+'"
+    for (round in range(4)) {
+        let free = uh_round(@@uh_free, inputs)
+        let moved = uh_round(@@uh_moved, inputs)
+        t |> equal(free.got, want)
+        t |> equal(moved.got, want)
+        t |> equal(free.bytes, moved.bytes) if (round > 0)
+    }
+}
+
+// an empty production whose position an action reads through `k`: `'-' opt NUM` refuses a zero
+// at `opt`, an empty one's position the held token's
+[bison(tokens = CTok, lexer = calc_lex)]
+def ep_list(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("item", "'(' list ')'") <| $(a : string) => "({a})"
+    rule("item", "'-' opt NUM") <| $(o : string; n : FlexToken) : string {
+        bison_refuse(p, "zero after {o}", 2) if (text(p.lexer, n) == "0")
+        return "-{o}{text(p.lexer, n)}"
+    }
+    rule("opt", "") <| $() => "none"
+    rule("opt", "'+'") <| $() => "plus"
+    root("list")
+}
+
+//! the value or error of `ep_list` over `src`
+def ep_run(src : string) : string {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = ep_list(p)
+    return p.failed ? p.err : v
+}
+
+[test(description = "an empty right-hand side's position is written into the slot it takes, which a deeper construct earlier in the parse left holding another position: an action reading it through k gets the held token's")]
+def test_empty_rhs_position_slot(t : T?) {
+    t |> equal(ep_run("- 0"), "calc.txt:1:3: zero after none")
+    t |> equal(ep_run("((1 2 (3 4))) - 0"), "calc.txt:1:17: zero after none")
+    t |> equal(ep_run("((1 2 (3 4))) - + 0"), "calc.txt:1:17: zero after plus")
+    t |> equal(ep_run("((1 2 (3 4))) - 5"), "((1 2 (3 4))) -none5")
+}
+
+[test(description = "the stack a refusal hands the hook as now holds the states below the integer top only, not what a deeper construct earlier in the parse left in the array above it")]
+def test_refusal_now_below_top(t : T?) {
+    let got = uc_run(@@uc_free, "log", "((1 + 2 * 3 * - - 4)) )")
+    t |> equal(got, uc_run(@@uc_moved, "log", "((1 + 2 * 3 * - - 4)) )"))
+    t |> equal(got, "calc.txt:1:23: ')' read on [ 0, 6] now [ 0, 1] end true want '+', '*', '^', end of input | false | )")
+}
+
 var private dt_log : array<int>
 
 //! production `k`'s action of `dt_chain`: logs `k`, passes the value on

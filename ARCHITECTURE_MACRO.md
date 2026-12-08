@@ -3,7 +3,8 @@
 A companion of `ARCHITECTURE.md`, under the same contract (`ARCHITECTURE_COMMON.md`): the
 `[bison]` annotation over the core - its grammar, values, compile-time tables and generated driver
 - and the `%bison~` reader, its text front end. How the driver fails - a refused token, an action's
-refusal, the `on_error` hook - is `ARCHITECTURE_ERRORS.md`.
+refusal, the `on_error` hook - is `ARCHITECTURE_ERRORS.md`; the driver's stacks - their tops, the
+value stacks unit reduces share, the parse context that keeps them - are `ARCHITECTURE_STACKS.md`.
 
 ## The `[bison]` macro {#macro}
 
@@ -121,17 +122,21 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack. With no lookahead held it takes
-`bison_no_read_action` (`lr_no_read_action`): in a `defaulted` state below the reduce bound, the
-reduce by `defred` without calling the lexer. Otherwise, with no lookahead held, it calls the
-lexer: a token's kind goes through the kind map to its terminal, the lexer's
-`false` becomes the `<end>` terminal, or a lexer error. It then takes the action through
-`bison_action` - `lr_action` over the emitted tables, the cell's action or the state's default
-reduce: a shift pushes the state and the token and drops the lookahead; accept pops the root's
-value and returns it; a reduce dispatches on the production to its arm, one per production,
-which pops the right-hand side's states and values (into locals, last symbol first, so the
-arguments never depend on evaluation order), calls the action function, pushes its result on the
-rule's stack and the goto state on the state stack. The arms, as many as the grammar's
+The function's body becomes one loop over one state stack (`ARCHITECTURE_STACKS.md#stack-tops`). Each turn reads the top
+state and its `defred` once. With no lookahead held, in a `defaulted` state below the reduce bound,
+it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'s rule. Otherwise,
+with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
+terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
+cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
+`lr_action`'s rule. Both rules are written into the loop rather than called: the loop runs them on
+every token and every reduce, and a call per turn into another module is what an inner loop pays
+most for under split JIT code generation; `lr_action` and `lr_no_read_action` stay the one
+statement of the rules for `lr_parse` and the refusal's substitution test. A shift writes the
+state and pushes the token and drops the lookahead; accept pops the root's value and returns it; a
+reduce saves the read-time states its cut removes, then dispatches on the production to its arm,
+one per production, which pops the right-hand side's values (into locals, last symbol first, so
+the arguments never depend on evaluation order), calls the action function, pushes its result on
+the rule's stack and writes the goto state. The arms, as many as the grammar's
 productions, sit in a binary search on the production (`arm_tree`): an `if (prod < m)` splits a
 range of more than four arms at its middle, and a range of at most four is a chain of
 `if (prod == k) { ... continue }`. A reduce takes about log2 of the production count tests in
@@ -164,45 +169,6 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
-## The driver's stacks {#macro-stacks}
-
-The driver's stacks - the states, the shifted tokens, the read-time states, with positions the
-position stack and its read-time copy, and one value stack per rule that yields - are `array`s
-kept between parses in a parse context: the public struct `<func>`Stacks`, a field per stack
-(`add_stack_context`). A value stack's element type is `typedecl` of its rule's first action called
-on `default<P>`, so each field has the type the local had, with no boxing. The macro emits
-`<func>_with(var p : P; var stacks : <func>`Stacks)`, the driver, and makes the annotated
-`<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays one
-function. `make_<func>_stacks(reserve)` makes a context with every stack reserved to `reserve`.
-
-A parse moves each field into a local (`make_stacks`) and clears it - its length 0, its capacity
-kept - so nothing a failed parse left on a stack is seen by the next; before every return (accept,
-a refused token, a lexer error, an action's refusal) it moves each local back into its field
-(`make_stash`); after a good parse they hold its leftovers - the start state, the read-time states,
-tokens a reduce did not pop - which the next parse's clear drops. Reuse needs no declaration and
-changes no grammar: a parse no deeper than one before over the same context grows no stack, and
-`test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
-allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a failed parse
-followed by a good one gives the good one's value and 0 blocks.
-
-`[bison(stack_reserve = N)]` initializes the global context with `make_<func>_stacks(N)`, so the
-reservation happens when the program's context starts and the FIRST one-argument parse no deeper
-than `N` allocates nothing in the driver either; without it the global starts empty. A caller
-that holds its own context reserves it when it makes it, and pays the memory only where it
-holds one (`test_parse_context`).
-
-A parse started inside an action of a running parse over the same context finds the fields empty,
-since the running parse holds them as locals, and grows stacks of its own on every call; the
-outer parse's stacks are untouched. Each parse moves its stacks back when it returns, the inner
-one first, so the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). A
-nested parse over a context of its own allocates nothing after its warm-up. An array a move
-overwrites is dropped as a local was before, and so is what a cleared stack held past its new
-length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
-finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
-action leaves its context empty, and the next parse grows it again. The global context is the
-program context's, so two contexts never share it; the hooks and actions are not handed it, and
-`BisonRefusal` carries copies.
-
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
@@ -213,7 +179,7 @@ left it: its kind, text and position. The hook reads them and whatever scope sta
 its lexer keep, without scanning; it takes the parser, not the lexer, because the scopes may live
 in either. It changes nothing: its one effect is the kind it returns, and the call allocates
 nothing. The driver's own state - the state stack, the value stacks, the held terminal - is locals
-of the emitted function during a parse (`#macro-stacks`), not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
+of the emitted function during a parse (`ARCHITECTURE_STACKS.md#macro-stacks`), not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
 the function's `var` parameter, so a `var` parameter compiles too; a hook that writes through it -
 the tests' hooks log their calls - must leave the lexer's position and `p.lexer.tok` alone.
 

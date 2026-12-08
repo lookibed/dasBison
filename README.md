@@ -91,6 +91,8 @@ def main() {
   is expected (`r.takes_end`, cheap), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
+  `r` is the parse context's record, rewritten at each refusal without allocating: a hook copies what
+  it keeps past its return.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver; `stack_reserve = N` reserves them; `func_with(p, make_func_stacks(N))` uses your own.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
