@@ -174,6 +174,9 @@ on `default<P>`, so each field has the type the local had, with no boxing. The m
 `<func>_with(var p : P; var stacks : <func>`Stacks)`, the driver, and makes the annotated
 `<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays one
 function. `make_<func>_stacks(reserve)` makes a context with every stack reserved to `reserve`.
+With an `on_error` hook the context also holds the refusal record the hook is handed
+(`bison`refusal`, `ARCHITECTURE_ERRORS.md#error-hook`), moved in and back as the stacks are, and
+neither cleared nor reserved: each refusal rewrites every field.
 
 A parse moves each field into a local (`make_stacks`) and clears it - its length 0, its capacity
 kept - so nothing a failed parse left on a stack is seen by the next; before every return (accept,

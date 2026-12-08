@@ -393,6 +393,9 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
     if (spec.positions) {
         out |> push_from(["bison`at", "bison`saved_at"])
     }
+    if (!empty(spec.on_error)) {
+        out |> push("bison`refusal")
+    }
     for (r, k in count(), vals.rule_action) {
         continue if (k < 0)
         out |> push(stack_name(r))
@@ -426,6 +429,8 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
         return <- qmacro_type(type<array<int2>>)
     } elif (name == "bison`states" || name == "bison`saved") {
         return <- qmacro_type(type<array<int>>)
+    } elif (name == "bison`refusal") {
+        return <- qmacro_type(type<BisonRefusal>)
     }
     while (vals.rule_action[stack] < 0) {
         stack++
@@ -450,6 +455,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
     var reserves : array<ExpressionPtr>
     reserves |> reserve(length(spec.stacks))
     for (name in spec.stacks) {
+        continue if (name == "bison`refusal")
         reserves |> push <| qmacro_expr() {
             bison`s.$f(name) |> reserve(bison`reserve)
         }
@@ -518,8 +524,11 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : F
 def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     for (name in spec.stacks) {
-        out |> push_from <| qmacro_block_to_array() {
+        out |> push <| qmacro_expr() {
             var $i(name) <- bison`ctx.$f(name)
+        }
+        continue if (name == "bison`refusal")
+        out |> push <| qmacro_expr() {
             $i(name) |> clear()
         }
     }
@@ -802,9 +811,12 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
     }
     let hook = spec.on_error
-    var read_at = (spec.positions
-        ? qmacro(bison_at_read(bison`at, bison`low, bison`saved_at))
-        : qmacro(bison_no_positions()))
+    var read_at : array<ExpressionPtr>
+    if (spec.positions) {
+        read_at <- qmacro_block_to_array() {
+            bison_refusal_at(bison`refusal, bison`at, bison`low, bison`saved_at)
+        }
+    }
     return <- qmacro_block_to_array() {
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
@@ -817,11 +829,11 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
             return <- bison`none
         }
         let bison`bound = bison`act != 0
-        var bison`ans = $c(hook)($i(p), bison_refusal($i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
-                                                     bison`states, bison`low, bison`saved, $e(read_at),
-                                                     $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                     $v(t.nterms), $v(t.nrules)),
-                                  $() : array<int> {
+        bison_refusal(bison`refusal, $i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
+                      bison`states, length(bison`states), bison`low, bison`saved,
+                      $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules))
+        $b(read_at)
+        var bison`ans = $c(hook)($i(p), bison`refusal, $() : array<int> {
             return <- bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                      bison`states, bison`low, bison`saved)
         })

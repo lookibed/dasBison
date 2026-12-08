@@ -2703,6 +2703,38 @@ def test_on_error_expected_lazy(t : T?) {
     t |> success(wide_read.blocks >= narrow_read.blocks + 52ul, "{wide_read.blocks} vs {narrow_read.blocks}")
 }
 
+// sums with int values, so a parse ended by an end-of-input substitution allocates no value
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook)]
+def rr_sum(var p : Parser) : int {
+    rule("expr", "expr '+' NUM") <| $(a : int; n : FlexToken) => a + to_int(text(p.lexer, n))
+    rule("expr", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    root("expr")
+}
+
+[test(description = "on_error: the refusal record is the parse context's, rewritten in place - once the context is warm, a parse ended by an end-of-input substitution allocates no heap block for it")]
+def test_refusal_record_reused(t : T?) {
+    lz_mode = "takes"
+    for (round in range(3)) {
+        var p : Parser
+        parser_open(p, "1 + 2 + 3 ) 4", "calc.txt")
+        let before = heap_allocation_count()
+        let v = rr_sum(p)
+        let blocks = heap_allocation_count() - before
+        t |> equal(v, 6)
+        t |> success(p.pending, "the refused token is left pending")
+        t |> equal(blocks, 0ul) if (round > 0)
+    }
+}
+
+[test(description = "on_error: a refusal after a deeper one over the same context is handed only its own stacks - the record's arrays keep the deeper one's capacity, not its entries")]
+def test_refusal_record_after_deeper(t : T?) {
+    let fresh = oe_run(@@oe_most, "stacks", "1 )")
+    let deep = oe_run(@@oe_most, "stacks", "1 + 2 * 3 * 4 + 5 * 6 )")
+    t |> success(length(deep) > length(fresh), deep)
+    t |> equal(oe_run(@@oe_most, "stacks", "1 )"), fresh)
+    t |> equal(fresh, "calc.txt:1:3: ')' read on [ 0, 2] now [ 0, 1] | 1 | 2 | )")
+}
+
 var private dt_log : array<int>
 
 //! production `k`'s action of `dt_chain`: logs `k`, passes the value on
