@@ -726,7 +726,7 @@ def lr_no_read_action(defaulted : array<bool>; defred : array<int>; state : int;
 //! Whether `term` is shifted or accepted from `stack` after its reduce chain - whether it is in
 //! `lr_expected(..., stack)` - by one walk over one copy of the stack.
 def lr_takes(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
-                     stack : array<int>; term : int) : bool {
+             stack : array<int>; term : int) : bool {
     var inscope probe := stack
     return lr_takes_on(action, goto_nt, lhs, len, nterms, nrules, probe, term)
 }
