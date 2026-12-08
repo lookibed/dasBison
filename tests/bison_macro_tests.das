@@ -2584,3 +2584,451 @@ def test_parse_context(t : T?) {
     t |> equal(v, 7)
     t |> equal(first, 0ul)
 }
+
+var private lz_mode = ""
+var private lz_log : array<string>
+
+//! the on_error hook of the `lz_*` grammars, by `lz_mode`: the end of input in place of the refused
+//! token when `takes_end` says it is expected - reading the expected set first under "read" - or the
+//! default message, logging whether `takes_end` agrees with the expected set under "check"
+[unused_argument(p)]
+def lz_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    if (lz_mode == "check") {
+        var inscope want <- invoke(expected)
+        lz_log |> push("{r.name} {r.takes_end} {find_index(want, r.eof) >= 0}")
+        return BisonAnswer()
+    } elif (lz_mode == "read") {
+        var inscope want <- invoke(expected)
+    }
+    return BisonAnswer(end_input = r.takes_end)
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook)]
+def lz_narrow(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+// `lz_narrow` with 52 more terminals, letters no input holds
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook)]
+def lz_wide(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("term", "'(' 'a' 'b' 'c' 'd' 'e' 'f' 'g' 'h' 'i' 'j' 'k' 'l' 'm' 'n' 'o' 'p' 'q' 'r' 's' 't' 'u' 'v' 'w' 'x' 'y' 'z' ')'") <| $() => "letters"
+    rule("term", "'(' 'A' 'B' 'C' 'D' 'E' 'F' 'G' 'H' 'I' 'J' 'K' 'L' 'M' 'N' 'O' 'P' 'Q' 'R' 'S' 'T' 'U' 'V' 'W' 'X' 'Y' 'Z' ')'") <| $() => "LETTERS"
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, default_reduction = "consistent")]
+def lz_consistent(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, default_reduction = "accepting")]
+def lz_accepting(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+//! runs `parse` with the hook in `mode` over `src`: its value or error, then the hook's log
+def lz_run(parse : function<(var p : Parser) : string>; mode, src : string) : string {
+    lz_mode = mode
+    lz_log |> clear()
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let what = p.failed ? p.err : v
+    return "{what} | {join(lz_log, "; ")}"
+}
+
+//! the hook's log of a parse of `src` by `parse` with the hook in "check" mode
+def lz_check(parse : function<(var p : Parser) : string>; src : string) : string {
+    lz_mode = "check"
+    lz_log |> clear()
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    invoke(parse, p)
+    return join(lz_log, "; ")
+}
+
+//! the heap blocks the second of two parses of `src` by `parse` with the hook in `mode` allocates,
+//! the first having grown the kept stacks, and the second's value or error
+def lz_blocks(parse : function<(var p : Parser) : string>; mode, src : string) : tuple<blocks : uint64; what : string> {
+    lz_mode = mode
+    var p1 : Parser
+    parser_open(p1, src, "calc.txt")
+    invoke(parse, p1)
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let before = heap_allocation_count()
+    let v = invoke(parse, p)
+    let blocks = heap_allocation_count() - before
+    return (blocks = blocks, what = p.failed ? p.err : v)
+}
+
+[test(description = "on_error: takes_end is whether the end of input is in the expected set the hook can ask for - on a token refused where the input could end and where it could not, at the end of input, under most, consistent and accepting")]
+def test_on_error_takes_end(t : T?) {
+    for (parse in [@@lz_narrow, @@lz_wide, @@lz_consistent, @@lz_accepting]) {
+        t |> equal(lz_check(parse, "1 + 2 3"), "NUM true true")
+        t |> equal(lz_check(parse, "1 + * 3"), "'*' false false")
+        t |> equal(lz_check(parse, "1 *"), "end of input false false")
+        t |> equal(lz_check(parse, "1 2"), "NUM true true")
+        t |> equal(lz_run(parse, "takes", "1 + 2 * 3 ) 4"), "(1+(2*3)) | ")
+        t |> success(starts_with(lz_run(parse, "takes", "1 + * 3"), "calc.txt:1:5: unexpected '*', expected one of: NUM"))
+    }
+}
+
+[test(description = "on_error: the driver builds the expected set only when the hook asks for it - a parse ended by an end-of-input substitution allocates as many heap blocks with 52 more terminals as without them when the hook reads only takes_end, while a hook that reads the set allocates more with them, a stack copy per terminal")]
+def test_on_error_expected_lazy(t : T?) {
+    let narrow = lz_blocks(@@lz_narrow, "takes", "1 + 2 ) 3")
+    let wide = lz_blocks(@@lz_wide, "takes", "1 + 2 ) 3")
+    t |> equal(narrow.what, "(1+2)")
+    t |> equal(wide.what, "(1+2)")
+    t |> equal(wide.blocks, narrow.blocks)
+    let narrow_read = lz_blocks(@@lz_narrow, "read", "1 + 2 ) 3")
+    let wide_read = lz_blocks(@@lz_wide, "read", "1 + 2 ) 3")
+    t |> equal(wide_read.what, "(1+2)")
+    t |> success(wide_read.blocks >= narrow_read.blocks + 52ul, "{wide_read.blocks} vs {narrow_read.blocks}")
+}
+
+var private dt_log : array<int>
+
+//! production `k`'s action of `dt_chain`: logs `k`, passes the value on
+def dt_seen(k, v : int) : int {
+    dt_log |> push(k)
+    return v
+}
+
+// a chain of 300 productions, each the unit production of the one before: one NUM reduces by every
+// production once, in order, and each action logs its own number
+[bison(tokens = CTok, lexer = calc_lex)]
+def dt_chain(var p : Parser) : int {  // nolint:STYLE038 - a grammar is one rule list by construction
+    rule("n0", "NUM") <| $(n : FlexToken) => dt_seen(0, to_int(text(p.lexer, n)))
+    rule("n1", "n0") <| $(a : int) => dt_seen(1, a)
+    rule("n2", "n1") <| $(a : int) => dt_seen(2, a)
+    rule("n3", "n2") <| $(a : int) => dt_seen(3, a)
+    rule("n4", "n3") <| $(a : int) => dt_seen(4, a)
+    rule("n5", "n4") <| $(a : int) => dt_seen(5, a)
+    rule("n6", "n5") <| $(a : int) => dt_seen(6, a)
+    rule("n7", "n6") <| $(a : int) => dt_seen(7, a)
+    rule("n8", "n7") <| $(a : int) => dt_seen(8, a)
+    rule("n9", "n8") <| $(a : int) => dt_seen(9, a)
+    rule("n10", "n9") <| $(a : int) => dt_seen(10, a)
+    rule("n11", "n10") <| $(a : int) => dt_seen(11, a)
+    rule("n12", "n11") <| $(a : int) => dt_seen(12, a)
+    rule("n13", "n12") <| $(a : int) => dt_seen(13, a)
+    rule("n14", "n13") <| $(a : int) => dt_seen(14, a)
+    rule("n15", "n14") <| $(a : int) => dt_seen(15, a)
+    rule("n16", "n15") <| $(a : int) => dt_seen(16, a)
+    rule("n17", "n16") <| $(a : int) => dt_seen(17, a)
+    rule("n18", "n17") <| $(a : int) => dt_seen(18, a)
+    rule("n19", "n18") <| $(a : int) => dt_seen(19, a)
+    rule("n20", "n19") <| $(a : int) => dt_seen(20, a)
+    rule("n21", "n20") <| $(a : int) => dt_seen(21, a)
+    rule("n22", "n21") <| $(a : int) => dt_seen(22, a)
+    rule("n23", "n22") <| $(a : int) => dt_seen(23, a)
+    rule("n24", "n23") <| $(a : int) => dt_seen(24, a)
+    rule("n25", "n24") <| $(a : int) => dt_seen(25, a)
+    rule("n26", "n25") <| $(a : int) => dt_seen(26, a)
+    rule("n27", "n26") <| $(a : int) => dt_seen(27, a)
+    rule("n28", "n27") <| $(a : int) => dt_seen(28, a)
+    rule("n29", "n28") <| $(a : int) => dt_seen(29, a)
+    rule("n30", "n29") <| $(a : int) => dt_seen(30, a)
+    rule("n31", "n30") <| $(a : int) => dt_seen(31, a)
+    rule("n32", "n31") <| $(a : int) => dt_seen(32, a)
+    rule("n33", "n32") <| $(a : int) => dt_seen(33, a)
+    rule("n34", "n33") <| $(a : int) => dt_seen(34, a)
+    rule("n35", "n34") <| $(a : int) => dt_seen(35, a)
+    rule("n36", "n35") <| $(a : int) => dt_seen(36, a)
+    rule("n37", "n36") <| $(a : int) => dt_seen(37, a)
+    rule("n38", "n37") <| $(a : int) => dt_seen(38, a)
+    rule("n39", "n38") <| $(a : int) => dt_seen(39, a)
+    rule("n40", "n39") <| $(a : int) => dt_seen(40, a)
+    rule("n41", "n40") <| $(a : int) => dt_seen(41, a)
+    rule("n42", "n41") <| $(a : int) => dt_seen(42, a)
+    rule("n43", "n42") <| $(a : int) => dt_seen(43, a)
+    rule("n44", "n43") <| $(a : int) => dt_seen(44, a)
+    rule("n45", "n44") <| $(a : int) => dt_seen(45, a)
+    rule("n46", "n45") <| $(a : int) => dt_seen(46, a)
+    rule("n47", "n46") <| $(a : int) => dt_seen(47, a)
+    rule("n48", "n47") <| $(a : int) => dt_seen(48, a)
+    rule("n49", "n48") <| $(a : int) => dt_seen(49, a)
+    rule("n50", "n49") <| $(a : int) => dt_seen(50, a)
+    rule("n51", "n50") <| $(a : int) => dt_seen(51, a)
+    rule("n52", "n51") <| $(a : int) => dt_seen(52, a)
+    rule("n53", "n52") <| $(a : int) => dt_seen(53, a)
+    rule("n54", "n53") <| $(a : int) => dt_seen(54, a)
+    rule("n55", "n54") <| $(a : int) => dt_seen(55, a)
+    rule("n56", "n55") <| $(a : int) => dt_seen(56, a)
+    rule("n57", "n56") <| $(a : int) => dt_seen(57, a)
+    rule("n58", "n57") <| $(a : int) => dt_seen(58, a)
+    rule("n59", "n58") <| $(a : int) => dt_seen(59, a)
+    rule("n60", "n59") <| $(a : int) => dt_seen(60, a)
+    rule("n61", "n60") <| $(a : int) => dt_seen(61, a)
+    rule("n62", "n61") <| $(a : int) => dt_seen(62, a)
+    rule("n63", "n62") <| $(a : int) => dt_seen(63, a)
+    rule("n64", "n63") <| $(a : int) => dt_seen(64, a)
+    rule("n65", "n64") <| $(a : int) => dt_seen(65, a)
+    rule("n66", "n65") <| $(a : int) => dt_seen(66, a)
+    rule("n67", "n66") <| $(a : int) => dt_seen(67, a)
+    rule("n68", "n67") <| $(a : int) => dt_seen(68, a)
+    rule("n69", "n68") <| $(a : int) => dt_seen(69, a)
+    rule("n70", "n69") <| $(a : int) => dt_seen(70, a)
+    rule("n71", "n70") <| $(a : int) => dt_seen(71, a)
+    rule("n72", "n71") <| $(a : int) => dt_seen(72, a)
+    rule("n73", "n72") <| $(a : int) => dt_seen(73, a)
+    rule("n74", "n73") <| $(a : int) => dt_seen(74, a)
+    rule("n75", "n74") <| $(a : int) => dt_seen(75, a)
+    rule("n76", "n75") <| $(a : int) => dt_seen(76, a)
+    rule("n77", "n76") <| $(a : int) => dt_seen(77, a)
+    rule("n78", "n77") <| $(a : int) => dt_seen(78, a)
+    rule("n79", "n78") <| $(a : int) => dt_seen(79, a)
+    rule("n80", "n79") <| $(a : int) => dt_seen(80, a)
+    rule("n81", "n80") <| $(a : int) => dt_seen(81, a)
+    rule("n82", "n81") <| $(a : int) => dt_seen(82, a)
+    rule("n83", "n82") <| $(a : int) => dt_seen(83, a)
+    rule("n84", "n83") <| $(a : int) => dt_seen(84, a)
+    rule("n85", "n84") <| $(a : int) => dt_seen(85, a)
+    rule("n86", "n85") <| $(a : int) => dt_seen(86, a)
+    rule("n87", "n86") <| $(a : int) => dt_seen(87, a)
+    rule("n88", "n87") <| $(a : int) => dt_seen(88, a)
+    rule("n89", "n88") <| $(a : int) => dt_seen(89, a)
+    rule("n90", "n89") <| $(a : int) => dt_seen(90, a)
+    rule("n91", "n90") <| $(a : int) => dt_seen(91, a)
+    rule("n92", "n91") <| $(a : int) => dt_seen(92, a)
+    rule("n93", "n92") <| $(a : int) => dt_seen(93, a)
+    rule("n94", "n93") <| $(a : int) => dt_seen(94, a)
+    rule("n95", "n94") <| $(a : int) => dt_seen(95, a)
+    rule("n96", "n95") <| $(a : int) => dt_seen(96, a)
+    rule("n97", "n96") <| $(a : int) => dt_seen(97, a)
+    rule("n98", "n97") <| $(a : int) => dt_seen(98, a)
+    rule("n99", "n98") <| $(a : int) => dt_seen(99, a)
+    rule("n100", "n99") <| $(a : int) => dt_seen(100, a)
+    rule("n101", "n100") <| $(a : int) => dt_seen(101, a)
+    rule("n102", "n101") <| $(a : int) => dt_seen(102, a)
+    rule("n103", "n102") <| $(a : int) => dt_seen(103, a)
+    rule("n104", "n103") <| $(a : int) => dt_seen(104, a)
+    rule("n105", "n104") <| $(a : int) => dt_seen(105, a)
+    rule("n106", "n105") <| $(a : int) => dt_seen(106, a)
+    rule("n107", "n106") <| $(a : int) => dt_seen(107, a)
+    rule("n108", "n107") <| $(a : int) => dt_seen(108, a)
+    rule("n109", "n108") <| $(a : int) => dt_seen(109, a)
+    rule("n110", "n109") <| $(a : int) => dt_seen(110, a)
+    rule("n111", "n110") <| $(a : int) => dt_seen(111, a)
+    rule("n112", "n111") <| $(a : int) => dt_seen(112, a)
+    rule("n113", "n112") <| $(a : int) => dt_seen(113, a)
+    rule("n114", "n113") <| $(a : int) => dt_seen(114, a)
+    rule("n115", "n114") <| $(a : int) => dt_seen(115, a)
+    rule("n116", "n115") <| $(a : int) => dt_seen(116, a)
+    rule("n117", "n116") <| $(a : int) => dt_seen(117, a)
+    rule("n118", "n117") <| $(a : int) => dt_seen(118, a)
+    rule("n119", "n118") <| $(a : int) => dt_seen(119, a)
+    rule("n120", "n119") <| $(a : int) => dt_seen(120, a)
+    rule("n121", "n120") <| $(a : int) => dt_seen(121, a)
+    rule("n122", "n121") <| $(a : int) => dt_seen(122, a)
+    rule("n123", "n122") <| $(a : int) => dt_seen(123, a)
+    rule("n124", "n123") <| $(a : int) => dt_seen(124, a)
+    rule("n125", "n124") <| $(a : int) => dt_seen(125, a)
+    rule("n126", "n125") <| $(a : int) => dt_seen(126, a)
+    rule("n127", "n126") <| $(a : int) => dt_seen(127, a)
+    rule("n128", "n127") <| $(a : int) => dt_seen(128, a)
+    rule("n129", "n128") <| $(a : int) => dt_seen(129, a)
+    rule("n130", "n129") <| $(a : int) => dt_seen(130, a)
+    rule("n131", "n130") <| $(a : int) => dt_seen(131, a)
+    rule("n132", "n131") <| $(a : int) => dt_seen(132, a)
+    rule("n133", "n132") <| $(a : int) => dt_seen(133, a)
+    rule("n134", "n133") <| $(a : int) => dt_seen(134, a)
+    rule("n135", "n134") <| $(a : int) => dt_seen(135, a)
+    rule("n136", "n135") <| $(a : int) => dt_seen(136, a)
+    rule("n137", "n136") <| $(a : int) => dt_seen(137, a)
+    rule("n138", "n137") <| $(a : int) => dt_seen(138, a)
+    rule("n139", "n138") <| $(a : int) => dt_seen(139, a)
+    rule("n140", "n139") <| $(a : int) => dt_seen(140, a)
+    rule("n141", "n140") <| $(a : int) => dt_seen(141, a)
+    rule("n142", "n141") <| $(a : int) => dt_seen(142, a)
+    rule("n143", "n142") <| $(a : int) => dt_seen(143, a)
+    rule("n144", "n143") <| $(a : int) => dt_seen(144, a)
+    rule("n145", "n144") <| $(a : int) => dt_seen(145, a)
+    rule("n146", "n145") <| $(a : int) => dt_seen(146, a)
+    rule("n147", "n146") <| $(a : int) => dt_seen(147, a)
+    rule("n148", "n147") <| $(a : int) => dt_seen(148, a)
+    rule("n149", "n148") <| $(a : int) => dt_seen(149, a)
+    rule("n150", "n149") <| $(a : int) => dt_seen(150, a)
+    rule("n151", "n150") <| $(a : int) => dt_seen(151, a)
+    rule("n152", "n151") <| $(a : int) => dt_seen(152, a)
+    rule("n153", "n152") <| $(a : int) => dt_seen(153, a)
+    rule("n154", "n153") <| $(a : int) => dt_seen(154, a)
+    rule("n155", "n154") <| $(a : int) => dt_seen(155, a)
+    rule("n156", "n155") <| $(a : int) => dt_seen(156, a)
+    rule("n157", "n156") <| $(a : int) => dt_seen(157, a)
+    rule("n158", "n157") <| $(a : int) => dt_seen(158, a)
+    rule("n159", "n158") <| $(a : int) => dt_seen(159, a)
+    rule("n160", "n159") <| $(a : int) => dt_seen(160, a)
+    rule("n161", "n160") <| $(a : int) => dt_seen(161, a)
+    rule("n162", "n161") <| $(a : int) => dt_seen(162, a)
+    rule("n163", "n162") <| $(a : int) => dt_seen(163, a)
+    rule("n164", "n163") <| $(a : int) => dt_seen(164, a)
+    rule("n165", "n164") <| $(a : int) => dt_seen(165, a)
+    rule("n166", "n165") <| $(a : int) => dt_seen(166, a)
+    rule("n167", "n166") <| $(a : int) => dt_seen(167, a)
+    rule("n168", "n167") <| $(a : int) => dt_seen(168, a)
+    rule("n169", "n168") <| $(a : int) => dt_seen(169, a)
+    rule("n170", "n169") <| $(a : int) => dt_seen(170, a)
+    rule("n171", "n170") <| $(a : int) => dt_seen(171, a)
+    rule("n172", "n171") <| $(a : int) => dt_seen(172, a)
+    rule("n173", "n172") <| $(a : int) => dt_seen(173, a)
+    rule("n174", "n173") <| $(a : int) => dt_seen(174, a)
+    rule("n175", "n174") <| $(a : int) => dt_seen(175, a)
+    rule("n176", "n175") <| $(a : int) => dt_seen(176, a)
+    rule("n177", "n176") <| $(a : int) => dt_seen(177, a)
+    rule("n178", "n177") <| $(a : int) => dt_seen(178, a)
+    rule("n179", "n178") <| $(a : int) => dt_seen(179, a)
+    rule("n180", "n179") <| $(a : int) => dt_seen(180, a)
+    rule("n181", "n180") <| $(a : int) => dt_seen(181, a)
+    rule("n182", "n181") <| $(a : int) => dt_seen(182, a)
+    rule("n183", "n182") <| $(a : int) => dt_seen(183, a)
+    rule("n184", "n183") <| $(a : int) => dt_seen(184, a)
+    rule("n185", "n184") <| $(a : int) => dt_seen(185, a)
+    rule("n186", "n185") <| $(a : int) => dt_seen(186, a)
+    rule("n187", "n186") <| $(a : int) => dt_seen(187, a)
+    rule("n188", "n187") <| $(a : int) => dt_seen(188, a)
+    rule("n189", "n188") <| $(a : int) => dt_seen(189, a)
+    rule("n190", "n189") <| $(a : int) => dt_seen(190, a)
+    rule("n191", "n190") <| $(a : int) => dt_seen(191, a)
+    rule("n192", "n191") <| $(a : int) => dt_seen(192, a)
+    rule("n193", "n192") <| $(a : int) => dt_seen(193, a)
+    rule("n194", "n193") <| $(a : int) => dt_seen(194, a)
+    rule("n195", "n194") <| $(a : int) => dt_seen(195, a)
+    rule("n196", "n195") <| $(a : int) => dt_seen(196, a)
+    rule("n197", "n196") <| $(a : int) => dt_seen(197, a)
+    rule("n198", "n197") <| $(a : int) => dt_seen(198, a)
+    rule("n199", "n198") <| $(a : int) => dt_seen(199, a)
+    rule("n200", "n199") <| $(a : int) => dt_seen(200, a)
+    rule("n201", "n200") <| $(a : int) => dt_seen(201, a)
+    rule("n202", "n201") <| $(a : int) => dt_seen(202, a)
+    rule("n203", "n202") <| $(a : int) => dt_seen(203, a)
+    rule("n204", "n203") <| $(a : int) => dt_seen(204, a)
+    rule("n205", "n204") <| $(a : int) => dt_seen(205, a)
+    rule("n206", "n205") <| $(a : int) => dt_seen(206, a)
+    rule("n207", "n206") <| $(a : int) => dt_seen(207, a)
+    rule("n208", "n207") <| $(a : int) => dt_seen(208, a)
+    rule("n209", "n208") <| $(a : int) => dt_seen(209, a)
+    rule("n210", "n209") <| $(a : int) => dt_seen(210, a)
+    rule("n211", "n210") <| $(a : int) => dt_seen(211, a)
+    rule("n212", "n211") <| $(a : int) => dt_seen(212, a)
+    rule("n213", "n212") <| $(a : int) => dt_seen(213, a)
+    rule("n214", "n213") <| $(a : int) => dt_seen(214, a)
+    rule("n215", "n214") <| $(a : int) => dt_seen(215, a)
+    rule("n216", "n215") <| $(a : int) => dt_seen(216, a)
+    rule("n217", "n216") <| $(a : int) => dt_seen(217, a)
+    rule("n218", "n217") <| $(a : int) => dt_seen(218, a)
+    rule("n219", "n218") <| $(a : int) => dt_seen(219, a)
+    rule("n220", "n219") <| $(a : int) => dt_seen(220, a)
+    rule("n221", "n220") <| $(a : int) => dt_seen(221, a)
+    rule("n222", "n221") <| $(a : int) => dt_seen(222, a)
+    rule("n223", "n222") <| $(a : int) => dt_seen(223, a)
+    rule("n224", "n223") <| $(a : int) => dt_seen(224, a)
+    rule("n225", "n224") <| $(a : int) => dt_seen(225, a)
+    rule("n226", "n225") <| $(a : int) => dt_seen(226, a)
+    rule("n227", "n226") <| $(a : int) => dt_seen(227, a)
+    rule("n228", "n227") <| $(a : int) => dt_seen(228, a)
+    rule("n229", "n228") <| $(a : int) => dt_seen(229, a)
+    rule("n230", "n229") <| $(a : int) => dt_seen(230, a)
+    rule("n231", "n230") <| $(a : int) => dt_seen(231, a)
+    rule("n232", "n231") <| $(a : int) => dt_seen(232, a)
+    rule("n233", "n232") <| $(a : int) => dt_seen(233, a)
+    rule("n234", "n233") <| $(a : int) => dt_seen(234, a)
+    rule("n235", "n234") <| $(a : int) => dt_seen(235, a)
+    rule("n236", "n235") <| $(a : int) => dt_seen(236, a)
+    rule("n237", "n236") <| $(a : int) => dt_seen(237, a)
+    rule("n238", "n237") <| $(a : int) => dt_seen(238, a)
+    rule("n239", "n238") <| $(a : int) => dt_seen(239, a)
+    rule("n240", "n239") <| $(a : int) => dt_seen(240, a)
+    rule("n241", "n240") <| $(a : int) => dt_seen(241, a)
+    rule("n242", "n241") <| $(a : int) => dt_seen(242, a)
+    rule("n243", "n242") <| $(a : int) => dt_seen(243, a)
+    rule("n244", "n243") <| $(a : int) => dt_seen(244, a)
+    rule("n245", "n244") <| $(a : int) => dt_seen(245, a)
+    rule("n246", "n245") <| $(a : int) => dt_seen(246, a)
+    rule("n247", "n246") <| $(a : int) => dt_seen(247, a)
+    rule("n248", "n247") <| $(a : int) => dt_seen(248, a)
+    rule("n249", "n248") <| $(a : int) => dt_seen(249, a)
+    rule("n250", "n249") <| $(a : int) => dt_seen(250, a)
+    rule("n251", "n250") <| $(a : int) => dt_seen(251, a)
+    rule("n252", "n251") <| $(a : int) => dt_seen(252, a)
+    rule("n253", "n252") <| $(a : int) => dt_seen(253, a)
+    rule("n254", "n253") <| $(a : int) => dt_seen(254, a)
+    rule("n255", "n254") <| $(a : int) => dt_seen(255, a)
+    rule("n256", "n255") <| $(a : int) => dt_seen(256, a)
+    rule("n257", "n256") <| $(a : int) => dt_seen(257, a)
+    rule("n258", "n257") <| $(a : int) => dt_seen(258, a)
+    rule("n259", "n258") <| $(a : int) => dt_seen(259, a)
+    rule("n260", "n259") <| $(a : int) => dt_seen(260, a)
+    rule("n261", "n260") <| $(a : int) => dt_seen(261, a)
+    rule("n262", "n261") <| $(a : int) => dt_seen(262, a)
+    rule("n263", "n262") <| $(a : int) => dt_seen(263, a)
+    rule("n264", "n263") <| $(a : int) => dt_seen(264, a)
+    rule("n265", "n264") <| $(a : int) => dt_seen(265, a)
+    rule("n266", "n265") <| $(a : int) => dt_seen(266, a)
+    rule("n267", "n266") <| $(a : int) => dt_seen(267, a)
+    rule("n268", "n267") <| $(a : int) => dt_seen(268, a)
+    rule("n269", "n268") <| $(a : int) => dt_seen(269, a)
+    rule("n270", "n269") <| $(a : int) => dt_seen(270, a)
+    rule("n271", "n270") <| $(a : int) => dt_seen(271, a)
+    rule("n272", "n271") <| $(a : int) => dt_seen(272, a)
+    rule("n273", "n272") <| $(a : int) => dt_seen(273, a)
+    rule("n274", "n273") <| $(a : int) => dt_seen(274, a)
+    rule("n275", "n274") <| $(a : int) => dt_seen(275, a)
+    rule("n276", "n275") <| $(a : int) => dt_seen(276, a)
+    rule("n277", "n276") <| $(a : int) => dt_seen(277, a)
+    rule("n278", "n277") <| $(a : int) => dt_seen(278, a)
+    rule("n279", "n278") <| $(a : int) => dt_seen(279, a)
+    rule("n280", "n279") <| $(a : int) => dt_seen(280, a)
+    rule("n281", "n280") <| $(a : int) => dt_seen(281, a)
+    rule("n282", "n281") <| $(a : int) => dt_seen(282, a)
+    rule("n283", "n282") <| $(a : int) => dt_seen(283, a)
+    rule("n284", "n283") <| $(a : int) => dt_seen(284, a)
+    rule("n285", "n284") <| $(a : int) => dt_seen(285, a)
+    rule("n286", "n285") <| $(a : int) => dt_seen(286, a)
+    rule("n287", "n286") <| $(a : int) => dt_seen(287, a)
+    rule("n288", "n287") <| $(a : int) => dt_seen(288, a)
+    rule("n289", "n288") <| $(a : int) => dt_seen(289, a)
+    rule("n290", "n289") <| $(a : int) => dt_seen(290, a)
+    rule("n291", "n290") <| $(a : int) => dt_seen(291, a)
+    rule("n292", "n291") <| $(a : int) => dt_seen(292, a)
+    rule("n293", "n292") <| $(a : int) => dt_seen(293, a)
+    rule("n294", "n293") <| $(a : int) => dt_seen(294, a)
+    rule("n295", "n294") <| $(a : int) => dt_seen(295, a)
+    rule("n296", "n295") <| $(a : int) => dt_seen(296, a)
+    rule("n297", "n296") <| $(a : int) => dt_seen(297, a)
+    rule("n298", "n297") <| $(a : int) => dt_seen(298, a)
+    rule("n299", "n298") <| $(a : int) => dt_seen(299, a)
+    root("n299")
+}
+
+[test(description = "the reduce dispatch reaches every production's arm: a grammar of 300 productions reduces one NUM by each in order, and each action logs its own production")]
+def test_dispatch_every_production(t : T?) {
+    dt_log |> clear()
+    var p : Parser
+    parser_open(p, "7", "calc.txt")
+    t |> equal(dt_chain(p), 7)
+    t |> success(!p.failed, p.err)
+    t |> equal(length(dt_log), 300)
+    var order = true
+    for (k, seen in count(), dt_log) {
+        order = order && seen == k
+    }
+    t |> success(order, "{dt_log}")
+}

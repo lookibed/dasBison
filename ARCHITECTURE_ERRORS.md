@@ -81,7 +81,12 @@ in a state with a default, under every mode on a cell; the read-time stack shows
 token ended. `read_positions` are the positions of the read-time stack's symbols when the driver
 keeps them (`#stack-positions`). The token itself, its text and anything the lexer keeps are
 `p.lexer`'s.
-`expected` computes the expected set, the default message's, only when the hook invokes it.
+`expected` computes the expected set, the default message's, only when the hook invokes it: a
+walk per terminal, each over its own copy of the read-time stack. Of that set the record holds
+`takes_end` alone - whether the end of input is in it, one walk over one copy - because the
+end-of-input answer is how a hook ends a construct read out of a longer stream, and a parser that
+does so refuses the token after every construct, on input that parses: a hook that tests
+`takes_end` first and answers `end_input` pays one walk there, never the set.
 
 The answer is a text, with `""` the default message's; a position, `line` -1 the default one; and
 optionally a terminal to take in place of the refused token: `end_input` the end of input, or
