@@ -663,6 +663,13 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     return arm
 }
 
+//! every production's reduce arm, in the dispatch tree `arm_tree` builds
+def private make_arms(spec : BisonSpec; g : TextGrammar; vals : BisonValues; t : LalrTables; g_goto : string;
+                      retag : array<ExpressionPtr>) : array<ExpressionPtr> {
+    var chain <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
+    return <- arm_tree(chain, 0, length(chain))
+}
+
 //! the most arms a leaf of the dispatch tree tests one after another
 let private ARM_LEAF = 4
 
@@ -943,8 +950,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var checks <- make_type_checks(spec, g, vals)
     var positions <- make_positions(spec)
     let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof, spec.positions)
-    var arm_chain <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
-    var arms <- arm_tree(arm_chain, 0, length(arm_chain))
+    var arms <- make_arms(spec, g, vals, t, g_goto, retag)
     var rtype <- clone_type(result_type)
     var read <- make_read(spec, lexer, g_kind_terms, t.eof)
     var refused <- make_refused(spec, t, g_names, g_kind_terms)
