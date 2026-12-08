@@ -80,6 +80,12 @@ a value stack is typed by the first action of its class's least rule, and the ru
 joins share it, so only the checks of action types tell a mismatch
 (`ARCHITECTURE_MACRO.md#values`, `ARCHITECTURE_STACKS.md#unit-reduce`).
 
+**A diff that makes a reduce of the generated driver, or a function it calls, test the production's
+number on its way to the production's work - a comparison of `bison`prod`, a chain or a search of
+such tests - is a defect** - a reduce reads its reduce-table entry at the production and calls it;
+`test_reduce_reads_its_production` and the `dispatch_tests` count of `test_operation_counts` hold
+that at zero (`ARCHITECTURE_MACRO.md#macro-driver`).
+
 **A diff that makes the generated driver pass an action's arguments as calls in the argument list,
 rather than as locals popped last symbol first, is a defect** - argument evaluation order is not
 defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-driver`).

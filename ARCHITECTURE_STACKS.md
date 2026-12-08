@@ -54,10 +54,10 @@ With an `on_error` hook the context also holds the refusal record the hook is ha
 (`bison`refusal`, `ARCHITECTURE_ERRORS.md#error-hook`), moved in and back as the stacks are, and
 neither cleared nor reserved: each refusal rewrites every field.
 
-A parse moves each field into a local (`make_stacks`) and clears it - its length 0, its capacity
-kept - so nothing a failed parse left on a stack is seen by the next; before every return (accept,
-a refused token, a lexer error, an action's refusal) it moves each local back into its field
-(`make_stash`); after a good parse they hold its leftovers - the start state, the read-time states,
+A parse moves the whole context into a local, `bison`s`, names the stacks it uses as local
+references into it (`make_stacks`), and clears every stack - its length 0, its capacity kept - so
+nothing a failed parse left on a stack is seen by the next; before every return (accept, a refused
+token, a lexer error, an action's refusal) it moves the local back into the context (`make_stash`); after a good parse they hold its leftovers - the start state, the read-time states,
 tokens a reduce did not pop - which the next parse's clear drops. Reuse needs no declaration and
 changes no grammar: a parse no deeper than one before over the same context grows no stack, and
 `test_no_allocation_after_warmup` pins it - after one parse of a 2,001-token sum, each later parse
@@ -71,7 +71,7 @@ that holds its own context reserves it when it makes it, and pays the memory onl
 holds one (`test_parse_context`).
 
 A parse started inside an action of a running parse over the same context finds the fields empty,
-since the running parse holds them as locals, and grows stacks of its own on every call; the
+since the running parse holds them in its local, and grows stacks of its own on every call; the
 outer parse's stacks are untouched. Each parse moves its stacks back when it returns, the inner
 one first, so the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). A
 nested parse over a context of its own allocates nothing after its warm-up. An array a move
