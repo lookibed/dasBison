@@ -1,7 +1,7 @@
 # dasBison Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (package root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md` and `ARCHITECTURE_ERRORS.md`.
+docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTURE_STACKS.md` and `ARCHITECTURE_ERRORS.md`.
 
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
@@ -96,12 +96,12 @@ each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 same function over the same context - a parse started inside an action over its outer parse's
 context, which grows its own stacks, excepted - or lets a parse see what an earlier one left on a
 stack, is a defect** - the driver's stacks are kept between parses in a parse context and cleared
-at a parse's start (`ARCHITECTURE_MACRO.md#macro-stacks`).
+at a parse's start (`ARCHITECTURE_STACKS.md#macro-stacks`).
 
 **A return path of the generated driver must move every kept stack back into its context
 (`make_stash`), and a new return path must come with an allocation-count row of a good parse after
 it** - a path that skips it leaves the context empty and the next parse grows it again
-(`ARCHITECTURE_MACRO.md#macro-stacks`).
+(`ARCHITECTURE_STACKS.md#macro-stacks`).
 
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a

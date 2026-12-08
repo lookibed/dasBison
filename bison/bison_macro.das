@@ -222,6 +222,8 @@ struct private BisonValues {
     rule_yields : array<bool>
     rule_action : array<int>        //!< per rule: the production whose action types its values, -1
     values : array<array<int>>      //!< per production: the right-hand-side positions that carry values
+    stack_of : array<int>           //!< per rule: the rule whose value stack it shares, itself for its own
+    unit_free : array<bool>         //!< per production: a unit pass-through whose reduce moves no value
 }
 
 def private rule_name(spec : BisonSpec; i : int) : string =>
@@ -289,7 +291,43 @@ def private plan_values(var spec : BisonSpec; g : TextGrammar) : BisonValues {
     for (i in range(length(spec.rules))) {
         check_action(spec, vals, g.builder.prods[i].lhs, i)
     }
+    share_unit_stacks(spec, g, vals)
     return <- vals
+}
+
+//! the rule whose stack rule `r` shares: the least rule of its class
+def private stack_root(vals : BisonValues; r : int) : int {
+    var k = r
+    while (vals.stack_of[k] != k) {
+        k = vals.stack_of[k]
+    }
+    return k
+}
+
+//! the unit pass-throughs `a: b` - no action, one right-hand symbol, a rule, both rules yielding -
+//! whose reduce moves no value: `a` and `b` share one value stack
+[arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
+def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : BisonValues) {
+    let nrules = length(vals.rule_yields)
+    vals.stack_of |> reserve(nrules)
+    for (r in range(nrules)) {
+        vals.stack_of |> push(r)
+    }
+    vals.unit_free |> resize(length(spec.rules))
+    for (i, rl in count(), spec.rules) {
+        let prod & = unsafe(g.builder.prods[i])
+        continue if (rl.action != null || length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
+        let a = prod.lhs
+        let b = sym_rule_of(prod.rhs[0])
+        continue if (!vals.rule_yields[a] || !vals.rule_yields[b])
+        let ra = stack_root(vals, a)
+        let rb = stack_root(vals, b)
+        vals.stack_of[max(ra, rb)] = min(ra, rb)
+        vals.unit_free[i] = true
+    }
+    for (r in range(nrules)) {
+        vals.stack_of[r] = stack_root(vals, r)
+    }
 }
 
 //! the private global `name` initialized as `to_array_move([vals...])`, or as `set_fn(<that>)`
@@ -312,8 +350,8 @@ def private table_global(name : string; vals : array<auto>; at : LineInfo;
 //! the name of the private function production `i`'s action becomes
 def private action_name(spec : BisonSpec; i : int) : string => "{spec.func_name}`bison`act`{i}"
 
-//! the value stack of rule `r`
-def private stack_name(r : int) : string => "bison`v`{r}"
+//! the value stack of rule `r`: its class's, named after the class's least rule
+def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.stack_of[r]}"
 
 //! production `i`'s action as a private function: the parser, then the action's arguments, each
 //! `var` - the value is the action's own, popped off its stack
@@ -397,8 +435,8 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
         out |> push("bison`refusal")
     }
     for (r, k in count(), vals.rule_action) {
-        continue if (k < 0)
-        out |> push(stack_name(r))
+        continue if (k < 0 || vals.stack_of[r] != r)
+        out |> push(stack_name(vals, r))
     }
     return <- out
 }
@@ -432,7 +470,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
     } elif (name == "bison`refusal") {
         return <- qmacro_type(type<BisonRefusal>)
     }
-    while (vals.rule_action[stack] < 0) {
+    while (vals.rule_action[stack] < 0 || vals.stack_of[stack] != stack) {
         stack++
     }
     var call = action_call(spec, vals.rule_action[stack], none, true, at, tp)
@@ -443,7 +481,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
 //! the parse context: the public struct `<func>`Stacks` with a field per kept stack,
 //! `make_<func>_stacks(reserve)` that reserves each, and the private global the one-argument parse
 //! uses, reserved to `stack_reserve` when the context starts
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
                               var errors : das_string) : bool {
     var st = new Structure(at = at, name := context_name(spec))
@@ -484,7 +522,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
 //! the parse over a context: `<func>_with(var p : P; var ctx : <func>`Stacks)` with the
 //! driver's body, after the context; the annotated function's own body becomes that call on the
 //! global context
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : FunctionPtr; var body : ExpressionPtr;
                               var errors : das_string) : bool {
     let at = func.at
@@ -520,7 +558,7 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; var func : F
 //! a parse's stacks: each kept stack moved out of its global, so a parse started inside an action
 //! of a running one finds the global empty and grows stacks of its own, then cleared, its capacity
 //! kept
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     for (name in spec.stacks) {
@@ -536,7 +574,7 @@ def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
 }
 
 //! before every return of the driver: each stack moved back into its global for the next parse
-[arch(at="../ARCHITECTURE_MACRO.md#macro-stacks")]
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private make_stash(spec : BisonSpec) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     out |> reserve(length(spec.stacks))
@@ -559,16 +597,20 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar;
         let k = vals.rule_action[lhs]
         continue if (k < 0 || k == i)
         let at = rl.site.at
-        let lhs_stack = stack_name(lhs)
+        var theirs = action_call(spec, k, none, true, at, null)
         if (rl.action != null) {
             var mine = action_call(spec, i, none, true, at, null)
             let msg = "[bison] {rule_name(spec, i)}: the action returns another type than the one of {rule_name(spec, k)}"
-            out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($i(lhs_stack)[0]), $v(msg)))
+            out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
         } else {
             let s = g.builder.prods[i].rhs[vals.values[i][0]]
-            let from = sym_is_rule(s) ? stack_name(sym_rule_of(s)) : "bison`toks"
             let msg = "[bison] {rule_name(spec, i)}: the value passed on is not of the type of {rule_name(spec, k)}"
-            out |> push <| qmacro(static_assert(typeinfo stripped_typename($i(from)[0]) == typeinfo stripped_typename($i(lhs_stack)[0]), $v(msg)))
+            if (sym_is_rule(s)) {
+                var from = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, null)
+                out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(from)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+            } else {
+                out |> push <| qmacro(static_assert(typeinfo stripped_typename(bison`toks[0]) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+            }
         }
         out[length(out) - 1].at = at
     }
@@ -586,7 +628,7 @@ def private make_pops(vals : BisonValues; prod : Production; i : int;
         let s = prod.rhs[j]
         let carries = find_index(vals.values[i], j) >= 0
         continue if (sym_is_rule(s) && !carries)
-        let from = sym_is_rule(s) ? stack_name(sym_rule_of(s)) : "bison`toks"
+        let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
         if (carries && pass_args) {
             let aname = "bison`a{j}"
             pops |> push <| qmacro_expr() {
@@ -606,7 +648,7 @@ def private make_pops(vals : BisonValues; prod : Production; i : int;
 def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args : array<string>;
                         at : LineInfo) : array<ExpressionPtr> {
     let rl & = unsafe(spec.rules[i])
-    let lhs_stack = stack_name(lhs)
+    let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
     if (rl.action == null) {
         if (vals.rule_yields[lhs]) {
@@ -638,9 +680,10 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     let lhs = prod.lhs
     let nrhs = length(prod.rhs)
     let pass_args = rl.action == null || !empty(rl.action.arguments)
-    var pops <- make_pops(vals, prod, i, pass_args)
+    let free = vals.unit_free[i]
+    var pops <- free ? array<ExpressionPtr>() : make_pops(vals, prod, i, pass_args)
     let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
-    var reduce <- make_reduce(spec, vals, i, lhs, args, at)
+    var reduce <- free ? array<ExpressionPtr>() : make_reduce(spec, vals, i, lhs, args, at)
     let tprod = i + 1
     var refusal <- make_refusal(spec, i, nrhs, eof)
     var tail <- make_reduce_at(spec, nrhs, eof)
@@ -717,7 +760,7 @@ def private make_refusal(spec : BisonSpec; i, nrhs, eof : int) : array<Expressio
 
 //! the goto after a reduce of `nrhs` symbols to rule `lhs`: the state in the slot of the
 //! right-hand side's first, the stack's top just above it
-[arch(at="../ARCHITECTURE_MACRO.md#stack-tops")]
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private make_goto(g_goto : string; nrules, lhs, nrhs : int) : array<ExpressionPtr> {
     if (nrhs > 0) {
         return <- qmacro_block_to_array() {
@@ -988,7 +1031,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let g_defred = "{f}`bison`defred"
     let g_defaulted = "{f}`bison`defaulted"
     let g_no_default = "{f}`bison`no_default"
-    let root_stack = stack_name(g.root)
+    let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec)
     var checks <- make_type_checks(spec, g, vals)
     var positions <- make_positions(spec)

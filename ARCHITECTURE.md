@@ -36,7 +36,7 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
 - `bison/bison_macro.das` - the `[bison]` function annotation: reads the body's calls, builds and
   resolves the tables, and emits the globals, the action functions and the driver. Holds no
   runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
-  its errors: `ARCHITECTURE_ERRORS.md`.
+  its driver's stacks: `ARCHITECTURE_STACKS.md`; its errors: `ARCHITECTURE_ERRORS.md`.
 - `bison/bison_reader.das` - the `%bison~` reader: `bison_reader_source` (the text into the source
   of a `[bison]` function, `BisonReaderOutput`) and the `BisonReader` reader macro. Builds no
   tables and no AST; `bison_macro` requires it publicly, so `require bison/bison_macro` brings it.

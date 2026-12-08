@@ -88,7 +88,7 @@ end-of-input answer is how a hook ends a construct read out of a longer stream, 
 does so refuses the token after every construct, on input that parses: a hook that tests
 `takes_end` first and answers `end_input` pays one walk there, never the set.
 
-The record is the parse context's (`ARCHITECTURE_MACRO.md#macro-stacks`), not a fresh value per
+The record is the parse context's (`ARCHITECTURE_STACKS.md#macro-stacks`), not a fresh value per
 refusal: `bison_refusal` writes it in place - the two state stacks and the positions refilled into
 arrays that keep their capacity, `names` copied on the context's first refusal only, the
 `takes_end` walk made on the `states` array before it is refilled - so a parser that refuses the
@@ -125,7 +125,7 @@ either it keeps none and its driver is the one without the feature. A shift push
 position; a reduce replaces the right-hand side's positions with the production's (its first
 symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
 the left-hand side takes, so only an empty right-hand side writes one
-(`ARCHITECTURE_MACRO.md#stack-tops`). Like the states, the positions the
+(`ARCHITECTURE_STACKS.md#stack-tops`). Like the states, the positions the
 reduces after a read remove below the read-time top are kept and cleared
 when a new token is held, so the stack the token was read on is whole at a refusal under every
 default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
