@@ -121,17 +121,21 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack. With no lookahead held it takes
-`bison_no_read_action` (`lr_no_read_action`): in a `defaulted` state below the reduce bound, the
-reduce by `defred` without calling the lexer. Otherwise, with no lookahead held, it calls the
-lexer: a token's kind goes through the kind map to its terminal, the lexer's
-`false` becomes the `<end>` terminal, or a lexer error. It then takes the action through
-`bison_action` - `lr_action` over the emitted tables, the cell's action or the state's default
-reduce: a shift pushes the state and the token and drops the lookahead; accept pops the root's
-value and returns it; a reduce dispatches on the production to its arm, one per production,
-which pops the right-hand side's states and values (into locals, last symbol first, so the
-arguments never depend on evaluation order), calls the action function, pushes its result on the
-rule's stack and the goto state on the state stack. The arms, as many as the grammar's
+The function's body becomes one loop over one state stack (`#stack-tops`). Each turn reads the top
+state and its `defred` once. With no lookahead held, in a `defaulted` state below the reduce bound,
+it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'s rule. Otherwise,
+with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
+terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
+cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
+`lr_action`'s rule. Both rules are written into the loop rather than called: the loop runs them on
+every token and every reduce, and a call per turn into another module is what an inner loop pays
+most for under split JIT code generation; `lr_action` and `lr_no_read_action` stay the one
+statement of the rules for `lr_parse` and the refusal's substitution test. A shift writes the
+state and pushes the token and drops the lookahead; accept pops the root's value and returns it; a
+reduce saves the read-time states its cut removes, then dispatches on the production to its arm,
+one per production, which pops the right-hand side's values (into locals, last symbol first, so
+the arguments never depend on evaluation order), calls the action function, pushes its result on
+the rule's stack and writes the goto state. The arms, as many as the grammar's
 productions, sit in a binary search on the production (`arm_tree`): an `if (prod < m)` splits a
 range of more than four arms at its middle, and a range of at most four is a chain of
 `if (prod == k) { ... continue }`. A reduce takes about log2 of the production count tests in
@@ -163,6 +167,21 @@ When an action runs, relative to the lexer:
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
+
+## The state stack's top {#stack-tops}
+
+The state stack and, with positions, the position stack are arrays whose length only grows; an
+integer `sp` is their top, shared by both. A shift writes slot `sp` - a push only when `sp` is the
+length - and steps `sp`; a reduce of `n` symbols writes the goto state in slot `sp - n` and sets
+`sp` to the slot above it, so a reduce of one symbol or more is two stores and one more for an
+empty right-hand side's slot, never a resize. The entries above `sp` are stale `int`s and `int2`s,
+which own nothing and are never read: every reader - the reduce's goto, the read-time stack
+(`states[0 .. low)`, `low` never above `sp`), the refusal's stack now (`states[0 .. sp)`) - stays
+below `sp`. The position of a reduced symbol is its right-hand side's first, already in the slot
+the reduce keeps, so a reduce of one symbol or more writes no position at all
+(`ARCHITECTURE_ERRORS.md#stack-positions`). The value stacks and the token stack keep `push` and
+`pop`: their elements may own heap data, and a popped slot is dropped then, so no stale value is
+left to free twice or to leak.
 
 ## The driver's stacks {#macro-stacks}
 

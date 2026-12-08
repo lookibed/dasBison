@@ -68,15 +68,6 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
 def bison_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int =>
     lr_action(action, defred, no_default, nterms, state, term)
 
-//! The action a driver holding no token takes in `state` without reading one: `lr_no_read_action`,
-//! the default reduce of a defaulted state below the reduce bound, else 0.
-[arch(at="../ARCHITECTURE.md#default-reductions")]
-def bison_no_read_action(defaulted : array<bool>; defred : array<int>; state : int; held : bool; reduces : int) : int =>
-    lr_no_read_action(defaulted, defred, state, held, reduces)
-
-//! The production a reduce action `act` of the emitted tables reduces by (`reduce_prod`).
-def bison_reduce_prod(act : int) : int => reduce_prod(act)
-
 //! The set of `cells`: an emitted `no_default`, which the macro writes as the array of its cells.
 def bison_cell_set(cells : array<int>) : table<int> {
     var out : table<int>
@@ -84,12 +75,6 @@ def bison_cell_set(cells : array<int>) : table<int> {
         out |> insert(c)
     }
     return <- out
-}
-
-//! Before a reduce cuts the state stack to `depth`: the states the token was read on that the cut
-//! removes go to `saved` (`lr_keep_popped`).
-def bison_keep_popped(states : array<int>; var low : int&; var saved : array<int>; depth : int) {
-    lr_keep_popped(states, low, saved, depth)
 }
 
 //! The lexer refused its input: its error is the parser's.
@@ -197,8 +182,9 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
     r.read_positions |> clear()
 }
 
-//! With the position stack, the refusal's `read_positions`: the position stack as it stood when the
-//! token was read (`bison_at_read`), written in place.
+//! With the position stack, the refusal's `read_positions`, written in place: the position stack as
+//! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
+//! removed, kept in `saved` last removed first.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>) {
     for (i in range(low)) {
@@ -270,45 +256,6 @@ def bison_rhs_at(at : array<int2>; depth, nrhs, k : int; p : auto; held : bool) 
     return at[depth + k - 1] if (k >= 1 && k <= nrhs)
     return at[depth] if (nrhs > 0)
     return held ? int2(p.lexer.tok.line, p.lexer.tok.col) : int2(p.lexer.line, p.lexer.col)
-}
-
-//! After a reduce: the left-hand side's position replaces the right-hand side's.
-def bison_reduce_at(var at : array<int2>; depth, nrhs : int; p : auto; held : bool) {
-    let pos = bison_rhs_at(at, depth, nrhs, 0, p, held)
-    at |> resize(depth)
-    at |> push(pos)
-}
-
-//! Before a reduce cuts the position stack to `depth`: the positions the token was read on that the
-//! cut removes go to `saved`, as `bison_keep_popped` does for the states.
-[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
-def bison_keep_popped_at(at : array<int2>; low : int; var saved : array<int2>; depth : int) {
-    var i = low
-    while (i > depth) {
-        i--
-        saved |> push(at[i])
-    }
-}
-
-//! The position stack as it stood when the current token was read: `at[0 .. low)`, then the
-//! positions `bison_keep_popped_at` saved, in stack order.
-[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
-def bison_at_read(at : array<int2>; low : int; saved : array<int2>) : array<int2> {
-    var out : array<int2>
-    out |> reserve(low + length(saved))
-    for (i in range(low)) {
-        out |> push(at[i])
-    }
-    for (k in range(length(saved))) {
-        out |> push(saved[length(saved) - 1 - k])
-    }
-    return <- out
-}
-
-//! The read-time positions of a driver that keeps no position stack: none.
-def bison_no_positions() : array<int2> {
-    var out : array<int2>
-    return <- out
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.

@@ -642,14 +642,9 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
     var reduce <- make_reduce(spec, vals, i, lhs, args, at)
     let tprod = i + 1
-    var head <- qmacro_block_to_array() {
-        bison`states |> resize(length(bison`states) - $v(nrhs))
-    }
     var refusal <- make_refusal(spec, i, nrhs, eof)
     var tail <- make_reduce_at(spec, nrhs, eof)
-    tail |> push_from <| qmacro_block_to_array() {
-        bison`states |> push($i(g_goto)[bison`states[length(bison`states) - 1] * $v(nrules) + $v(lhs)])
-    }
+    tail |> push_from <| make_goto(g_goto, nrules, lhs, nrhs)
     if (rl.action != null) {
         tail |> reserve(length(tail) + length(retag) + 1)
         for (e in retag) {
@@ -664,7 +659,7 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
         }
     }
     var then_blk = ((arm as ExprBlock).list[0] as ExprIfThenElse).if_true as ExprBlock
-    for (part in [head, pops, reduce, refusal, tail]) {
+    for (part in [pops, reduce, refusal, tail]) {
         for (e in part) {
             then_blk.list |> push(e)
         }
@@ -720,15 +715,42 @@ def private make_refusal(spec : BisonSpec; i, nrhs, eof : int) : array<Expressio
     }
 }
 
-//! the positions after a reduce, kept only with the position stack: the left-hand side's replaces
-//! its right-hand side's
+//! the goto after a reduce of `nrhs` symbols to rule `lhs`: the state in the slot of the
+//! right-hand side's first, the stack's top just above it
+[arch(at="../ARCHITECTURE_MACRO.md#stack-tops")]
+def private make_goto(g_goto : string; nrules, lhs, nrhs : int) : array<ExpressionPtr> {
+    if (nrhs > 0) {
+        return <- qmacro_block_to_array() {
+            bison`states[bison`depth] = $i(g_goto)[bison`states[bison`depth - 1] * $v(nrules) + $v(lhs)]
+            bison`sp = bison`depth + 1
+        }
+    }
+    return <- qmacro_block_to_array() {
+        let bison`to = $i(g_goto)[bison`states[bison`depth - 1] * $v(nrules) + $v(lhs)]
+        if (bison`depth == length(bison`states)) {
+            bison`states |> push(bison`to)
+        } else {
+            bison`states[bison`depth] = bison`to
+        }
+        bison`sp = bison`depth + 1
+    }
+}
+
+//! the positions after a reduce, kept only with the position stack: the left-hand side's is its
+//! right-hand side's first, already in its slot; an empty right-hand side's is the held token's, else
+//! the lexer's, written in the slot it takes
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def private make_reduce_at(spec : BisonSpec; nrhs, eof : int) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
-    return <- none if (!spec.positions)
+    return <- none if (!spec.positions || nrhs > 0)
     let p = spec.param
     return <- qmacro_block_to_array() {
-        bison_reduce_at(bison`at, bison`depth, $v(nrhs), $i(p), bison`term >= 0 && bison`term != $v(eof))
+        let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term >= 0 && bison`term != $v(eof))
+        if (bison`depth == length(bison`at)) {
+            bison`at |> push(bison`pos)
+        } else {
+            bison`at[bison`depth] = bison`pos
+        }
     }
 }
 
@@ -759,7 +781,7 @@ def private make_read(spec : BisonSpec; lexer, g_kind_terms : string; eof : int)
             } else {
                 bison`term = $v(eof)
             }
-            bison`low = length(bison`states)
+            bison`low = bison`sp
             bison`saved |> clear()
             $b(clear_at)
         }
@@ -779,7 +801,7 @@ def private make_retag(p, hook, g_kind_terms : string; eof : int; positions : bo
             if (bison`kind != $i(p).lexer.tok.kind) {
                 $i(p).lexer.tok.kind = bison`kind
                 bison`term = bison_terminal($i(g_kind_terms), bison`kind)
-                bison`low = length(bison`states)
+                bison`low = bison`sp
                 bison`saved |> clear()
                 $b(clear_at)
             }
@@ -830,7 +852,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
         let bison`bound = bison`act != 0
         bison_refusal(bison`refusal, $i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
-                      bison`states, length(bison`states), bison`low, bison`saved,
+                      bison`states, bison`sp, bison`low, bison`saved,
                       $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules))
         $b(read_at)
         var bison`ans = $c(hook)($i(p), bison`refusal, $() : array<int> {
@@ -878,10 +900,19 @@ def private make_positions(spec : BisonSpec) : PositionCode {
         bison`at |> push(int2(0, 0))
     }
     var shift <- qmacro_block_to_array() {
-        bison`at |> push(int2($i(p).lexer.tok.line, $i(p).lexer.tok.col))
+        let bison`pos = int2($i(p).lexer.tok.line, $i(p).lexer.tok.col)
+        if (bison`sp == length(bison`at)) {
+            bison`at |> push(bison`pos)
+        } else {
+            bison`at[bison`sp] = bison`pos
+        }
     }
     var keep <- qmacro_block_to_array() {
-        bison_keep_popped_at(bison`at, bison`low, bison`saved_at, bison`depth)
+        var bison`k = bison`low
+        while (bison`k > bison`depth) {
+            bison`k--
+            bison`saved_at |> push(bison`at[bison`k])
+        }
     }
     return <- PositionCode(init <- init, shift <- shift, keep <- keep)
 }
@@ -916,7 +947,7 @@ def private make_resume(spec : BisonSpec; g_kind_terms : string) : array<Express
         if ($i(p).pending) {
             $i(p).pending = false
             bison`term = bison_terminal($i(g_kind_terms), $i(p).lexer.tok.kind)
-            bison`low = length(bison`states)
+            bison`low = bison`sp
         }
     }
 }
@@ -974,6 +1005,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var accept <- make_accept(spec, root_stack, subst.accept)
     var run <- qmacro_block_to_array() {
         bison`states |> push(0)
+        var bison`sp = 1
         $b(positions.init)
         var bison`term = -1
         var bison`reduces = 0
@@ -983,20 +1015,30 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`orig_kind = 0
         $b(resume)
         while (true) {
-            let bison`top = bison`states[length(bison`states) - 1]
-            var bison`act = bison_no_read_action($i(g_defaulted), $i(g_defred), bison`top, bison`term != -1,
-                                                 bison`reduces)
-            if (bison`act == 0) {
+            let bison`top = bison`states[bison`sp - 1]
+            let bison`def = $i(g_defred)[bison`top]
+            var bison`act = 0
+            if (bison`term == -1 && $i(g_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
+                bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+            } else {
                 $b(read)
                 if (bison`term >= 0) {
-                    bison`act = bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms),
-                                             bison`top, bison`term)
+                    let bison`cell = bison`top * $v(t.nterms) + bison`term
+                    bison`act = $i(g_action)[bison`cell]
+                    if (bison`act == 0 && bison`def >= 0 && !($i(g_no_default) |> key_exists(bison`cell))) {
+                        bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+                    }
                 }
             }
             if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
-                bison`states |> push(bison`act - 1)
+                if (bison`sp == length(bison`states)) {
+                    bison`states |> push(bison`act - 1)
+                } else {
+                    bison`states[bison`sp] = bison`act - 1
+                }
                 bison`toks |> push($i(p).lexer.tok)
                 $b(positions.shift)
+                bison`sp++
                 bison`term = -1
                 bison`reduces = 0
                 $b(subst.shift)
@@ -1009,10 +1051,15 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 $b(refused)
             }
             bison`reduces++
-            let bison`prod = bison_reduce_prod(bison`act)
-            let bison`depth = length(bison`states) - $i(g_len)[bison`prod]
-            $b(positions.keep)
-            bison_keep_popped(bison`states, bison`low, bison`saved, bison`depth)
+            let bison`prod = -1 - bison`act
+            let bison`depth = bison`sp - $i(g_len)[bison`prod]
+            if (bison`low > bison`depth) {
+                $b(positions.keep)
+                while (bison`low > bison`depth) {
+                    bison`low--
+                    bison`saved |> push(bison`states[bison`low])
+                }
+            }
             $b(arms)
         }
     }

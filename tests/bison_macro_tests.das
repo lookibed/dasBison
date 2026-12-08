@@ -2735,6 +2735,19 @@ def test_refusal_record_after_deeper(t : T?) {
     t |> equal(fresh, "calc.txt:1:3: ')' read on [ 0, 2] now [ 0, 1] | 1 | 2 | )")
 }
 
+[test(description = "the state and position stacks keep their length between parses and an integer top marks their use: after a deep parse over the same context, a shallow one gives the value, the action's refusal position and the hook's stacks a first parse gives")]
+def test_stack_tops_after_deeper(t : T?) {
+    let refused = oe_run(@@oe_most, "", "1 + ( 0 )")
+    let stacks = oe_run(@@oe_most, "stacks", "2 * 3 )")
+    let value = oe_run(@@oe_most, "end", "2 * 3 + 4 ) 5")
+    t |> equal(refused, "calc.txt:1:5: zero in parentheses | 0 | 5 | )")
+    let deep = "1" + repeat(" + 2 * 3", 40) + " + ( 7 )"
+    t |> success(!starts_with(oe_run(@@oe_most, "", deep), "calc.txt"), "the deep parse succeeds")
+    t |> equal(oe_run(@@oe_most, "", "1 + ( 0 )"), refused)
+    t |> equal(oe_run(@@oe_most, "stacks", "2 * 3 )"), stacks)
+    t |> equal(oe_run(@@oe_most, "end", "2 * 3 + 4 ) 5"), value)
+}
+
 var private dt_log : array<int>
 
 //! production `k`'s action of `dt_chain`: logs `k`, passes the value on

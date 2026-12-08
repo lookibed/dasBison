@@ -123,14 +123,15 @@ The driver keeps a position stack - an `int2` (line, col) per state-stack entry,
 `(0, 0)` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
 either it keeps none and its driver is the one without the feature. A shift pushes the token's
 position; a reduce replaces the right-hand side's positions with the production's (its first
-symbol's, an empty one's as `#action-refusal` gives it). Like the states, the positions the
-reduces after a read remove below the read-time top are kept (`bison_keep_popped_at`) and cleared
+symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
+the left-hand side takes, so only an empty right-hand side writes one
+(`ARCHITECTURE_MACRO.md#stack-tops`). Like the states, the positions the
+reduces after a read remove below the read-time top are kept and cleared
 when a new token is held, so the stack the token was read on is whole at a refusal under every
 default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
-triggered still has its position. The hot loop gains a push per shift, and per reduce a resize, a
-push and the keep's comparison.
+triggered still has its position. The hot loop gains a store per shift, and per reduce the keep's comparison.
 
-`BisonRefusal.read_positions` (`bison_refusal_at`, the stack `bison_at_read` gives) lies beside `read_states`: entry `i` is the
+`BisonRefusal.read_positions` (`bison_refusal_at`) lies beside `read_states`: entry `i` is the
 position of the symbol the state `read_states[i]` was entered on. `bison_position_at(r, d)` reads
 it by depth, 0 the top - the symbol just below the refused token - and answers `int2(-1, -1)` for
 the start state's entry, a depth past the stack, a negative one, or a driver without positions. A
