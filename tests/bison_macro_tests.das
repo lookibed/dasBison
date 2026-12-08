@@ -2907,6 +2907,46 @@ def test_unit_reduce_heap_values(t : T?) {
     }
 }
 
+// an empty production whose position an action reads through `k`: `'-' opt NUM` refuses a zero
+// at `opt`, an empty one's position the held token's
+[bison(tokens = CTok, lexer = calc_lex)]
+def ep_list(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("item", "'(' list ')'") <| $(a : string) => "({a})"
+    rule("item", "'-' opt NUM") <| $(o : string; n : FlexToken) : string {
+        bison_refuse(p, "zero after {o}", 2) if (text(p.lexer, n) == "0")
+        return "-{o}{text(p.lexer, n)}"
+    }
+    rule("opt", "") <| $() => "none"
+    rule("opt", "'+'") <| $() => "plus"
+    root("list")
+}
+
+//! the value or error of `ep_list` over `src`
+def ep_run(src : string) : string {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = ep_list(p)
+    return p.failed ? p.err : v
+}
+
+[test(description = "an empty right-hand side's position is written into the slot it takes, which a deeper construct earlier in the parse left holding another position: an action reading it through k gets the held token's")]
+def test_empty_rhs_position_slot(t : T?) {
+    t |> equal(ep_run("- 0"), "calc.txt:1:3: zero after none")
+    t |> equal(ep_run("((1 2 (3 4))) - 0"), "calc.txt:1:17: zero after none")
+    t |> equal(ep_run("((1 2 (3 4))) - + 0"), "calc.txt:1:17: zero after plus")
+    t |> equal(ep_run("((1 2 (3 4))) - 5"), "((1 2 (3 4))) -none5")
+}
+
+[test(description = "the stack a refusal hands the hook as now holds the states below the integer top only, not what a deeper construct earlier in the parse left in the array above it")]
+def test_refusal_now_below_top(t : T?) {
+    let got = uc_run(@@uc_free, "log", "((1 + 2 * 3 * - - 4)) )")
+    t |> equal(got, uc_run(@@uc_moved, "log", "((1 + 2 * 3 * - - 4)) )"))
+    t |> equal(got, "calc.txt:1:23: ')' read on [ 0, 6] now [ 0, 1] end true want '+', '*', '^', end of input | false | )")
+}
+
 var private dt_log : array<int>
 
 //! production `k`'s action of `dt_chain`: logs `k`, passes the value on
