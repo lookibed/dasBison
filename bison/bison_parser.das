@@ -150,7 +150,7 @@ struct BisonAnswer {
 //! The refusal the `on_error` hook is handed, written into `r` in place over the emitted tables
 //! (`action`, `goto_nt`, the left-hand side and length per production, the table sizes): the state
 //! stack now is `states[0 .. top)`; of the expected set it holds only whether the end of input is in
-//! it. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
+//! it, false at a refusal of the reduce bound, which takes no substitution. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, eof : int; bound : bool;
                   states : array<int>; top, low : int; saved : array<int>;
@@ -171,9 +171,12 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
         r.read_states |> push(saved[length(saved) - 1 - k])
     }
     r.states |> clear()
-    r.states |> push_from(r.read_states)
-    r.takes_end = lr_takes_on(action, goto_nt, lhs, len, nterms, nrules, r.states, eof)
-    r.states |> clear()
+    r.takes_end = false
+    if (!bound) {
+        r.states |> push_from(r.read_states)
+        r.takes_end = lr_takes_on(action, goto_nt, lhs, len, nterms, nrules, r.states, eof)
+        r.states |> clear()
+    }
     r.states |> reserve(top)
     for (i in range(top)) {
         r.states |> push(states[i])

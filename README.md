@@ -88,7 +88,7 @@ def main() {
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`) and the stack now, whether the end of input
-  is expected (`r.takes_end`, cheap), and the expected set when it asks; it answers a text and a position, or the
+  is expected (`r.takes_end`, one walk; false at the reduce bound), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
   `r` is the parse context's record, rewritten at each refusal without allocating: a hook copies what

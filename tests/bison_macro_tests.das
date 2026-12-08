@@ -1908,6 +1908,8 @@ def test_action_refusal_scope(t : T?) {
 
 var private oe_mode = ""
 var private oe_calls = 0
+var private oe_bound = false
+var private oe_takes_end = false
 
 //! the on_error hook of the `oe_*` grammars, by `oe_mode`: the end of input or `+` in place of the
 //! refused token, the stacks it was handed, the expected set by name, a position of its own, the
@@ -1915,6 +1917,8 @@ var private oe_calls = 0
 [unused_argument(p)]
 def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     oe_calls++
+    oe_bound = r.bound
+    oe_takes_end = r.takes_end
     if (oe_mode == "end" || oe_mode == "loop") {
         return BisonAnswer(end_input = true)
     } elif (oe_mode == "plus") {
@@ -3450,6 +3454,20 @@ def test_driver_matches_lr_parse(t : T?) {
         let got = gd_compare(@@gd_units, u, ures.tables, acts, src)
         t |> equal(got.driver, got.tables, "units '{src}'")
     }
+}
+
+[test(description = "on_error: at a refusal of the reduce bound the record's takes_end is false without a walk - the cycle A ::= B ::= A refuses the end of input at the bound, the hook is handed bound and not takes_end")]
+def test_takes_end_at_bound(t : T?) {
+    oe_mode = "loop"
+    oe_calls = 0
+    oe_bound = false
+    oe_takes_end = true
+    var p : Parser
+    parser_open(p, "x")
+    t |> equal(oe_loop(p), 0)
+    t |> equal(oe_calls, 1)
+    t |> success(oe_bound, "the bound refused the token")
+    t |> success(!oe_takes_end, "takes_end is false at the bound")
 }
 
 [test(description = "the rules of a unit class share one value stack: the parse context of the action-less ladder holds four value stacks fewer than the same ladder with a pass-on action on every unit rule")]
