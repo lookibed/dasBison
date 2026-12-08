@@ -76,7 +76,9 @@ two names one token kind, without a compile error at the rule's line is a defect
 
 **A diff that lets two actions of one rule return different types, or a production pass on a
 value of another type than its rule's, compile without an error at the rule's line is a defect** -
-the value stacks are typed by each rule's first action (`ARCHITECTURE_MACRO.md#values`).
+a value stack is typed by the first action of its class's least rule, and the rules a unit reduce
+joins share it, so only the checks of action types tell a mismatch
+(`ARCHITECTURE_MACRO.md#values`, `ARCHITECTURE_STACKS.md#unit-reduce`).
 
 **A diff that makes the generated driver pass an action's arguments as calls in the argument list,
 rather than as locals popped last symbol first, is a defect** - argument evaluation order is not

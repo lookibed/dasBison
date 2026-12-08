@@ -78,15 +78,21 @@ the argument lints skip them, while the body is linted as the user wrote it. The
 in that function, so `p` - the parser function's parameter, under its own name - is in scope and
 nothing else of the parser is.
 
-The value stack is one `array<T>` per rule that yields, plus `array<typedecl(p.lexer.tok)>` for the tokens
-and `array<int>` for the states. `apply` runs before type inference, when no action's result type
-is known, so the macro cannot write a `variant` of the value types; it declares each rule's stack
-as `array<typedecl(<first action>(p, default<args>...)) -const>`, which inference resolves. A stack
-per symbol is exact: a reduce pops from the top of the parse stack, so the topmost value of a rule
-is the last element of that rule's array. The stacks are plain arrays in the interpreter and the
-JIT alike, with no tag to test and no boxing. The type agreement the typed stacks cannot report
-by themselves - another action of the rule, or a pass-through, against the stack's type - is a
-`static_assert` the driver opens with, reported at the rule's line.
+The value stacks are one `array<T>` per class of rules that yield, plus
+`array<typedecl(p.lexer.tok)>` for the tokens and `array<int>` for the states. A class is the rules
+action-less unit productions join (`ARCHITECTURE_STACKS.md#unit-reduce`); a rule no such production
+names is a class of its own. `apply` runs before type inference, when no action's result type is
+known, so the macro cannot write a `variant` of the value types; it declares a class's stack as
+`array<typedecl(<first action of the class's least rule>(p, default<args>...)) -const>`, which
+inference resolves. The driver pops values strictly in the order the state stack pops symbols, so
+the last element of a class's array is the value of the topmost symbol of the class on the parse
+stack - which may be another rule of the class than the one a reduce names: in `e: e '-' t` with
+`e: t` action-less, the array holds `e`'s value, then `t`'s. The stacks are plain arrays in the
+interpreter and the JIT alike, with no tag to test and no boxing. The type agreement the stacks
+cannot report by themselves - another action of the rule, or a pass-through, against the type of
+the rule's first action, compared as action types, not as stack types - is a `static_assert` the
+driver opens with, reported at the rule's line; the driver's loop is compiled only when every check
+holds, so a mismatch is reported by its check alone.
 
 ## Compile-time tables {#compile-time-tables}
 
@@ -143,7 +149,7 @@ range of more than four arms at its middle, and a range of at most four is a cha
 `if (prod == k) { ... continue }`. A reduce takes about log2 of the production count tests in
 the interpreter, which runs an if chain test by test, where a flat chain would take half the
 count on average; every arm stays an ordinary block the interpreter and LLVM both take as
-written, and the arms, their order of effects and the tables are those of the flat chain. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
+written, and the search changes neither the arms nor their order of effects nor the tables. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
 at the bound the driver reads a token if it holds none, so the refusal names one and its expected
 set, as `lr_parse` does.
 
