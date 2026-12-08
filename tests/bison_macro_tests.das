@@ -10,6 +10,7 @@ require flex/flex_macro
 require daslib/debugger
 require daslib/ast_boost
 require daslib/strings_boost
+require daslib/enum_trait
 require math
 require _compile_issues
 require _bison_run
@@ -2323,6 +2324,16 @@ def al_reserved(var p : AlParser) : int {
     rule("f", "'(' e ')'")
 }
 
+[bison(tokens = AlTok, lexer = al_scan, counters = true)]
+def al_counted(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+}
+
 //! the heap blocks one parse of `p` by `parse` allocates, and its value
 def al_count(var p : AlParser; parse : function<(var p : AlParser) : int>) : tuple<blocks : uint64; value : int> {
     p.lexer.pos = 0
@@ -3601,4 +3612,45 @@ def test_unit_class_type_mismatch(t : T?) {
     t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
     t |> has_issue(issues, "mism.das:18:")
     t |> equal(count(issues, "error["), 1, issues)
+}
+
+//! the counters of a parse of `src` by `al_counted` over a fresh context, by name
+def private al_counts(src : string) : table<string; int64> {
+    var p : AlParser
+    al_open(p, src)
+    var ctx <- make_al_counted_stacks(0)
+    al_counted_with(p, ctx)
+    var out : table<string; int64>
+    for (c in each(BisonCount.turns)) {
+        break if (c == BisonCount.total)
+        out |> insert("{c}", ctx.counts[int(c)])
+    }
+    return <- out
+}
+
+[test(description = "counters = true adds up the driver's operations in the parse context's counts: the exact totals of a 2,001-token sum with unit chains and default reductions, and of a refused parse")]
+def test_operation_counts(t : T?) {
+    let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
+    t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
+    let sum <- {
+        "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
+        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 7010l, "state_pushes" => 5l,
+        "state_writes" => 4666l, "token_pushes" => 2001l, "token_pops" => 2001l, "value_pops" => 1999l,
+        "value_pushes" => 2000l, "saved_pushes" => 2667l, "refusals" => 0l, "accepts" => 1l
+    }
+    for (k, v in keys(sum), values(sum)) {
+        t |> equal(got?[k] ?? -1l, v, k)
+    }
+    let bad <- al_counts("1 + + 2")
+    let refused <- {
+        "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
+        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 8l, "state_pushes" => 2l,
+        "state_writes" => 3l, "token_pushes" => 2l, "token_pops" => 1l, "value_pops" => 0l,
+        "value_pushes" => 1l, "saved_pushes" => 1l, "refusals" => 1l, "accepts" => 0l
+    }
+    for (k, v in keys(refused), values(refused)) {
+        t |> equal(bad?[k] ?? -1l, v, k)
+    }
 }

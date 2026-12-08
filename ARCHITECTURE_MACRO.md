@@ -176,6 +176,19 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
+## Operation counters {#op-counters}
+
+`[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
+`int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
+loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
+unit ones and action calls apart), tests of the production number on a reduce's way to its work,
+state pushes and in-place writes, token and value pushes and pops, read-time states kept,
+refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+(`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
+every counting statement is absent - `tick` returns no statement - and the driver is the one the
+grammar has without the option. Counters are for counting, not for timing: a counted driver runs
+an extra statement per operation.
+
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
