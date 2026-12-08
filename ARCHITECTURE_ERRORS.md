@@ -93,8 +93,14 @@ refusal: `bison_refusal` writes it in place - the two state stacks and the posit
 arrays that keep their capacity, `names` copied on the context's first refusal only, the
 `takes_end` walk made on the `states` array before it is refilled - so a parser that refuses the
 token after every construct allocates nothing for the record once its context is warm
-(`test_refusal_record_reused`). The hook gets it by reference, as before; a hook that keeps any of
-it past its return copies what it keeps, since the next refusal rewrites it.
+(`test_refusal_record_reused`). The hook gets it by reference; a hook that keeps any of it past its
+return copies what it keeps, since the next refusal rewrites it.
+
+At a refusal of the reduce bound `takes_end` is false and no walk runs, since the bound takes no
+substitution (`test_takes_end_at_bound`). When the bound refuses the end of input, false is the
+walk's own answer: the end of input's reduce chain from the read-time stack is the cycle the driver
+ran, through the same cells, and a cycle or an empty cell answers false. When it refuses another
+token the end of input may be in the expected set, and a hook that needs it asks `expected`.
 
 The answer is a text, with `""` the default message's; a position, `line` -1 the default one; and
 optionally a terminal to take in place of the refused token: `end_input` the end of input, or
@@ -114,7 +120,7 @@ so most, consistent and accepting agree. An end-of-input substitution that reach
 instead of calling the lexer, which is how a parser reading one construct out of a longer stream
 reads the next; a caller that takes the token itself clears `pending` first.
 
-Without the argument the refusal is the one call of `bison_syntax_error`, as before: the hook adds
+Without the argument the refusal is the one call of `bison_syntax_error`: the hook adds
 nothing to the driver, and with it nothing outside the refusal's branch.
 
 ## Positions of the stack's symbols {#stack-positions}

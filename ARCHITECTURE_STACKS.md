@@ -21,8 +21,8 @@ left to free twice or to leak.
 
 ## Unit reductions {#unit-reduce}
 
-70% of a C parser's reductions are unit pass-throughs: `a: b` with no action, the value of `b`
-passed on as the value of `a` - the expression ladder, cast to unary to postfix to primary. Such a
+A unit pass-through is `a: b` with no action, the value of `b` passed on as the value of `a` - the
+expression ladder of a C grammar, cast to unary to postfix to primary, is made of them. Such a
 production whose two rules both yield puts `a` and `b` in one class (`share_unit_stacks`, a
 union-find over the productions), and a class has one value stack, named after its least rule and
 typed by that rule's first action. Its reduce is an arm with no pop and no push: the value of `b`
@@ -32,10 +32,12 @@ driver pops values strictly in the order the state stack pops symbols, whichever
 to. A unit rule with an action - a copy, a conversion to another type - keeps the ordinary arm and
 runs it, as does one whose symbol is a token (the token moves from the token stack) or whose rule
 yields nothing. The type checks compare each action's and each pass-through's type with the type of
-the rule's first action, not with a stack's, so a class whose rules disagree fails with the
-messages a grammar without classes gives. The tables are untouched: every unit reduce still runs,
-in the same order and in the same states, so the refusals, their stacks and expected sets and the
-`reclassify` hook see what they saw before.
+the rule's first action, not with a stack's, and the driver's loop sits under a `static_if` on all
+of them (`make_type_checks`), so a class whose rules disagree fails with the check's message at the
+rule's line alone - its stack, typed by the least rule, is never pushed a value of another type in
+code the compiler infers. The tables are untouched: every unit reduce still runs, in the same order
+and in the same states, so the refusals, their stacks and expected sets and the `reclassify` hook
+see the stacks a driver that moves the value sees.
 
 ## The driver's stacks {#macro-stacks}
 
@@ -43,8 +45,8 @@ The driver's stacks - the states, the shifted tokens, the read-time states, with
 position stack and its read-time copy, and one value stack per rule that yields, or per class of
 rules a unit reduce joins (`#unit-reduce`) - are `array`s
 kept between parses in a parse context: the public struct `<func>`Stacks`, a field per stack
-(`add_stack_context`). A value stack's element type is `typedecl` of its rule's first action called
-on `default<P>`, so each field has the type the local had, with no boxing. The macro emits
+(`add_stack_context`). A value stack's element type is `typedecl` of its class's least rule's first
+action called on `default<P>`, so each field has the type the local had, with no boxing. The macro emits
 `<func>_with(var p : P; var stacks : <func>`Stacks)`, the driver, and makes the annotated
 `<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays one
 function. `make_<func>_stacks(reserve)` makes a context with every stack reserved to `reserve`.
@@ -73,9 +75,10 @@ since the running parse holds them as locals, and grows stacks of its own on eve
 outer parse's stacks are untouched. Each parse moves its stacks back when it returns, the inner
 one first, so the outer's - the larger, as a rule - are the ones kept (`test_reentrant_parse`). A
 nested parse over a context of its own allocates nothing after its warm-up. An array a move
-overwrites is dropped as a local was before, and so is what a cleared stack held past its new
-length: values owning heap data - strings, arrays - left on a stack by a failed parse are not
-finalized, exactly as when the stacks were the function's locals. A parse that panics out of an
-action leaves its context empty, and the next parse grows it again. The global context is the
-program context's, so two contexts never share it; the hooks and actions are not handed it, and
-`BisonRefusal` carries copies.
+overwrites is dropped, as a local is at the end of its scope, and so is what a cleared stack held
+past its new length: values owning heap data - strings, arrays - left on a stack by a failed parse
+are not finalized. A parse that panics out of an action leaves its context empty, and the next
+parse grows it again. The global context is the program context's, so two contexts never share
+it. Actions are not handed it; the `on_error` hook is handed its refusal record, the context's own,
+which the next refusal over the context rewrites, so a hook copies what it keeps past its return
+(`ARCHITECTURE_ERRORS.md#error-hook`).

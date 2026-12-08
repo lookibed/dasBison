@@ -8,6 +8,7 @@ require bison/lalr
 require bison/prec
 require flex/flex_macro
 require daslib/debugger
+require daslib/ast_boost
 require daslib/strings_boost
 require math
 require _compile_issues
@@ -1907,6 +1908,8 @@ def test_action_refusal_scope(t : T?) {
 
 var private oe_mode = ""
 var private oe_calls = 0
+var private oe_bound = false
+var private oe_takes_end = false
 
 //! the on_error hook of the `oe_*` grammars, by `oe_mode`: the end of input or `+` in place of the
 //! refused token, the stacks it was handed, the expected set by name, a position of its own, the
@@ -1914,6 +1917,8 @@ var private oe_calls = 0
 [unused_argument(p)]
 def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     oe_calls++
+    oe_bound = r.bound
+    oe_takes_end = r.takes_end
     if (oe_mode == "end" || oe_mode == "loop") {
         return BisonAnswer(end_input = true)
     } elif (oe_mode == "plus") {
@@ -3275,4 +3280,325 @@ def test_dispatch_every_production(t : T?) {
         order = order && seen == k
     }
     t |> success(order, "{dt_log}")
+}
+
+var private gd_log : array<int>
+var private gd_state = -1
+var private gd_term = -1
+
+//! production `k`'s action of the `gd_*` grammars: logs `k`, passes the value on
+def gd_seen(k, v : int) : int {
+    gd_log |> push(k)
+    return v
+}
+
+//! the on_error hook of the `gd_*` grammars: the refused terminal and the top state now, the
+//! default message
+[unused_argument(p, expected)]
+def gd_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    gd_state = r.states[length(r.states) - 1]
+    gd_term = r.term
+    return BisonAnswer()
+}
+
+// every rule carries an action that logs its production: a non-associative `<` (cells `no_default`
+// holds), a left `+`, an empty rule, a unit rule
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, state_items = "gd_items")]
+def gd_most(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, default_reduction = "consistent")]
+def gd_consistent(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, default_reduction = "accepting")]
+def gd_accepting(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+//! the `gd_*` grammar as text rules, for `lr_parse` over the same tables
+def private gd_grammar() : TextGrammar {
+    let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '<' e"),
+                  TextRule(lhs = "e", rhs = "e '+' e"), TextRule(lhs = "e", rhs = "'(' e ')'"),
+                  TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "e", rhs = "'/' opt '/'"),
+                  TextRule(lhs = "t", rhs = "NUM"), TextRule(lhs = "t", rhs = "'-' t"),
+                  TextRule(lhs = "opt", rhs = ""), TextRule(lhs = "opt", rhs = "NUM")]
+    let precs <- [TextPrec(assoc = PrecAssoc.nonassoc, names <- ["<"]),
+                  TextPrec(assoc = PrecAssoc.left, names <- ["+"])]
+    return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
+}
+
+// a unit ladder with no action on its unit rules and a logging action on every other
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook)]
+def gd_units(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '+' t") <| $(a, b : int) => gd_seen(1, a + b)
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => gd_seen(3, a * b)
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => gd_seen(5, a)
+    rule("u", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("u", "'-' u") <| $(a : int) => gd_seen(7, -a)
+    root("top")
+}
+
+//! the `gd_units` grammar as text rules
+def private gd_units_grammar() : TextGrammar {
+    let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '+' t"),
+                  TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "t", rhs = "t '*' u"),
+                  TextRule(lhs = "t", rhs = "u"),
+                  TextRule(lhs = "u", rhs = "'(' e ')'"), TextRule(lhs = "u", rhs = "NUM"),
+                  TextRule(lhs = "u", rhs = "'-' u")]
+    let precs : array<TextPrec>
+    return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
+}
+
+//! the terminals `calc_lex` reads from `src` through the kinds of `g`, -2 for a kind it does not know
+def private gd_terms(g : TextGrammar; src : string) : array<int> {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    var out : array<int>
+    while (calc_lex(p.lexer)) {
+        let k = p.lexer.tok.kind
+        out |> push(k >= 0 ? find_index(g.term_kinds, k) : -1)
+    }
+    for (x in out) {
+        x = x < 0 ? -2 : x
+    }
+    return <- out
+}
+
+//! the driver's observable run of `parse` over `src` - the logged productions, accept or the
+//! refused terminal and top state - against `lr_parse` over `t`, keeping the reductions `logged` marks
+def private gd_compare(parse : function<(var p : Parser) : int>; g : TextGrammar; t : LalrTables;
+                       logged : array<bool>; src : string) : tuple<driver : string; tables : string> {
+    gd_log |> clear()
+    gd_state = -1
+    gd_term = -1
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let driver = p.failed ? "{gd_log} refused {gd_term} in {gd_state}" : "{gd_log} accepted {v}"
+    let res <- lr_parse(t, gd_terms(g, src))
+    let prods <- [for (r in res.reductions); r - 1; where logged[r - 1]]
+    let tables = res.ok ? "{prods} accepted {v}" : "{prods} refused {res.token} in {res.state}"
+    return (driver = driver, tables = tables)
+}
+
+//! the inputs the `gd_*` grammars run against `lr_parse`
+def private gd_inputs() : array<string> => <- ["1", "1 + 2", "(1 + 2) + 3", "1 < 2", "1 < 2 < 3",
+    "1 + 2 < 3 + 4", "- - 1", "/ /", "/ 5 /", "/ 5", "1 +", "", ")", "1 2", "1 * 2", "1 @", "# 1",
+    "1 + #", "(1", "1 )", "1 < 2 )", "((1))", "/ / + 1", "- / /", "1 < (2 < 3)", "* 1", "(1 < 2) < 3"]
+
+[test(description = "the generated driver's loop head and lr_parse's lr_action / lr_no_read_action are one rule: over the same tables the driver reduces by the same productions in the same order and accepts, or refuses the same terminal in the same state, as lr_parse - default reductions under most, consistent and accepting, an empty cell of a state with a default, a nonassoc cell, unknown, negative and out-of-range token kinds, the end of input, a unit ladder whose unit rules have no action")]
+def test_driver_matches_lr_parse(t : T?) {
+    let g <- gd_grammar()
+    t |> equal(g.err, "")
+    let every <- [for (_ in range(10)); true]
+    let modes <- [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting]
+    let parsers <- [@@gd_most, @@gd_consistent, @@gd_accepting]
+    for (mode, parse in modes, parsers) {
+        let res <- resolve_precedence(build_lalr(g.builder, g.root, mode), g.builder)
+        if (mode == DefaultReduction.most) {
+            var inscope items <- [for (s in range(res.tables.nstates)); [for (it in state_items(res.tables, s)); describe_item(res.tables, it)]]
+            t |> equal(items, gd_items)
+        }
+        for (src in gd_inputs()) {
+            let got = gd_compare(parse, g, res.tables, every, src)
+            t |> equal(got.driver, got.tables, "{mode} '{src}'")
+        }
+    }
+    let u <- gd_units_grammar()
+    t |> equal(u.err, "")
+    let ures <- resolve_precedence(build_lalr(u.builder, u.root), u.builder)
+    let acts <- [true, true, false, true, false, true, true, true]
+    for (src in gd_inputs()) {
+        let got = gd_compare(@@gd_units, u, ures.tables, acts, src)
+        t |> equal(got.driver, got.tables, "units '{src}'")
+    }
+}
+
+[test(description = "on_error: at a refusal of the reduce bound the record's takes_end is false without a walk - the cycle A ::= B ::= A refuses the end of input at the bound, the hook is handed bound and not takes_end")]
+def test_takes_end_at_bound(t : T?) {
+    oe_mode = "loop"
+    oe_calls = 0
+    oe_bound = false
+    oe_takes_end = true
+    var p : Parser
+    parser_open(p, "x")
+    t |> equal(oe_loop(p), 0)
+    t |> equal(oe_calls, 1)
+    t |> success(oe_bound, "the bound refused the token")
+    t |> success(!oe_takes_end, "takes_end is false at the bound")
+}
+
+[test(description = "the rules of a unit class share one value stack: the parse context of the action-less ladder holds four value stacks fewer than the same ladder with a pass-on action on every unit rule")]
+def test_unit_class_one_stack(t : T?) {
+    let free = typeinfo sizeof(make_uc_free_stacks(0))
+    let moved = typeinfo sizeof(make_uc_moved_stacks(0))
+    t |> equal(moved - free, 4 * typeinfo sizeof(type<array<int>>))
+}
+
+//! a module of two `[bison]` grammars over `Tok`: `uf`, a ladder with the action-less unit rule
+//! `e: t` (table production 3), and `ch`, a chain of `n` productions each the unit production of the
+//! one before with an action
+def private dispatch_module(n : int) : string {
+    let chain = join([for (k in range(1, n)); "    rule(\"n{k}\", \"n{k - 1}\") <| $(a : int) => a\n"], "")
+    return ("options gen2\noptions remove_unused_symbols = false\nrequire strings\nrequire flex/flex_macro\nrequire bison/bison_macro\n{TOK_ENUM}"
+        + "[flex]\ndef lx(var lx : FlexLexer) : bool \{\n    rule(\"[0-9]+\") \{\n        lx |> emit(256)\n    \}\n"
+        + "    rule(\"[+()]\") \{\n        lx |> emit(first_character(text(lx)))\n    \}\n\}\n"
+        + "[bison(tokens = Tok, lexer = lx)]\ndef uf(var p : Parser) : int \{\n"
+        + "    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"e\", \"e '+' t\") <| $(a, b : int) => a + b\n"
+        + "    rule(\"e\", \"t\")\n    rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + "    rule(\"t\", \"'(' e ')'\") <| $(a : int) => a\n\}\n"
+        + "[bison(tokens = Tok, lexer = lx)]\ndef ch(var p : Parser) : int \{\n"
+        + "    rule(\"n0\", \"NUM\") <| $(n : FlexToken) => 0\n{chain}    root(\"n{n - 1}\")\n\}\n")
+}
+
+//! the reduce dispatch of a driver body: per table production, the `bison`prod` tests a reduce by it
+//! takes before its arm, and the arm's text
+struct private ArmWalk {
+    tests : table<int; int>
+    text : table<int; string>
+}
+
+//! `e` as a test of `bison`prod`: x 1 for `==`, 2 for `<`, 0 for any other expression; y the constant
+def private prod_test(e : Expression?) : int2 {
+    return int2(0) if (!(e is ExprOp2))
+    let op = e as ExprOp2
+    return int2(0) if (!(op.left is ExprVar) || !(op.right is ExprConstInt) || (op.left as ExprVar).name != "bison`prod")
+    return int2(op.op == "==" ? 1 : 2, (op.right as ExprConstInt).value)
+}
+
+//! the `if` an `else` holds alone, or null
+def private else_if(e : Expression?) : ExprIfThenElse const? {
+    return null if (e == null)
+    return e as ExprIfThenElse if (e is ExprIfThenElse)
+    return null if (!(e is ExprBlock))
+    let blk = e as ExprBlock
+    return null if (length(blk.list) != 1 || !(blk.list[0] is ExprIfThenElse))
+    return blk.list[0] as ExprIfThenElse
+}
+
+//! walks the blocks, loops and branches of `e`, `tests` the `bison`prod` tests on the path so far: an
+//! arm's `else` and the statements after it in its block are reached past its test; an `else if`
+//! chain is walked in a loop, however long
+def private arm_walk(e : Expression?; tests : int; var w : ArmWalk) {
+    return if (e == null)
+    if (e is ExprWhile) {
+        arm_walk((e as ExprWhile).body, tests, w)
+    } elif (e is ExprIfThenElse) {
+        var ite : ExprIfThenElse const? = e as ExprIfThenElse
+        var n = tests
+        while (ite != null) {
+            let pt = prod_test(ite.cond)
+            n += pt.x != 0 ? 1 : 0
+            if (pt.x == 1) {
+                w.tests |> insert(pt.y, n)
+                w.text |> insert(pt.y, describe(ite.if_true))
+            } else {
+                arm_walk(ite.if_true, n, w)
+            }
+            let next = else_if(ite.if_false)
+            arm_walk(ite.if_false, n, w) if (next == null)
+            ite = next
+        }
+    } elif (e is ExprBlock) {
+        var n = tests
+        for (s in (e as ExprBlock).list) {
+            arm_walk(s, n, w)
+            n += s is ExprIfThenElse && prod_test((s as ExprIfThenElse).cond).x != 0 ? 1 : 0
+        }
+    }
+}
+
+//! the dispatch of the driver `func` of `dispatch_module(n)`, and the whole body's text
+def private walk_driver(n : int; func : string) : tuple<walk : ArmWalk; text : string; issues : string> {
+    var w : ArmWalk
+    var text = ""
+    let issues = compiled_body("dispatch.das", dispatch_module(n), "{func}_with") $(body) {
+        arm_walk(body, 0, w)
+        text = describe(body)
+    }
+    return <- (walk <- w, text = text, issues = issues)
+}
+
+[test(description = "the reduce dispatch is a search tree: in a chain of 300 productions every production's arm is reached after at most 18 tests of the production - 2 log2 of the count - where a chain of arms takes up to 300")]
+def test_dispatch_is_a_tree(t : T?) {
+    let got <- walk_driver(300, "ch")
+    t |> equal(got.issues, "")
+    t |> equal(length(got.walk.tests), 300)
+    var most = 0
+    for (n in values(got.walk.tests)) {
+        most = max(most, n)
+    }
+    t |> success(most <= 18, "{most} tests to reach an arm")
+}
+
+[test(description = "the arm of an action-less unit production moves no value - it names no value stack, pops and pushes nothing - while the arm of a production with an action pops and pushes")]
+def test_unit_arm_moves_nothing(t : T?) {
+    let got <- walk_driver(2, "uf")
+    t |> equal(got.issues, "")
+    let unit = got.walk.text?[3] ?? "missing"
+    let sum = got.walk.text?[2] ?? "missing"
+    t |> success(find(sum, "bison`v`") >= 0, sum)
+    t |> success(find(unit, "bison`v`") < 0 && find(unit, "pop") < 0 && find(unit, "emplace") < 0, unit)
+}
+
+[test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
+def test_loop_head_inline(t : T?) {
+    let got <- walk_driver(2, "uf")
+    t |> equal(got.issues, "")
+    t |> success(find(got.text, "uf`bison`defaulted") >= 0, "the head reads the defaulted row")
+    for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
+        t |> success(find(got.text, helper) < 0, "the body calls {helper}")
+    }
+}
+
+[test(description = "a unit class whose rules' types disagree fails the compile with the check's message alone: no error inside the generated driver at another rule's site")]
+def test_unit_class_type_mismatch(t : T?) {
+    let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"
+        + "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\")\n    root(\"top\")\n")
+    let issues = compile_issues("mism.das", grammar_module(body))
+    t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
+    t |> has_issue(issues, "mism.das:18:")
+    t |> equal(count(issues, "error["), 1, issues)
 }

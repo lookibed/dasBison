@@ -38,11 +38,14 @@ the reduce chains from the stack, is a defect** (`ARCHITECTURE.md#driver`).
 `set_default_reductions` without calling it again is a defect** - `defred` and `defaulted` go out
 of step with the rows, and a sentence parses to another tree (`ARCHITECTURE.md#default-reductions`).
 
-**A diff that makes a driver holding no token choose between a reduce and a read other than
-through `lr_no_read_action`, or take a default reduction on a token it holds other than through
-`lr_action`, is a defect** - a default taken elsewhere parses a sentence to another tree, a read
+**The rules by which a driver holding no token chooses between a reduce and a read, and takes a
+default reduction on a token it holds, have exactly two spellings: `lr_no_read_action` and
+`lr_action` in `bison/lalr.das`, and the loop head `make_look` generates. A diff that changes one
+spelling without the other, that adds a third, or that weakens `test_driver_matches_lr_parse`,
+which holds the generated driver's reductions, accept and refusal to `lr_parse`'s over the same
+tables, is a defect** - a default taken elsewhere parses a sentence to another tree, a read
 decided elsewhere runs actions at another point of the lexer's input
-(`ARCHITECTURE.md#default-reductions`).
+(`ARCHITECTURE.md#default-reductions`, `ARCHITECTURE_MACRO.md#macro-driver`).
 
 **A diff that makes `build_lalr` or anything it calls choose between the actions of a cell by
 precedence, associativity or a default is a defect** - resolution is the precedence layer's, over
@@ -73,7 +76,9 @@ two names one token kind, without a compile error at the rule's line is a defect
 
 **A diff that lets two actions of one rule return different types, or a production pass on a
 value of another type than its rule's, compile without an error at the rule's line is a defect** -
-the value stacks are typed by each rule's first action (`ARCHITECTURE_MACRO.md#values`).
+a value stack is typed by the first action of its class's least rule, and the rules a unit reduce
+joins share it, so only the checks of action types tell a mismatch
+(`ARCHITECTURE_MACRO.md#values`, `ARCHITECTURE_STACKS.md#unit-reduce`).
 
 **A diff that makes the generated driver pass an action's arguments as calls in the argument list,
 rather than as locals popped last symbol first, is a defect** - argument evaluation order is not
