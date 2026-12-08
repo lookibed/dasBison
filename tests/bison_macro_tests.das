@@ -3574,3 +3574,13 @@ def test_loop_head_inline(t : T?) {
         t |> success(find(got.text, helper) < 0, "the body calls {helper}")
     }
 }
+
+[test(description = "a unit class whose rules' types disagree fails the compile with the check's message alone: no error inside the generated driver at another rule's site")]
+def test_unit_class_type_mismatch(t : T?) {
+    let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"
+        + "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\")\n    root(\"top\")\n")
+    let issues = compile_issues("mism.das", grammar_module(body))
+    t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
+    t |> has_issue(issues, "mism.das:18:")
+    t |> equal(count(issues, "error["), 1, issues)
+}

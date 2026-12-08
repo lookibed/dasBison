@@ -587,11 +587,16 @@ def private make_stash(spec : BisonSpec) : array<ExpressionPtr> {
     return <- out
 }
 
-//! the type checks a typed stack cannot make itself readable: every action of a rule returns the
-//! type of its first, a pass-through passes a value of the rule's type
-def private make_type_checks(spec : BisonSpec; g : TextGrammar;
-                             vals : BisonValues) : array<ExpressionPtr> {
-    var out : array<ExpressionPtr>
+//! the type checks a typed stack cannot make itself readable, and their conjunction
+struct private TypeChecks {
+    asserts : array<ExpressionPtr>
+    agree : ExpressionPtr           //!< every check's condition, `&&`-joined; null with no check
+}
+
+//! the type checks: every action of a rule returns the type of its first, a pass-through passes a
+//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`)
+def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues) : TypeChecks {
+    var out : TypeChecks
     let none : array<string>
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
@@ -599,21 +604,26 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar;
         continue if (k < 0 || k == i)
         let at = rl.site.at
         var theirs = action_call(spec, k, none, true, at, null)
+        var cond : ExpressionPtr
+        var msg = ""
         if (rl.action != null) {
             var mine = action_call(spec, i, none, true, at, null)
-            let msg = "[bison] {rule_name(spec, i)}: the action returns another type than the one of {rule_name(spec, k)}"
-            out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+            msg = "[bison] {rule_name(spec, i)}: the action returns another type than the one of {rule_name(spec, k)}"
+            cond = qmacro(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($e(theirs)))
         } else {
             let s = g.builder.prods[i].rhs[vals.values[i][0]]
-            let msg = "[bison] {rule_name(spec, i)}: the value passed on is not of the type of {rule_name(spec, k)}"
+            msg = "[bison] {rule_name(spec, i)}: the value passed on is not of the type of {rule_name(spec, k)}"
             if (sym_is_rule(s)) {
                 var from = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, null)
-                out |> push <| qmacro(static_assert(typeinfo stripped_typename($e(from)) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+                cond = qmacro(typeinfo stripped_typename($e(from)) == typeinfo stripped_typename($e(theirs)))
             } else {
-                out |> push <| qmacro(static_assert(typeinfo stripped_typename(bison`toks[0]) == typeinfo stripped_typename($e(theirs)), $v(msg)))
+                cond = qmacro(typeinfo stripped_typename(bison`toks[0]) == typeinfo stripped_typename($e(theirs)))
             }
         }
-        out[length(out) - 1].at = at
+        var check = qmacro(static_assert($e(cond), $v(msg)))
+        check.at = at
+        out.asserts |> push(check)
+        out.agree = out.agree == null ? cond : qmacro($e(out.agree) && $e(cond))
     }
     return <- out
 }
@@ -1076,6 +1086,19 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
     }
 }
 
+//! the driver's run, under a `static_if` on the type checks' conjunction when there are checks, so a
+//! class whose types disagree is reported by its check alone (`ARCHITECTURE_STACKS.md#unit-reduce`)
+def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>) : array<ExpressionPtr> {
+    return <- run if (checks.agree == null)
+    return <- qmacro_block_to_array() {
+        static_if ($e(checks.agree)) {
+            $b(run)
+        } else {
+            return <- bison`none
+        }
+    }
+}
+
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
@@ -1151,8 +1174,8 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var blk = new ExprBlock(at = at)
     blk.list |> append_all(head)
     blk.list |> append_all(stacks)
-    blk.list |> append_all(checks)
-    blk.list |> append_all(run)
+    blk.list |> append_all(checks.asserts)
+    blk.list |> append_all(gated_run(checks, run))
     var body : ExpressionPtr = blk
     force_generated(body, true)
     return body
