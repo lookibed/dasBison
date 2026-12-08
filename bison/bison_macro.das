@@ -713,12 +713,17 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
         }
     }
     var then_blk = ((arm as ExprBlock).list[0] as ExprIfThenElse).if_true as ExprBlock
-    for (part in [values, refusal, tail]) {
-        for (e in part) {
-            then_blk.list |> push(e)
-        }
-    }
+    then_blk.list |> append_all(values)
+    then_blk.list |> append_all(refusal)
+    then_blk.list |> append_all(tail)
     return arm
+}
+
+//! appends the expressions of `part` to the end of `list`, in order
+def private append_all(var list : dasvector`ptr`Expression; part : array<ExpressionPtr>) {
+    for (e in part) {
+        list |> push(e)
+    }
 }
 
 //! every production's reduce arm, in the dispatch tree `arm_tree` builds
@@ -1143,12 +1148,12 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             $b(arms)
         }
     }
-    var body : ExpressionPtr = new ExprBlock(at = at)
-    for (part in [head, stacks, checks, run]) {
-        for (e in part) {
-            (body as ExprBlock).list |> push(e)
-        }
-    }
+    var blk = new ExprBlock(at = at)
+    blk.list |> append_all(head)
+    blk.list |> append_all(stacks)
+    blk.list |> append_all(checks)
+    blk.list |> append_all(run)
+    var body : ExpressionPtr = blk
     force_generated(body, true)
     return body
 }
