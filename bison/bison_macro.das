@@ -663,6 +663,30 @@ def private make_arm(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i, n
     return arm
 }
 
+//! the most arms a leaf of the dispatch tree tests one after another
+let private ARM_LEAF = 4
+
+//! the reduce arms `arms[lo .. hi)` - table productions `lo + 1 .. hi` - as a binary search on the
+//! production: a test of `bison`prod` against the middle splits a range past `ARM_LEAF` arms, a
+//! leaf is the arms' own chain, so a reduce takes O(log n) tests
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private arm_tree(var arms : array<ExpressionPtr>; lo, hi : int) : array<ExpressionPtr> {
+    if (hi - lo <= ARM_LEAF) {
+        return <- [for (i in range(lo, hi)); arms[i]]
+    }
+    let mid = (lo + hi) / 2
+    var below <- arm_tree(arms, lo, mid)
+    var above <- arm_tree(arms, mid, hi)
+    let tmid = mid + 1
+    return <- qmacro_block_to_array() {
+        if (bison`prod < $v(tmid)) {
+            $b(below)
+        } else {
+            $b(above)
+        }
+    }
+}
+
 //! the check after production `i`'s action when the action calls `bison_refuse`: the parse stops
 //! with the action's text at its position; empty for an action that does not refuse
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
@@ -917,7 +941,8 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var checks <- make_type_checks(spec, g, vals)
     var positions <- make_positions(spec)
     let retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof, spec.positions)
-    var arms <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
+    var arm_chain <- [for (i in range(length(spec.rules))); make_arm(spec, g, vals, i, t.nrules, t.eof, g_goto, retag)]
+    var arms <- arm_tree(arm_chain, 0, length(arm_chain))
     var rtype <- clone_type(result_type)
     var read <- make_read(spec, lexer, g_kind_terms, t.eof)
     var refused <- make_refused(spec, t, g_names, g_kind_terms)

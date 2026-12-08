@@ -128,12 +128,16 @@ lexer: a token's kind goes through the kind map to its terminal, the lexer's
 `false` becomes the `<end>` terminal, or a lexer error. It then takes the action through
 `bison_action` - `lr_action` over the emitted tables, the cell's action or the state's default
 reduce: a shift pushes the state and the token and drops the lookahead; accept pops the root's
-value and returns it; a reduce dispatches on the production by a chain of `if (prod == k) { ... continue }`, one arm per
-production, which pops the right-hand side's states and values (into locals, last symbol first,
-so the arguments never depend on evaluation order), calls the action function, pushes its result
-on the rule's stack and the goto state on the state stack. An if chain keeps every arm an
-ordinary block the interpreter and LLVM both take as written; the arms are as many as the
-grammar's productions. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
+value and returns it; a reduce dispatches on the production to its arm, one per production,
+which pops the right-hand side's states and values (into locals, last symbol first, so the
+arguments never depend on evaluation order), calls the action function, pushes its result on the
+rule's stack and the goto state on the state stack. The arms, as many as the grammar's
+productions, sit in a binary search on the production (`arm_tree`): an `if (prod < m)` splits a
+range of more than four arms at its middle, and a range of at most four is a chain of
+`if (prod == k) { ... continue }`. A reduce takes about log2 of the production count tests in
+the interpreter, which runs an if chain test by test, where a flat chain would take half the
+count on average; every arm stays an ordinary block the interpreter and LLVM both take as
+written, and the arms, their order of effects and the tables are those of the flat chain. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
 at the bound the driver reads a token if it holds none, so the refusal names one and its expected
 set, as `lr_parse` does.
 
