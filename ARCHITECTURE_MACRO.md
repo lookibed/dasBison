@@ -130,8 +130,9 @@ terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
 `lr_action`'s rule. Both rules are written into the loop rather than called: the loop runs them on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
-most for under split JIT code generation; `lr_action` and `lr_no_read_action` stay the one
-statement of the rules for `lr_parse` and the refusal's substitution test. A shift writes the
+most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for
+`lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
+loop's run to `lr_parse`'s over the same tables. A shift writes the
 state and pushes the token and drops the lookahead; accept pops the root's value and returns it; a
 reduce saves the read-time states its cut removes, then dispatches on the production to its arm,
 one per production, which pops the right-hand side's values (into locals, last symbol first, so

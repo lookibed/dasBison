@@ -3276,3 +3276,177 @@ def test_dispatch_every_production(t : T?) {
     }
     t |> success(order, "{dt_log}")
 }
+
+var private gd_log : array<int>
+var private gd_state = -1
+var private gd_term = -1
+
+//! production `k`'s action of the `gd_*` grammars: logs `k`, passes the value on
+def gd_seen(k, v : int) : int {
+    gd_log |> push(k)
+    return v
+}
+
+//! the on_error hook of the `gd_*` grammars: the refused terminal and the top state now, the
+//! default message
+[unused_argument(p, expected)]
+def gd_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    gd_state = r.states[length(r.states) - 1]
+    gd_term = r.term
+    return BisonAnswer()
+}
+
+// every rule carries an action that logs its production: a non-associative `<` (cells `no_default`
+// holds), a left `+`, an empty rule, a unit rule
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, state_items = "gd_items")]
+def gd_most(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, default_reduction = "consistent")]
+def gd_consistent(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, default_reduction = "accepting")]
+def gd_accepting(var p : Parser) : int {
+    prec_nonassoc("<")
+    prec_left("+")
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '<' e") <| $(a, b : int) => gd_seen(1, a < b ? 1 : 0)
+    rule("e", "e '+' e") <| $(a, b : int) => gd_seen(2, a + b)
+    rule("e", "'(' e ')'") <| $(a : int) => gd_seen(3, a)
+    rule("e", "t") <| $(a : int) => gd_seen(4, a)
+    rule("e", "'/' opt '/'") <| $(a : int) => gd_seen(5, a)
+    rule("t", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("t", "'-' t") <| $(a : int) => gd_seen(7, -a)
+    rule("opt", "") <| $() => gd_seen(8, 0)
+    rule("opt", "NUM") <| $(n : FlexToken) => gd_seen(9, to_int(text(p.lexer, n)))
+    root("top")
+}
+
+//! the `gd_*` grammar as text rules, for `lr_parse` over the same tables
+def private gd_grammar() : TextGrammar {
+    let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '<' e"),
+                  TextRule(lhs = "e", rhs = "e '+' e"), TextRule(lhs = "e", rhs = "'(' e ')'"),
+                  TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "e", rhs = "'/' opt '/'"),
+                  TextRule(lhs = "t", rhs = "NUM"), TextRule(lhs = "t", rhs = "'-' t"),
+                  TextRule(lhs = "opt", rhs = ""), TextRule(lhs = "opt", rhs = "NUM")]
+    let precs <- [TextPrec(assoc = PrecAssoc.nonassoc, names <- ["<"]),
+                  TextPrec(assoc = PrecAssoc.left, names <- ["+"])]
+    return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
+}
+
+// a unit ladder with no action on its unit rules and a logging action on every other
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook)]
+def gd_units(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '+' t") <| $(a, b : int) => gd_seen(1, a + b)
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => gd_seen(3, a * b)
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => gd_seen(5, a)
+    rule("u", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("u", "'-' u") <| $(a : int) => gd_seen(7, -a)
+    root("top")
+}
+
+//! the `gd_units` grammar as text rules
+def private gd_units_grammar() : TextGrammar {
+    let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '+' t"),
+                  TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "t", rhs = "t '*' u"),
+                  TextRule(lhs = "t", rhs = "u"),
+                  TextRule(lhs = "u", rhs = "'(' e ')'"), TextRule(lhs = "u", rhs = "NUM"),
+                  TextRule(lhs = "u", rhs = "'-' u")]
+    let precs : array<TextPrec>
+    return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
+}
+
+//! the terminals `calc_lex` reads from `src` through the kinds of `g`, -2 for a kind it does not know
+def private gd_terms(g : TextGrammar; src : string) : array<int> {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    var out : array<int>
+    while (calc_lex(p.lexer)) {
+        let k = p.lexer.tok.kind
+        out |> push(k >= 0 ? find_index(g.term_kinds, k) : -1)
+    }
+    for (x in out) {
+        x = x < 0 ? -2 : x
+    }
+    return <- out
+}
+
+//! the driver's observable run of `parse` over `src` - the logged productions, accept or the
+//! refused terminal and top state - against `lr_parse` over `t`, keeping the reductions `logged` marks
+def private gd_compare(parse : function<(var p : Parser) : int>; g : TextGrammar; t : LalrTables;
+                       logged : array<bool>; src : string) : tuple<driver : string; tables : string> {
+    gd_log |> clear()
+    gd_state = -1
+    gd_term = -1
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let driver = p.failed ? "{gd_log} refused {gd_term} in {gd_state}" : "{gd_log} accepted {v}"
+    let res <- lr_parse(t, gd_terms(g, src))
+    let prods <- [for (r in res.reductions); r - 1; where logged[r - 1]]
+    let tables = res.ok ? "{prods} accepted {v}" : "{prods} refused {res.token} in {res.state}"
+    return (driver = driver, tables = tables)
+}
+
+//! the inputs the `gd_*` grammars run against `lr_parse`
+def private gd_inputs() : array<string> => <- ["1", "1 + 2", "(1 + 2) + 3", "1 < 2", "1 < 2 < 3",
+    "1 + 2 < 3 + 4", "- - 1", "/ /", "/ 5 /", "/ 5", "1 +", "", ")", "1 2", "1 * 2", "1 @", "# 1",
+    "1 + #", "(1", "1 )", "1 < 2 )", "((1))", "/ / + 1", "- / /", "1 < (2 < 3)", "* 1", "(1 < 2) < 3"]
+
+[test(description = "the generated driver's loop head and lr_parse's lr_action / lr_no_read_action are one rule: over the same tables the driver reduces by the same productions in the same order and accepts, or refuses the same terminal in the same state, as lr_parse - default reductions under most, consistent and accepting, an empty cell of a state with a default, a nonassoc cell, unknown, negative and out-of-range token kinds, the end of input, a unit ladder whose unit rules have no action")]
+def test_driver_matches_lr_parse(t : T?) {
+    let g <- gd_grammar()
+    t |> equal(g.err, "")
+    let every <- [for (_ in range(10)); true]
+    let modes <- [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting]
+    let parsers <- [@@gd_most, @@gd_consistent, @@gd_accepting]
+    for (mode, parse in modes, parsers) {
+        let res <- resolve_precedence(build_lalr(g.builder, g.root, mode), g.builder)
+        if (mode == DefaultReduction.most) {
+            var inscope items <- [for (s in range(res.tables.nstates)); [for (it in state_items(res.tables, s)); describe_item(res.tables, it)]]
+            t |> equal(items, gd_items)
+        }
+        for (src in gd_inputs()) {
+            let got = gd_compare(parse, g, res.tables, every, src)
+            t |> equal(got.driver, got.tables, "{mode} '{src}'")
+        }
+    }
+    let u <- gd_units_grammar()
+    t |> equal(u.err, "")
+    let ures <- resolve_precedence(build_lalr(u.builder, u.root), u.builder)
+    let acts <- [true, true, false, true, false, true, true, true]
+    for (src in gd_inputs()) {
+        let got = gd_compare(@@gd_units, u, ures.tables, acts, src)
+        t |> equal(got.driver, got.tables, "units '{src}'")
+    }
+}
