@@ -140,6 +140,7 @@ struct BisonRefusal {
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
     read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty without the position stack
+    takes_end : bool                //!< the end of input is in the expected set: a reduce chain from `read_states` accepts it
 }
 
 //! The position (line, col) of the symbol at `depth` of the read-time stack, 0 the top - the symbol
@@ -161,16 +162,21 @@ struct BisonAnswer {
     end_input : bool                //!< take the end of input in place of the refused token, which stays unread
 }
 
-//! The refusal the `on_error` hook is handed.
+//! The refusal the `on_error` hook is handed, over the emitted tables (`action`, `goto_nt`, the
+//! left-hand side and length per production, the table sizes); of the expected set it holds only
+//! whether the end of input is in it.
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def bison_refusal(p : auto; names : array<string>; term, eof : int; bound : bool;
-                  states : array<int>; low : int; saved : array<int>; read_at : array<int2>) : BisonRefusal {
+                  states : array<int>; low : int; saved : array<int>; read_at : array<int2>;
+                  action, goto_nt, lhs, len : array<int>; nterms, nrules : int) : BisonRefusal {
     let at_end = term == eof
-    return <- BisonRefusal(term = term, eof = eof, name = bison_term_name(p, names, term),
-                           line = at_end ? p.lexer.line : p.lexer.tok.line,
-                           col = at_end ? p.lexer.col : p.lexer.tok.col, bound = bound,
-                           read_states <- lr_stack_at_read(states, low, saved),
-                           states := states, names := names, read_positions := read_at)
+    var r <- BisonRefusal(term = term, eof = eof, name = bison_term_name(p, names, term),
+                          line = at_end ? p.lexer.line : p.lexer.tok.line,
+                          col = at_end ? p.lexer.col : p.lexer.tok.col, bound = bound,
+                          read_states <- lr_stack_at_read(states, low, saved),
+                          states := states, names := names, read_positions := read_at)
+    r.takes_end = lr_takes(action, goto_nt, lhs, len, nterms, nrules, r.read_states, eof)
+    return <- r
 }
 
 //! The terminal the hook's answer substitutes for the refused token: `eof` for the end of input,

@@ -811,7 +811,9 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
         let bison`bound = bison`act != 0
         var bison`ans = $c(hook)($i(p), bison_refusal($i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
-                                                     bison`states, bison`low, bison`saved, $e(read_at)),
+                                                     bison`states, bison`low, bison`saved, $e(read_at),
+                                                     $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
+                                                     $v(t.nterms), $v(t.nrules)),
                                   $() : array<int> {
             return <- bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                      bison`states, bison`low, bison`saved)
