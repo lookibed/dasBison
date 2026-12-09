@@ -2967,6 +2967,18 @@ def ebr_plain(var p : Parser) : string {
     root("S")
 }
 
+// `ebr_plain` with end_before and the `lz_hook`
+[bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook, end_before = true)]
+def ebr_hooked(var p : Parser) : string {
+    rule("S", "A 'x'") <| $(a : string) => "Ax"
+    rule("S", "A 'z'") <| $(a : string) => "Az"
+    rule("S", "'y'") <| $() => "y"
+    rule("S", "B") <| $(b : string) => "B"
+    rule("A", "'a'") <| $() => "a"
+    rule("B", "'a'") <| $() => "a"
+    root("S")
+}
+
 // `ebr_plain` with the `lz_hook` alone
 [bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook)]
 def ebr_old(var p : Parser) : string {
@@ -2979,11 +2991,13 @@ def ebr_old(var p : Parser) : string {
     root("S")
 }
 
-[test(description = "end_before = true when the end of input is taken from the stack the token was read on but not from the top the driver reached: the default message at the token, the hook path's text; one refusal; accepted input through the same grammar keeps its values; a good parse after the failure allocates nothing")]
+[test(description = "end_before = true when the end of input is taken from the stack the token was read on but not from the top the driver reached: the default message at the token, the hook path's text, the hook not called - as a hook answering end_input on takes_end would end it; one refusal; accepted input through the same grammar keeps its values; a good parse after the failure allocates nothing")]
 def test_end_before_refused_at_top(t : T?) {
     let want = "calc.txt:1:3: unexpected 'y', expected one of: 'x', 'z', end of input"
     t |> equal(eb_run(@@ebr_plain, "takes", "a y"), "{want} false y | ")
     t |> equal(eb_run(@@ebr_old, "takes", "a y"), "{want} false y | ")
+    t |> equal(eb_run(@@ebr_hooked, "trace", "a y"), "{want} false y | ")
+    t |> equal(eb_run(@@ebr_old, "trace", "a y"), "{want} false y | 'y' true")
     var ctx <- make_ebr_plain_stacks(0)
     var p : Parser
     for (src in ["a x", "a"]) {
