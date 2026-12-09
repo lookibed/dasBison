@@ -1138,6 +1138,35 @@ def private make_refusal_at(positions : bool) : array<ExpressionPtr> {
     }
 }
 
+//! the refusal of a parse that took a terminal in the held token's place - a hook's answer or
+//! `end_before`'s end of input: the token's kind restored, the default message at the token, read
+//! from the stack it was read on; empty for a grammar that takes no terminal in a token's place
+[arch(at="../ARCHITECTURE_ERRORS.md#end-before")]
+def private make_restore(spec : BisonSpec; t : LalrTables; g_names : string) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (empty(spec.on_error) && !spec.end_before)
+    let p = spec.param
+    let f = spec.tables
+    let g_action = "{f}`bison`action"
+    let g_goto = "{f}`bison`goto"
+    let g_lhs = "{f}`bison`lhs"
+    let g_len = "{f}`bison`len"
+    let g_kind_names = "{f}`bison`kind_names"
+    var release <- make_release()
+    return <- qmacro_block_to_array() {
+        if (bison`subbed) {
+            $i(p).lexer.tok.kind = bison`orig_kind
+            bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
+                           bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`orig,
+                                              bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
+                                                             $v(t.nterms), $v(t.nrules),
+                                                             bison`states, bison`low, bison`saved, bison`nsaved)))
+            $b(release)
+            return <- bison`none
+        }
+    }
+}
+
 //! the driver's refusal of the held token: the default message, or with an `on_error` hook the
 //! hook's answer - its text and position, or a terminal taken in place of the token
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
@@ -1152,8 +1181,10 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     let g_no_default = "{f}`bison`no_default"
     let g_kind_names = "{f}`bison`kind_names"
     var release <- make_release()
+    var restore <- make_restore(spec, t, g_names)
     if (empty(spec.on_error)) {
         return <- qmacro_block_to_array() {
+            $b(restore)
             bison_syntax_error($i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof),
                                bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
                                               $v(t.nterms), $v(t.nrules),
@@ -1165,16 +1196,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     let hook = spec.on_error
     var read_at <- make_refusal_at(spec.hook_positions)
     return <- qmacro_block_to_array() {
-        if (bison`subbed) {
-            $i(p).lexer.tok.kind = bison`orig_kind
-            bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
-                           bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`orig,
-                                              bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                             $v(t.nterms), $v(t.nrules),
-                                                             bison`states, bison`low, bison`saved, bison`nsaved)))
-            $b(release)
-            return <- bison`none
-        }
+        $b(restore)
         let bison`bound = bison`act != 0
         bison_refusal(bison`refusal, $i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof), bison`bound,
                       bison`states, bison`sp, bison`low, bison`saved, bison`nsaved,
@@ -1227,7 +1249,7 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
     let g_names = "{f}`bison`names"
     let g_kind_names = "{f}`bison`kind_names"
     var release <- make_release()
-    var ends <- tick(spec, BisonCount.ends_before)
+    var ends <- end_mark(spec)
     return <- qmacro_block_to_array() {
         if (bison`act == 0 && !bison`subbed && bison`term != $v(t.eof)
                 && bison_takes_end($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
@@ -1279,11 +1301,32 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))
 }
 
+//! with `end_before = true` and counters, the mark of a parse that took the end of input before a
+//! token: the accept counts it in `ends_before`, a refusal after it does not; none otherwise
+def private end_mark(spec : BisonSpec) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.end_before || !spec.counters)
+    return <- qmacro_block_to_array() {
+        bison`ended = true
+    }
+}
+
+//! the end mark's local, false at a parse's start; none without the mark
+def private end_decl(spec : BisonSpec) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.end_before || !spec.counters)
+    return <- qmacro_block_to_array() {
+        var bison`ended = false
+    }
+}
+
 //! with an `on_error` hook, a substitution's code: a shift ends it, an end-of-input one that reaches
-//! the accept leaves the token pending
+//! the accept leaves the token pending; with `end_before = true` and counters, the end mark's local
+//! and its count at the accept
 struct private SubstitutionCode {
     shift : array<ExpressionPtr>
     accept : array<ExpressionPtr>
+    decl : array<ExpressionPtr>
 }
 
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
@@ -1297,7 +1340,15 @@ def private make_substitution(spec : BisonSpec) : SubstitutionCode {
     var accept <- qmacro_block_to_array() {
         $i(p).pending = bison`subbed
     }
-    return <- SubstitutionCode(shift <- shift, accept <- accept)
+    if (!empty(end_mark(spec))) {
+        var ends <- tick(spec, BisonCount.ends_before)
+        accept |> push_from <| qmacro_block_to_array() {
+            if (bison`ended) {
+                $b(ends)
+            }
+        }
+    }
+    return <- SubstitutionCode(shift <- shift, accept <- accept, decl <- end_decl(spec))
 }
 
 //! a parse's start on a parser whose last parse left the lexer's token pending: that token is held,
@@ -1521,6 +1572,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     }
     var blk = new ExprBlock(at = at)
     blk.list |> append_all(head)
+    blk.list |> append_all(subst.decl)
     blk.list |> append_all(stacks)
     blk.list |> append_all(checks.asserts)
     blk.list |> append_all(gated_run(checks, run))

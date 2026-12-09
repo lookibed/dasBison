@@ -1965,7 +1965,7 @@ def oe_quiet(var p : Parser) : string {
     root("expr")
 }
 
-[test(description = "positions = false: a hook that reads no position gets none - the driver keeps the position stack its refusing action reads but no read-time positions, and the action's refusal, the values, the hook's other facts and the substitutions are those of the grammar without the argument")]
+[test(description = "positions = false: a hook that reads no position gets none, and one that reads them anyway gets an empty read_positions and -1,-1 from bison_position_at - the driver keeps the position stack its refusing action reads but no read-time positions, and the action's refusal, the values, the hook's other facts and the substitutions are those of the grammar without the argument")]
 def test_positions_only_where_read(t : T?) {
     for (mode in ["", "end", "plus", "stacks", "expected", "at"]) {
         for (src in ["1 + 2", "1 + ) 3", "1 2", "1 ) 2", "(0) 1", "1 + (0)", "(3) * 2 + (0"]) {
@@ -2872,6 +2872,159 @@ def test_end_before_counts(t : T?) {
     t |> equal(p.err, "calc.txt:1:5: unexpected '*', expected one of: NUM")
     t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
     t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+}
+
+//! one letter a token, its byte its kind
+[flex]
+def letter_lex(var lx : FlexLexer) : bool {
+    rule("[a-z]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule(" +") {
+    }
+}
+
+// a grammar whose LALR merge puts an end-of-input action in a state the token after 'a' 'c' cannot
+// end in: under accepting defaults, 'a' 'c' 'w' takes the end of input before 'w' and then refuses it;
+// with end_before and no hook
+[bison(tokens = CTok, lexer = letter_lex, end_before = true, default_reduction = "accepting", counters = true)]
+def ebm_plain(var p : Parser) : string {
+    rule("S", "'a' K 'x'") <| $(k : string) => "a{k}x"
+    rule("S", "'a' B") <| $(b : string) => "a{b}"
+    rule("S", "'b' A 'w'") <| $(a : string) => "b{a}w"
+    rule("S", "'b' B 'q'") <| $(b : string) => "b{b}q"
+    rule("S", "'e' K") <| $(k : string) => "e{k}"
+    rule("K", "A") <| $(a : string) => "K{a}"
+    rule("A", "'c'") <| $() => "A"
+    rule("B", "'c'") <| $() => "B"
+    root("S")
+}
+
+// `ebm_plain` with end_before and the `lz_hook`
+[bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook, end_before = true, default_reduction = "accepting")]
+def ebm_hooked(var p : Parser) : string {
+    rule("S", "'a' K 'x'") <| $(k : string) => "a{k}x"
+    rule("S", "'a' B") <| $(b : string) => "a{b}"
+    rule("S", "'b' A 'w'") <| $(a : string) => "b{a}w"
+    rule("S", "'b' B 'q'") <| $(b : string) => "b{b}q"
+    rule("S", "'e' K") <| $(k : string) => "e{k}"
+    rule("K", "A") <| $(a : string) => "K{a}"
+    rule("A", "'c'") <| $() => "A"
+    rule("B", "'c'") <| $() => "B"
+    root("S")
+}
+
+// `ebm_plain` with the `lz_hook` alone: the hook's end_input answer takes the end of input
+[bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook, default_reduction = "accepting")]
+def ebm_old(var p : Parser) : string {
+    rule("S", "'a' K 'x'") <| $(k : string) => "a{k}x"
+    rule("S", "'a' B") <| $(b : string) => "a{b}"
+    rule("S", "'b' A 'w'") <| $(a : string) => "b{a}w"
+    rule("S", "'b' B 'q'") <| $(b : string) => "b{b}q"
+    rule("S", "'e' K") <| $(k : string) => "e{k}"
+    rule("K", "A") <| $(a : string) => "K{a}"
+    rule("A", "'c'") <| $() => "A"
+    rule("B", "'c'") <| $() => "B"
+    root("S")
+}
+
+[test(description = "end_before = true without a hook: a parse that took the end of input before a token and then cannot take it reports the original token at its position, as the hook path and end_before with a hook do; it counts one refusal and no ends_before - ends_before counts parses that ended")]
+def test_end_before_refused_after_end(t : T?) {
+    let want = "calc.txt:1:5: unexpected 'w', expected one of: 'x', end of input"
+    t |> equal(eb_run(@@ebm_plain, "takes", "a c w"), "{want} false w | ")
+    t |> equal(eb_run(@@ebm_hooked, "takes", "a c w"), "{want} false w | ")
+    t |> equal(eb_run(@@ebm_old, "takes", "a c w"), "{want} false w | ")
+    for (src in ["a c x", "a c", "b c w", "e c"]) {
+        let plain = eb_run(@@ebm_plain, "takes", src)
+        t |> equal(plain, eb_run(@@ebm_hooked, "takes", src), src)
+        t |> equal(plain, eb_run(@@ebm_old, "takes", src), src)
+    }
+    t |> equal(eb_run(@@ebm_plain, "takes", "a c x"), "aKAx false x / calc.txt:1:6: unexpected end of input, expected one of: 'a', 'b', 'e' false x | ")
+    var ctx <- make_ebm_plain_stacks(0)
+    var p : Parser
+    parser_open(p, "a c w", "calc.txt")
+    t |> equal(ebm_plain_with(p, ctx), "")
+    t |> equal(p.err, want)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 0l)
+    parser_open(p, "a c b", "calc.txt")
+    t |> equal(ebm_plain_with(p, ctx), "aB")
+    t |> success(p.pending && !p.failed)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+}
+
+// the end of input taken from the stack the token was read on, not from the top it reduced to:
+// after 'a', the default reduction is `A ::= 'a'` (two lookaheads against B's one), taken on the
+// known terminal 'y', which is refused at the top it leaves, where only 'x' and 'z' go on
+[bison(tokens = CTok, lexer = letter_lex, end_before = true, counters = true)]
+def ebr_plain(var p : Parser) : string {
+    rule("S", "A 'x'") <| $(a : string) => "Ax"
+    rule("S", "A 'z'") <| $(a : string) => "Az"
+    rule("S", "'y'") <| $() => "y"
+    rule("S", "B") <| $(b : string) => "B"
+    rule("A", "'a'") <| $() => "a"
+    rule("B", "'a'") <| $() => "a"
+    root("S")
+}
+
+// `ebr_plain` with the `lz_hook` alone
+[bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook)]
+def ebr_old(var p : Parser) : string {
+    rule("S", "A 'x'") <| $(a : string) => "Ax"
+    rule("S", "A 'z'") <| $(a : string) => "Az"
+    rule("S", "'y'") <| $() => "y"
+    rule("S", "B") <| $(b : string) => "B"
+    rule("A", "'a'") <| $() => "a"
+    rule("B", "'a'") <| $() => "a"
+    root("S")
+}
+
+[test(description = "end_before = true when the end of input is taken from the stack the token was read on but not from the top the driver reached: the default message at the token, the hook path's text; one refusal; accepted input through the same grammar keeps its values; a good parse after the failure allocates nothing")]
+def test_end_before_refused_at_top(t : T?) {
+    let want = "calc.txt:1:3: unexpected 'y', expected one of: 'x', 'z', end of input"
+    t |> equal(eb_run(@@ebr_plain, "takes", "a y"), "{want} false y | ")
+    t |> equal(eb_run(@@ebr_old, "takes", "a y"), "{want} false y | ")
+    var ctx <- make_ebr_plain_stacks(0)
+    var p : Parser
+    for (src in ["a x", "a"]) {
+        parser_open(p, src, "calc.txt")
+        t |> equal(ebr_plain_with(p, ctx), src == "a" ? "B" : "Ax")
+        t |> success(!p.failed, p.err)
+    }
+    parser_open(p, "a y", "calc.txt")
+    t |> equal(ebr_plain_with(p, ctx), "")
+    t |> equal(p.err, want)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 0l)
+    parser_open(p, "a x", "calc.txt")
+    let before = heap_allocation_count()
+    t |> equal(ebr_plain_with(p, ctx), "Ax")
+    t |> equal(heap_allocation_count() - before, 0ul)
+}
+
+// an empty rule whose action refuses at its own position, reduced on the end of input that stands
+// for 'b' after 'a': with end_before
+[bison(tokens = CTok, lexer = letter_lex, end_before = true, default_reduction = "accepting")]
+def ebe_plain(var p : Parser) : string {
+    rule("S", "'a' E") <| $(e : string) => "a{e}"
+    rule("S", "'b'") <| $() => "b"
+    rule("E", "") <| $() : string {
+        bison_refuse(p, "empty")
+        return "E"
+    }
+    root("S")
+}
+
+// `ebe_plain` with the `lz_hook` alone
+[bison(tokens = CTok, lexer = letter_lex, on_error = lz_hook, default_reduction = "accepting")]
+def ebe_old(var p : Parser) : string {
+    rule("S", "'a' E") <| $(e : string) => "a{e}"
+    rule("S", "'b'") <| $() => "b"
+    rule("E", "") <| $() : string {
+        bison_refuse(p, "empty")
+        return "E"
+    }
+    root("S")
 }
 
 //! the heap blocks and strings `calc_lex` allocates scanning `src` to its end
@@ -3868,7 +4021,7 @@ def test_counted_twin(t : T?) {
 //! nothing, with an allocating `hot_path` control beside it
 let private HOT_MODULE = "options gen2\nrequire bison/bison_macro\nrequire strings\nrequire daslib/perf_lint\n\n//! a hand lexer's token: the fields the driver reads\nstruct HotToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer that allocates nothing per token\nstruct HotLexer \{\n    src : array<int>\n    pos : int\n    line : int\n    col : int\n    tok : HotToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct HotParser : ParserStatus \{\n    lexer : HotLexer\n\}\n\nenum HotTok \{\n    NUM = 256\n\}\n\n//! one token per call: a digit, or a byte of its own kind\ndef hot_scan(var lx : HotLexer) : bool \{\n    return false if (lx.pos >= length(lx.src))\n    let c = lx.src[lx.pos]\n    lx.tok = HotToken(kind = is_number(c) ? int(HotTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = HotTok, lexer = hot_scan), hot_path]\ndef hot_calc(var p : HotParser) : int \{\n    prec_left(\"+\")\n    prec_left(\"*\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"e '*' e\") <| $(a, b : int) => a * b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value\n\}\n\n//! the control: an allocation the lint must report\n[hot_path]\ndef hot_control(var a : array<int>) \{\n    a |> push(1)\n\}\n"
 
-[test(description = "the driver passes the hot-path lint, with end_before = true too, compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
+[test(description = "the driver passes the hot-path lint - plain, with end_before = true, with an on_error hook, with a refusing action, with counters, and with all of them - compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
 def test_driver_hot_path_lint(t : T?) {
     let none : array<VirtualFile>
     let issues = compile_issues("hot_driver.das", HOT_MODULE, none, true)
@@ -3879,6 +4032,22 @@ def test_driver_hot_path_lint(t : T?) {
     let ending_issues = compile_issues("hot_driver_end.das", ending, none, true)
     t |> has_issue(ending_issues, "hot_control")
     t |> equal(count(ending_issues, "31208"), 1, ending_issues)
+    let hook = "//! a hook that words nothing\n[cold_path, unused_argument(p, r, expected)]\ndef hot_hook(p : HotParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n    return BisonAnswer()\n\}\n\n"
+    let refusing = "rule(\"e\", \"NUM\") <| $(t : HotToken) : int \{\n        bison_refuse(p, \"zero\") if (t.value == 0)\n        return t.value\n    \}"
+    let plain_num = "rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value"
+    t |> success(find(HOT_MODULE, plain_num) >= 0)
+    var inscope configs <- [
+        replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook)"), "[bison(", "{hook}[bison("),
+        replace(HOT_MODULE, plain_num, refusing),
+        replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, counters = true)"),
+        replace(replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, end_before = true, counters = true)"),
+                        "[bison(", "{hook}[bison("), plain_num, refusing)]
+    for (i, text in count(), configs) {
+        t |> success(text != HOT_MODULE, "config {i}")
+        let issues_i = compile_issues("hot_driver_{i}.das", text, none, true)
+        t |> has_issue(issues_i, "hot_control")
+        t |> equal(count(issues_i, "31208"), 1, issues_i)
+    }
 }
 
 [test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
@@ -3909,4 +4078,43 @@ def test_parse_at_module_start(t : T?) {
     let none : array<VirtualFile>
     t |> equal(start_issues("init_gmod.das", INIT_GMOD, none), "")
     t |> equal(start_issues("init_user.das", INIT_USER, [(name = "init_gmod.das", text = INIT_GMOD)]), "")
+}
+
+[test(description = "end_before = true: an empty rule reduced on the end of input that stands for a held token takes the lexer's position, past the held token, as after the hook's end_input answer")]
+def test_end_before_empty_rule_at(t : T?) {
+    t |> equal(eb_run(@@ebe_plain, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
+    t |> equal(eb_run(@@ebe_old, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
+}
+
+var private cn_inner : AlParser
+
+//! `src` parsed by `cn_calc` on a kept parser, from inside an action of a running `cn_calc` parse
+def cn_nested(src : string) : int {
+    al_open(cn_inner, src)
+    return cn_calc(cn_inner)
+}
+
+// `al_calc` counting its operations, its `@` parsed by a nested parse of itself
+[bison(tokens = AlTok, lexer = al_scan, counters = true)]
+def cn_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() => cn_nested(p.nested)
+}
+
+[test(description = "<func>_counts() counts the parses over the global context alone: a parse started inside an action runs on a fresh context whose counts are dropped, so the outer parse's accept, shifts and lexer calls are the counts whatever its nested parse did")]
+def test_counts_exclude_nested(t : T?) {
+    var p : AlParser
+    al_open(p, "1 + @")
+    p.nested = "2 + 3 * 4"
+    let before = cn_calc_counts()
+    t |> equal(cn_calc(p), 15)
+    let after = cn_calc_counts()
+    t |> equal(after[int(BisonCount.accepts)] - before[int(BisonCount.accepts)], 1l)
+    t |> equal(after[int(BisonCount.shifts)] - before[int(BisonCount.shifts)], 3l)
+    t |> equal(after[int(BisonCount.lexer_calls)] - before[int(BisonCount.lexer_calls)], 4l)
 }

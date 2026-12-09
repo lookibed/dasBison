@@ -64,7 +64,7 @@ enum BisonCount {
     stack_grows             //!< slot writes past a stack's length, which grow it
     refusals                //!< refusals of the held token
     accepts
-    ends_before             //!< with `end_before = true`, parses ended before a token the end of input stood for
+    ends_before             //!< with `end_before = true`, parses that accepted with the end of input standing for a held token; one that refuses after it counts a refusal only
     total
 }
 
