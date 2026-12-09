@@ -5172,3 +5172,25 @@ def test_nested_panic_frees_context(t : T?) {
     }
     t |> equal(direct, "nested boom\n")
 }
+
+[test(description = "an on_error hook that asks for the expected set on every refusal holds the heap flat: after a warm-up, 10 and then 20 parses of lz_narrow refused at a token and at the end of input, whose hook calls expected() each time, leave the live heap where it was")]
+def test_hook_expected_heap_flat(t : T?) {
+    lz_mode = "read"
+    for (src in ["1 + * 3", "1 +"]) {
+        for (n in [3, 10, 20]) {
+            let before = heap_bytes_allocated()
+            for (_ in range(n)) {
+                var q : Parser
+                parser_open(q, src, "calc.txt")
+                lz_narrow(q)
+                t |> success(q.failed, src)
+                unsafe {
+                    delete q
+                }
+            }
+            let left = heap_bytes_allocated() - before
+            t |> equal(left, 0ul, "{src} x{n}") if (n > 3)
+        }
+    }
+    lz_mode = "takes"
+}
