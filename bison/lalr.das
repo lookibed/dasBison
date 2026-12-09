@@ -770,12 +770,18 @@ def lr_takes_at_read(action, goto_nt, lhs, len : array<int>; nterms, nrules : in
         }
         let k = depth - fixed
         if (k >= length(probe)) {
-            probe |> resize(k + 1)
+            grow_probe(probe, k)
         }
         probe[k] = to
         size = depth + 1
     }
     return false
+}
+
+//! `probe` grown to hold entry `k`: once per new depth of the walk, never on a warm context
+[cold_path]
+def private grow_probe(var probe : array<int>; k : int) {
+    probe |> resize(k + 1)
 }
 
 //! entry `i` of `lr_takes_at_read`'s walk: `probe` from `fixed` up, below it the read-time stack

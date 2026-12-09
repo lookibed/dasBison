@@ -108,6 +108,13 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
 def bison_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int =>
     lr_action(action, defred, no_default, nterms, state, term)
 
+//! With `end_before = true`, whether the end of input is taken from the stack the held token was
+//! read on (`states[0 .. low)` and `saved[0 .. nsaved)`): `lr_takes_at_read`, walked over `probe`.
+[arch(at="../ARCHITECTURE_ERRORS.md#end-before")]
+def bison_takes_end(action, goto_nt, lhs, len : array<int>; nterms, nrules : int; states : array<int>; low : int;
+                    saved : array<int>; nsaved : int; var probe : array<int>; eof : int) : bool =>
+    lr_takes_at_read(action, goto_nt, lhs, len, nterms, nrules, states, low, saved, nsaved, probe, eof)
+
 //! The set of `cells`: an emitted `no_default`, which the macro writes as the array of its cells.
 def bison_cell_set(cells : array<int>) : table<int> {
     var out : table<int>

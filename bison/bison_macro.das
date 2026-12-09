@@ -1210,7 +1210,7 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
     var ends <- tick(spec, BisonCount.ends_before)
     return <- qmacro_block_to_array() {
         if (bison`act == 0 && !bison`subbed && bison`term != $v(t.eof)
-                && lr_takes_at_read($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                && bison_takes_end($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                     bison`states, bison`low, bison`saved, bison`nsaved, bison`probe, $v(t.eof))) {
             if (bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms), bison`top, $v(t.eof)) != 0) {
                 $b(ends)
