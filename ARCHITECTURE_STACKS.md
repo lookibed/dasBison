@@ -2,8 +2,8 @@
 
 A companion of `ARCHITECTURE.md`, under the same contract (`ARCHITECTURE_COMMON.md`): the stacks
 the `[bison]` driver (`ARCHITECTURE_MACRO.md#macro-driver`) runs on - one integer top for all of
-them, the slots values and tokens live in, the value stacks unit reductions share, and the parse
-context that holds them between parses.
+them, the slots values and tokens live in, the value stacks unit reductions share, the parse
+context that holds them between parses, and the operation counters it carries.
 
 ## The stacks' top {#stack-tops}
 
@@ -114,3 +114,31 @@ global context - and the next parse reuses the stacks (`test_panic_in_action`). 
 not handed it; the `on_error` hook is handed its refusal record, the context's own, which the next
 refusal over the context rewrites, so a hook copies what it keeps past its return
 (`ARCHITECTURE_ERRORS.md#error-hook`).
+
+## Operation counters {#op-counters}
+
+`[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
+`int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
+loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
+unit ones and action calls apart), tests of the production number on a reduce's way to its work,
+state writes, token writes and the token reads of actions, value reads and writes, read-time
+states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+(`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
+every counting statement is absent - `tick` returns no statement - and the driver is the one the
+grammar has without the option. Counters are for counting, not for timing: a counted driver runs
+an extra statement per operation.
+
+`[bison(counted = "name")]` emits a second public parse function, `name`, over the same rules with
+counters on - `name(p)`, `name_with(p, ctx)`, `make_name_stacks`, `name_counts()` - so a program
+pins the counts of the grammar it ships without a second copy of its rules, and the annotated
+function stays the uncounted one (`test_counted_twin`). The twin has a driver, reduce functions and a
+context of its own and reads the annotated function's table globals and calls its action functions
+(the `tables` prefix of the spec); it carries no type checks, which the annotated function's driver
+makes over the same actions, so it adds little to the module's compile beside its reduce functions.
+
+`<func>_counts()` reads the global context's counts. A parse started inside an action of a running
+parse over that context runs on a fresh context of its own (`#macro-stacks`),
+whose counts are dropped with it, so the global counts hold the outer parses alone
+(`test_counts_exclude_nested`). `ends_before` counts the parses that accept after `end_before`'s
+end of input stood in for a token; a parse that refuses after the substitution counts a refusal
+only (`ARCHITECTURE_ERRORS.md#end-before`).

@@ -64,7 +64,7 @@ enum BisonCount {
     stack_grows             //!< slot writes past a stack's length, which grow it
     refusals                //!< refusals of the held token
     accepts
-    ends_before             //!< with `end_before = true`, parses ended before a token the end of input stood for
+    ends_before             //!< with `end_before = true`, parses that accepted with the end of input standing for a held token; one that refuses after it counts a refusal only
     total
 }
 
@@ -91,7 +91,13 @@ def bison_terminal(kind_terms : array<int>; kind : int) : int =>
 [arch(at="../ARCHITECTURE.md#driver"), cold_path]
 def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
                    states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
-    var inscope at_read : array<int>
+    var inscope at_read <- bison_read_stack(states, low, saved, nsaved)
+    return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+}
+
+//! The state stack a token was read on: `states[0 .. low)`, then `saved[0 .. nsaved)` last kept first.
+def bison_read_stack(states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
+    var at_read : array<int>
     at_read |> reserve(low + nsaved)
     for (i in range(low)) {
         at_read |> push(states[i])
@@ -99,7 +105,7 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
     for (k in range(nsaved)) {
         at_read |> push(saved[nsaved - 1 - k])
     }
-    return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+    return <- at_read
 }
 
 //! The action of `state` on terminal `term` through the emitted tables: `lr_action`, the cell's
@@ -147,19 +153,22 @@ def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : s
 [cold_path]
 def bison_kind_name(kind : int) : string => "token kind {kind}"
 
-//! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
-//! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
-[cold_path]
-def bison_syntax_error(var p : auto; names, kind_names : array<string>; term, eof : int;
-                       expected : array<int>) {
-    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, kind_names, term, expected))
-}
-
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
 def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string {
-    let want = join([for (x in expected); names[x]], ", ")
-    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {want}"
+    var inscope wanted <- [for (x in expected); names[x]]
+    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {join(wanted, ", ")}"
+}
+
+//! The default message's text for `term`, its expected set read from the stack the token was read
+//! on (`bison_expected`) and freed here.
+[cold_path]
+def bison_default_text_at_read(p : auto; names, kind_names : array<string>; term : int;
+                               action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
+                               states : array<int>; low : int; saved : array<int>; nsaved : int) : string {
+    var inscope at_read <- bison_read_stack(states, low, saved, nsaved)
+    var inscope expected <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+    return bison_default_text(p, names, kind_names, term, expected)
 }
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
@@ -185,13 +194,14 @@ struct BisonRefusal {
     read_states : array<int>        //!< the state stack the token was read on
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
-    read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty without the position stack
+    read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty unless the hook's grammar keeps read-time positions - `positions = true`, or an action refuses, and never with `positions = false`
     takes_end : bool                //!< the end of input is in the expected set: a reduce chain from `read_states` accepts it
 }
 
 //! The position (line, col) of the symbol at `depth` of the read-time stack, 0 the top - the symbol
 //! the top of `read_states` was entered on, just below the refused token; `int2(-1, -1)` past the
-//! stack's symbols or without the position stack.
+//! stack's symbols, and at every depth when the grammar keeps no read-time positions - no position
+//! stack, or `positions = false`, which a hook that calls this still compiles under.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def bison_position_at(r : BisonRefusal; depth : int) : int2 {
     let i = length(r.read_positions) - 1 - depth
