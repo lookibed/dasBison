@@ -205,7 +205,7 @@ def private first_of_tail(b : Builder; syms : array<int>; from : int; la : int;
 
 def private closure0(b : Builder; kernel : array<Item>) : array<Item> {
     var items := kernel
-    var seen : table<int>
+    var inscope seen : table<int>
     for (it in items) {
         seen |> insert(item_id(b, it))
     }
@@ -228,7 +228,7 @@ def private closure0(b : Builder; kernel : array<Item>) : array<Item> {
 }
 
 def private kernel_key(b : Builder; kernel : array<Item>) : string {
-    var ids <- [for (it in kernel); item_id(b, it)]
+    var inscope ids <- [for (it in kernel); item_id(b, it)]
     sort(ids)
     return join(ids, ",")
 }
@@ -258,7 +258,7 @@ def private state_of(var b : Builder; var kernel : array<Item>) : int {
 }
 
 def private build_lr0(var b : Builder) {
-    var start : array<Item>
+    var inscope start : array<Item>
     start |> push(Item(prod = 0, dot = 0))
     state_of(b, start)
     var i = 0
@@ -277,7 +277,7 @@ def private build_lr0(var b : Builder) {
             }
         }
         for (s in syms) {
-            var k <- goto_kernel(b, closure, s)
+            var inscope k <- goto_kernel(b, closure, s)
             let to = state_of(b, k)
             b.states[i].trans[s] = to
         }
@@ -302,7 +302,7 @@ def private kernel_item_index(st : LrState; it : Item) : int {
 // LR(1) closure of one item with lookahead `la0`: (item, lookahead) pairs
 def private closure1(b : Builder; it0 : Item; la0 : int) : array<tuple<it : Item; la : int>> {
     var items : array<tuple<it : Item; la : int>>
-    var seen : table<int64>
+    var inscope seen : table<int64>
     items |> push((it = it0, la = la0))
     seen |> insert(item_la_key(b, it0, la0))
     var i = 0
@@ -333,7 +333,7 @@ def private hash_la(b : Builder) : int => b.nterms
 
 [arch(at="../ARCHITECTURE.md#lookaheads")]
 def private compute_lookaheads(var b : Builder) {
-    var props : array<Prop>
+    var inscope props : array<Prop>
     let hash = hash_la(b)
     b.states[0].la[0] |> insert(b.nterms - 1)
     for (si in range(length(b.states))) {
@@ -452,7 +452,7 @@ def private lone_reduce(b : Builder; si : int) : int {
 
 // the reduce of the row of `state` most cells take, the lowest production on a tie; -1 for none
 def private most_frequent_reduce(t : LalrTables; state : int) : int {
-    var counts : table<int; int>
+    var inscope counts : table<int; int>
     for (term in range(t.nterms)) {
         let a = t.action[state * t.nterms + term]
         if (a < 0) {
@@ -572,7 +572,7 @@ def private check_symbols(gb : LalrBuilder; root : int; var t : LalrTables) {
 
 // every rule the root reaches derives some terminal string; a rule it never reaches is not checked
 def private check_well_formed(b : Builder; var t : LalrTables) {
-    var productive : array<bool>
+    var inscope productive : array<bool>
     productive |> resize(b.nrules)
     var changed = true
     while (changed) {
@@ -592,9 +592,9 @@ def private check_well_formed(b : Builder; var t : LalrTables) {
             }
         }
     }
-    var reach : array<bool>
+    var inscope reach : array<bool>
     reach |> resize(b.nrules)
-    var todo : array<int>
+    var inscope todo : array<int>
     todo |> push(b.prods[0].lhs)
     reach[b.prods[0].lhs] = true
     while (!empty(todo)) {
@@ -635,7 +635,7 @@ def build_lalr(gb : LalrBuilder; root : int; policy : DefaultReduction = Default
     t.nrules = length(t.rule_names)
     check_symbols(gb, root, t)
     return <- t if (!empty(t.err))
-    var b = Builder(nrules = t.nrules, nterms = t.nterms)
+    var inscope b = Builder(nrules = t.nrules, nterms = t.nterms)
     var p0 = Production(lhs = start_rule)
     p0.rhs |> push(rule_sym(root))
     b.prods |> reserve(length(gb.prods) + 1)
@@ -675,7 +675,7 @@ def build_lalr(gb : LalrBuilder; root : int; policy : DefaultReduction = Default
 
 //! Every conflicting cell in words, one line each: the state, the terminal, then every action.
 def describe_conflicts(t : LalrTables) : array<string> {
-    var cells <- [for (c in keys(t.alt)); c]
+    var inscope cells <- [for (c in keys(t.alt)); c]
     sort(cells)
     var out <- [for (cell in cells); build_string() $(var w) {
             w |> write("state {cell / t.nterms} on {t.term_names[cell % t.nterms]}: ")
@@ -840,12 +840,12 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
         res.err = t.err
         return <- res
     }
-    var stack : array<int>
+    var inscope stack : array<int>
     stack |> push(0)
     var pos = 0
     var reduces = 0
     var low = 1
-    var saved : array<int>
+    var inscope saved : array<int>
     var term = -1
     var held = false
     while (true) {

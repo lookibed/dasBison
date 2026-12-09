@@ -41,12 +41,38 @@ stack after the action returns, the right-hand side's reads all done. A symbol n
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
 replaces what it held: a stale slot holds a moved-out default, or a symbol no action took, or what
-a failed parse left below its top. The replaced value is dropped, as `clear` drops an array's
-elements: an element owning heap data - a string, an array - is not finalized, and memory it owns
-is the context heap's to reclaim, so no value is freed twice and a value an action handed out is
-never deleted behind its owner's back. Two rules writing one stack never meet in a slot, since a
+a failed parse left below its top. What the write replaces is finalized by the rule of
+`#value-drops`. Two rules writing one stack never meet in a slot, since a
 slot holds one symbol at a time; the classes of `#unit-reduce` stay the unit of sharing because a
 stack's element type is known only after inference (`#macro-stacks`).
+
+## Values a parse leaves {#value-drops}
+
+A value of a type that cannot be copied and whose `delete` frees only memory the value owns - an
+array, a table, an iterator, a struct, tuple or variant of such members, the class daslang's
+`typeinfo is_safe_to_delete` answers true for - has one holder, its slot or the local a reduce moved
+it into, so the driver finalizes it where that holder lets it go: a value slot's write deletes what
+the slot held before it moves the new value in (`slot_write`, on the branch that does not grow the
+stack, whose new slots hold defaults); a reduce deletes each value it moved out for its action once
+the action returns, so a value the action read without moving it on is finalized and one it moved
+on leaves an empty local; a refused action's result, which is never stored
+(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. A value a failed
+parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
+finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
+heap stays flat across failed parses (`test_left_values_heap_flat`, `test_unit_reduce_heap_values`);
+`release_<func>_stacks` clears only the mark, and the leftovers of a panicked parse go the same way.
+
+Every other value is not finalized: a copyable one - an integer handle, a vector, a token, a string,
+a raw pointer, a lambda - and a non-copyable one whose `delete` would reach memory the value does
+not own - a container, struct, tuple or variant holding a raw pointer, a class pointer or a lambda.
+Its delete would free the pointees, and an action that copies a list (`:=`) instead of moving it
+shares every pointee with its result, so the driver cannot know it holds the only reference; such a
+value is dropped as `clear` drops an element, and its pointees stay the actions' to free
+(`test_pointer_values_not_finalized`, `test_pointer_values_compile`). The deletes are
+`static_if (!typeinfo can_copy(...) && typeinfo is_safe_to_delete(...))` statements, decided per
+value stack at compile time: for a value type outside the class none survives inference, so a
+grammar whose values are copyable runs the driver it had, and the per-token counts and the hot-path
+lint do not change. A smart pointer cannot be a value: moving one into a slot is unsafe in daslang.
 
 ## Unit reductions {#unit-reduce}
 
@@ -103,12 +129,21 @@ holds its own context reserves it when it makes it, and pays the memory only whe
 A parse marks its context in use at its start and releases the mark before every return (accept, a
 refused token, a lexer error, an action's refusal; `make_release`). A parse started inside an action
 of a running parse over the same context finds the mark set, leaves the context alone and runs on a
-fresh context of its own, a local of its `<func>_with` call, which it grows on every call and drops
-when it returns; the outer parse's stacks are untouched, and they are the ones the context keeps
+fresh context of its own, a local of its `<func>_with` call, which it grows on every call and frees
+when the nested parse returns, accepted or refused, its result copied or moved out first: a stack of
+a type the driver finalizes is deleted with the values left in it (`#value-drops`), any other
+stack loses its buffer only (`bison_free_stack`), and the refusal record is deleted
+(`test_nested_parse_heap_flat`). The nested branch runs its parse under a `try`: a panic out of the
+nested parse's action is recovered there, the fresh context freed the same way, and the panic raised
+again with its text (`bison_panic_again`: the caught text is `this_context().last_exception`, which
+`panic` ends with a line break) - so it reaches the outer action and the caller as a direct panic
+would, and the fresh context leaves nothing (`test_nested_panic_frees_context`). Only the nested
+branch pays for the `try`; the parse that is not nested has none. The outer parse's stacks are untouched, and they are the ones the context keeps
 (`test_reentrant_parse`). A nested parse over a context of its own allocates nothing after its
-warm-up. A parse that panics out of an action leaves the mark set: daslang runs neither a
-`finally` nor a scope's end on a panic, and a `recover` in the driver cannot raise the caught panic
-again with its text. Every later parse over that context is then right but runs on a fresh one; a
+warm-up. A parse that panics out of an action leaves the mark set, the outer parse of a nested panic
+among them: daslang runs neither a `finally` nor a scope's end on a panic, and a parse that is not
+nested runs no `try`, which would cost every parse a recovery point. Every later parse over that
+context is then right but runs on a fresh one, which it frees; a
 caller that recovers from the panic calls `release_<func>_stacks(ctx)` - `<func>_release()` for the
 global context - and the next parse reuses the stacks (`test_panic_in_action`). The global context is the program context's, so two contexts never share it. Actions are
 not handed it; the `on_error` hook is handed its refusal record, the context's own, which the next

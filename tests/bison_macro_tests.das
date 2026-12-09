@@ -1,5 +1,9 @@
 options gen2
 options indenting = 4
+// live-heap tests run on the persistent heap: under dastest the default heap gives a freed block's
+// bytes back to heap_bytes_allocated only when it is the block allocated last, so a grown array's old
+// buffers, a rehashed table's and any block freed out of order stay counted
+options persistent_heap = true
 
 require dastest/testing_boost public
 require bison/bison_macro
@@ -3665,15 +3669,19 @@ def uh_run(parse : function<(var p : Parser) : int>; src : string) : string {
     return out
 }
 
-//! the heap bytes one round of `uh_run` over `inputs` adds, and its answers
+//! the live heap bytes one round of `uh_run` over `inputs` leaves, and its answers
 def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) : tuple<bytes : uint64; got : string> {
+    var inscope answers : array<string>
+    answers |> resize(length(inputs))
     let before = heap_bytes_allocated()
-    var inscope answers <- [for (src in inputs); uh_run(parse, src)]
-    let got = join(answers, "; ")
-    return (bytes = heap_bytes_allocated() - before, got = got)
+    for (i, src in count(), inputs) {
+        answers[i] = uh_run(parse, src)
+    }
+    let bytes = heap_bytes_allocated() - before
+    return (bytes = bytes, got = join(answers, "; "))
 }
 
-[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context allocates the same bytes, so what failed parses leave in slots below their tops does not pile up")]
+[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context leaves the live heap where it was (0 bytes), so what failed parses leave in slots is finalized, not piled up")]
 def test_unit_reduce_heap_values(t : T?) {
     let inputs <- ["1 + 2 + 3", "((4 + 5))", "1 + 2 + 3 + 0", "1 + + 2", "((1 + 2 + 3 + 0))", "(((7"]
     let want = "303; 399; calc.txt:1:1: empty; calc.txt:1:5: unexpected '+', expected one of: NUM; calc.txt:1:1: empty; calc.txt:1:5: unexpected end of input, expected one of: ')', '+'"
@@ -3685,6 +3693,8 @@ def test_unit_reduce_heap_values(t : T?) {
         t |> equal(moved.got, want)
         t |> equal(free.bytes, moved.bytes) if (round > 0)
         t |> equal(free.bytes, last) if (round > 1)
+        t |> equal(free.bytes, 0ul) if (round > 0)
+        t |> equal(moved.bytes, 0ul) if (round > 0)
         last = free.bytes
     }
 }
@@ -4291,6 +4301,18 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
+[test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
+def test_no_nonassoc_lookup(t : T?) {
+    let got = walk_driver(2, "uf_with")
+    t |> equal(got.issues, "")
+    t |> success(find(got.text, "bison`act = uf`bison`action[") >= 0, got.text)
+    t |> equal(count(got.text, "no_default"), 0, got.text)
+    t |> equal(count(got.text, "key_exists"), 0, got.text)
+    for (parse in [@@assoc, @@assoc_consistent, @@assoc_accepting]) {
+        t |> equal(run_parser(parse, "1<2<3"), "0 calc.txt:1:4: unexpected '<', expected one of: '+', '^', end of input")
+    }
+}
+
 [test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that reads its values out of their slots at the reduce's depth and writes the result in a slot of its stack")]
 def test_unit_reduce_has_no_function(t : T?) {
     let unit = walk_driver(2, "uf`bison`red`2")
@@ -4500,4 +4522,675 @@ def test_generated_calls_are_public(t : T?) {
     all = replace(all, "[hot_path]\n", "")
     t |> success(find(all, "hot_twin") >= 0 && find(all, "bison_refuse") >= 0 && find(all, "hot_path") < 0)
     t |> equal(compile_issues("every_arg.das", all, none), "")
+}
+
+// values that own heap data on every path a parse leaves them: `own` takes its list and frees it,
+// `peek` reads it without moving it, `drop` names none, `bad` builds one and refuses, `nest` parses
+// `p.err` again from inside its action
+[bison(tokens = CTok, lexer = calc_lex, counted = "ow_counted")]
+def ow_calc(var p : Parser) : int {
+    rule("s", "list '+'") <| $(var l : array<int>) : int {
+        let v = length(l)
+        delete l
+        return v
+    }
+    rule("s", "list '*'") <| $(l : array<int>) => length(l) + 10
+    rule("s", "list '/'") <| $() => 20
+    rule("s", "list '-' bad") <| $() => 30
+    rule("s", "'(' ')'") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        let v = ow_calc(q)
+        unsafe {
+            delete q
+        }
+        return v + 100
+    }
+    rule("s", "'(' '(' ')'") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var inscope v <- ow_list(q)
+        unsafe {
+            delete q
+        }
+        return length(v) + 200
+    }
+    rule("bad", "NUM") <| $() : array<int> {
+        bison_refuse(p, "bad", 1)
+        return <- [7, 8, 9]
+    }
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("s")
+}
+
+// a list returned by moving: `(` parses `p.err` again from inside its action, a nested parse whose
+// result cannot be copied
+[bison(tokens = CTok, lexer = calc_lex, end_before = true, on_error = lz_hook)]
+def ow_list(var p : Parser) : array<int> {
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "'('") <| $() : array<int> {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var inscope v <- ow_list(q)
+        unsafe {
+            delete q
+        }
+        return <- [length(v)]
+    }
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("list")
+}
+
+//! the live heap bytes `n` parses of `src` by `parse` leave, `nested` the source an action parses
+//! again; each parser deleted after its parse
+def ow_bytes(parse : function<(var p : Parser) : int>; src, nested : string; n : int) : uint64 {
+    lz_mode = "takes"
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var q : Parser
+        parser_open(q, src, "calc.txt")
+        q.err = nested
+        invoke(parse, q)
+        unsafe {
+            delete q
+        }
+    }
+    return heap_bytes_allocated() - before
+}
+
+//! `ow_list` over `src` as an int: its length
+def ow_list_len(var p : Parser) : int {
+    var inscope l <- ow_list(p)
+    return length(l)
+}
+
+[test(description = "a parse started inside an action runs on a fresh context that is freed when it returns: after a warm-up, the live heap after 20 outer parses with a nested parse is the heap after 10 - a copied result, a moved result, a nested parse that fails - and both are 0")]
+def test_nested_parse_heap_flat(t : T?) {
+    let cases <- [(@@ow_calc, "( )", "1 2 +"), (@@ow_list_len, "( 1", "1 2 3"), (@@ow_calc, "( )", "1 2 2"),
+                  (@@ow_list_len, "(", "1 +")]
+    for (c in cases) {
+        ow_bytes(c._0, c._1, c._2, 3)
+        let b10 = ow_bytes(c._0, c._1, c._2, 10)
+        t |> equal(ow_bytes(c._0, c._1, c._2, 20), b10, c._2)
+        t |> equal(b10, 0ul, c._2)
+    }
+}
+
+[test(description = "owning values a parse leaves are finalized: after a warm-up, the live heap after 20 parses equals the heap after 10, and both are 0 - an accepted parse, a parse refused at the end of input and at a token the grammar does not take with lists on the stacks, a parse an action refuses (its built value not stored), a reduce whose action reads a list without moving it and one that names none - for the annotated function, its counted twin, and an end_before parser")]
+def test_left_values_heap_flat(t : T?) {
+    let inputs <- ["1 2 +", "1 2", "1 2 3 )", "1 - 4", "1 2 *", "1 /"]
+    for (parse in [@@ow_calc, @@ow_counted, @@ow_list_len]) {
+        for (src in inputs) {
+            ow_bytes(parse, src, "", 3)
+            let b10 = ow_bytes(parse, src, "", 10)
+            t |> equal(ow_bytes(parse, src, "", 20), b10, src)
+            t |> equal(b10, 0ul, src)
+        }
+    }
+}
+
+enum FlTok {
+    X = 256
+    Y
+    Z
+}
+
+// a lexer whose tokens come from three files, as a preprocessed C lexer's do: `x` from a.h, `y`
+// from b.c, `z` from c.h; the lexer's `file` is the last token's
+[flex]
+def fl_lex(var lx : FlexLexer) : bool {
+    rule("x") {
+        lx.file = "a.h"
+        lx |> emit(FlTok.X)
+    }
+    rule("y") {
+        lx.file = "b.c"
+        lx |> emit(FlTok.Y)
+    }
+    rule("z") {
+        lx.file = "c.h"
+        lx |> emit(FlTok.Z)
+    }
+    rule("[\\-+*/(]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule("[ \\t\\r\\n]+") {
+    }
+}
+
+// refusals at a symbol of another file than the lexer's last token: `+` at symbol 1, `-` at
+// symbol 2, `(` at an empty rule, whose position is the held token's
+[bison(tokens = FlTok, lexer = fl_lex)]
+def fl_calc(var p : Parser) : int {
+    rule("s", "X Y '+'") <| $() : int {
+        bison_refuse(p, "bad first symbol", 1)
+        return 1
+    }
+    rule("s", "X Y '-'") <| $() : int {
+        bison_refuse(p, "bad second symbol", 2)
+        return 2
+    }
+    rule("s", "X Y '*'") <| $() : int {
+        bison_refuse(p, "bad production")
+        return 3
+    }
+    rule("s", "'(' e Y") <| $() => 4
+    rule("e", "") <| $() : int {
+        bison_refuse(p, "bad empty")
+        return 0
+    }
+    root("s")
+}
+
+// an empty rule reduced on a held token: every reduce reads its lookahead
+[bison(tokens = FlTok, lexer = fl_lex, default_reduction = "accepting")]
+def fl_held(var p : Parser) : int {
+    rule("s", "'(' e Y") <| $() => 4
+    rule("e", "") <| $() : int {
+        bison_refuse(p, "bad empty")
+        return 0
+    }
+    root("s")
+}
+
+//! the hook's record: the file and position of the two symbols below the refused token
+[unused_argument(p, expected)]
+def fl_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let a = bison_position_at(r, 0)
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "{bison_file_at(r, 1)}:{b.x}:{b.y} {bison_file_at(r, 0)}:{a.x}:{a.y}")
+}
+
+// `fl_calc`'s symbols with an `on_error` hook that names their files, every reduce reading its
+// lookahead so the refused token is read above both
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_hook, positions = true, default_reduction = "accepting")]
+def fl_hooked(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+//! the value or error of `parse` over `src`, read as `start.c`
+def fl_run(parse : function<(var p : Parser) : int>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "start.c")
+    let v = invoke(parse, p)
+    let out = p.failed ? p.err : "{v}"
+    unsafe {
+        delete p
+    }
+    return out
+}
+
+[test(description = "a refusal's file:line:col names the file of the symbol it is at, not the lexer's last file: x at a.h:10:2 and y at b.c:20:3, refused at symbol 1 gives a.h:10:2 and at symbol 2 b.c:20:3, the production's own position a.h:10:2; an empty rule takes the held token's file and position, or with no token held the lexer's; a default message names the refused token's file; the on_error hook's record carries each read-time position's file; a warm parse with positions on allocates no heap block and no string, the file a pointer copied per shift")]
+def test_refusal_file_of_symbol(t : T?) {
+    let lead = repeat("\n", 9) + " x" + repeat("\n", 10) + "  y "
+    t |> equal(fl_run(@@fl_calc, lead + "+"), "a.h:10:2: bad first symbol")
+    t |> equal(fl_run(@@fl_calc, lead + "-"), "b.c:20:3: bad second symbol")
+    t |> equal(fl_run(@@fl_calc, lead + "*"), "a.h:10:2: bad production")
+    t |> equal(fl_run(@@fl_calc, "(" + repeat("\n", 4) + "   y"), "start.c:1:2: bad empty")
+    t |> equal(fl_run(@@fl_held, "(" + repeat("\n", 4) + "   y"), "b.c:5:4: bad empty")
+    t |> equal(fl_run(@@fl_calc, lead + "z"), "c.h:20:5: unexpected token kind 258, expected one of: '+', '-', '*'")
+    t |> equal(fl_run(@@fl_hooked, lead + "z"), "c.h:20:5: a.h:10:2 b.c:20:3")
+    var p : Parser
+    parser_open(p, lead, "start.c")
+    t |> equal(fl_hooked(p), 1)
+    for (_ in range(2)) {
+        parser_open(p, lead, "start.c")
+        let blocks = heap_allocation_count()
+        let strings = string_heap_allocation_count()
+        t |> equal(fl_hooked(p), 1)
+        t |> equal(heap_allocation_count() - blocks, 0ul)
+        t |> equal(string_heap_allocation_count() - strings, 0ul)
+    }
+    unsafe {
+        delete p
+    }
+}
+
+struct PvNode {
+    v : int
+}
+
+struct PvHolder {
+    kids : array<int>
+    n : PvNode?
+}
+
+struct PvCb {
+    xs : array<int>
+    f : lambda<() : int>
+}
+
+variant PvVar {
+    list : array<int>
+    node : PvNode?
+}
+
+variant PvPlain {
+    list : array<int>
+    name : string
+}
+
+class PvCls {
+    v : int
+}
+
+// every node the pointer-valued grammars make, with the value each was made with
+var pv_nodes : array<PvNode?>
+var pv_want : array<int>
+
+//! a node the test owns: registered, freed only by `pv_check_and_free`
+def pv_node(v : int) : PvNode? {
+    var n = new PvNode(v = v)
+    pv_nodes |> push(n)
+    pv_want |> push(v)
+    return n
+}
+
+//! the count of registered nodes whose value is still the one they were made with; then every node
+//! freed by the test - a node the driver had freed is a second free here
+def pv_check_and_free() : int {
+    var intact = 0
+    for (n, w in pv_nodes, pv_want) {
+        intact += n.v == w ? 1 : 0
+    }
+    unsafe {
+        delete pv_nodes
+    }
+    pv_want |> clear()
+    return intact
+}
+
+// a list of nodes the test owns: the left-recursive action copies the list (`:=`) and does not
+// move it, so the list it read and the one it returns share every node; `'-' bad` refuses with
+// lists on the stack, `'+'` reads the list
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_list(var p : Parser) : int {
+    rule("s", "list '+'") <| $(l : array<PvNode?>) : int {
+        var t = 0
+        for (n in l) {
+            t += n.v
+        }
+        return t
+    }
+    rule("s", "list '-' bad") <| $() => 30
+    rule("bad", "NUM") <| $() : array<PvNode?> {
+        bison_refuse(p, "bad", 1)
+        return <- [pv_node(9)]
+    }
+    rule("list", "NUM") <| $() : array<PvNode?> {
+        return <- [pv_node(1)]
+    }
+    rule("list", "list NUM") <| $(l : array<PvNode?>; n : FlexToken) : array<PvNode?> {
+        var out := l
+        out |> push(pv_node(length(l) + 1))
+        return <- out
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_table(var p : Parser) : int {
+    rule("s", "l") <| $(l : table<int; PvNode?>) => length(l)
+    rule("l", "NUM") <| $() : table<int; PvNode?> {
+        return <- {1 => pv_node(1)}
+    }
+    rule("l", "l NUM") <| $(var l : table<int; PvNode?>; n : FlexToken) : table<int; PvNode?> {
+        l[length(l) + 1] = pv_node(2)
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_tuple(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<array<int>; PvNode?>) => length(l._0) * 10 + l._1.v
+    rule("l", "NUM") <| $() : tuple<array<int>; PvNode?> {
+        return <- (array<int>(1), pv_node(1))
+    }
+    rule("l", "l NUM") <| $(var l : tuple<array<int>; PvNode?>; n : FlexToken) : tuple<array<int>; PvNode?> {
+        l._0 |> push(2)
+        l._1 = pv_node(length(l._0))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_nested(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<tuple<array<int>; PvNode?>; int>) => length(l._0._0) * 10 + l._0._1.v + l._1
+    rule("l", "NUM") <| $() : tuple<tuple<array<int>; PvNode?>; int> {
+        return <- ((array<int>(1), pv_node(1)), 100)
+    }
+    rule("l", "l NUM") <| $(var l : tuple<tuple<array<int>; PvNode?>; int>; n : FlexToken) : tuple<tuple<array<int>; PvNode?>; int> {
+        l._0._0 |> push(2)
+        l._0._1 = pv_node(length(l._0._0))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_holder(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvHolder) => length(l.kids) * 10 + l.n.v
+    rule("l", "NUM") <| $() : PvHolder {
+        return <- PvHolder(n = pv_node(1))
+    }
+    rule("l", "l NUM") <| $(var l : PvHolder; n : FlexToken) : PvHolder {
+        l.kids |> push(2)
+        l.n = pv_node(length(l.kids))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_lambda(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvCb) => length(l.xs) * 10 + invoke(l.f)
+    rule("l", "NUM") <| $() : PvCb {
+        return <- PvCb(f <- @() => 1)
+    }
+    rule("l", "l NUM") <| $(var l : PvCb; n : FlexToken) : PvCb {
+        l.xs |> push(2)
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_variant(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvVar) => l is node ? (l as node).v : length(l as list)
+    rule("l", "NUM") <| $() : PvVar {
+        return <- PvVar(list = array<int>(1))
+    }
+    rule("l", "l NUM") <| $(var l : PvVar; n : FlexToken) : PvVar {
+        return <- PvVar(node = pv_node(l is list ? 5 : (l as node).v + 1))
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_class(var p : Parser) : int {
+    rule("s", "l") <| $(l : array<PvCls?>) : int {
+        var t = 0
+        for (c in l) {
+            t += c.v
+        }
+        return t
+    }
+    rule("l", "NUM") <| $() : array<PvCls?> {
+        return <- [new PvCls(v = 1)]
+    }
+    rule("l", "l NUM") <| $(var l : array<PvCls?>; n : FlexToken) : array<PvCls?> {
+        l |> push(new PvCls(v = 2))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_iter(var p : Parser) : int {
+    rule("s", "l") <| $(var l : iterator<int>) : int {
+        var t = 0
+        for (x in l) {
+            t += x
+        }
+        return t
+    }
+    rule("l", "NUM") <| $() : iterator<int> {
+        return <- generator<int>() <| $() {    // nolint:STYLE002 - the generator body does not parse as a trailing block
+            yield 1
+            yield 2
+            return false
+        }
+    }
+    rule("l", "l NUM") <| $(var l : iterator<int>; n : FlexToken) : iterator<int> {
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_plain(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<PvPlain; array<string>>) => (l._0 is list ? length(l._0 as list) : 50) + length(l._1)
+    rule("l", "NUM") <| $() : tuple<PvPlain; array<string>> {
+        return <- (PvPlain(list = array<int>(1, 2)), array<string>("a"))
+    }
+    rule("l", "l NUM") <| $(var l : tuple<PvPlain; array<string>>; n : FlexToken) : tuple<PvPlain; array<string>> {
+        l._1 |> push("b")
+        return <- l
+    }
+    root("s")
+}
+
+//! the value or error of `parse` over `src`
+def pv_run(parse : function<(var p : Parser) : int>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let out = p.failed ? p.err : "{v}"
+    unsafe {
+        delete p
+    }
+    return out
+}
+
+[test(description = "a grammar whose value type holds a raw pointer, a lambda or a class pointer compiles and parses - an array, a table, a tuple and a nested tuple of node pointers, a struct with an array and a node pointer, a struct with a lambda, a variant with a pointer, an array of class pointers - as do the finalized kinds: an iterator and a plain-data variant in a tuple")]
+def test_pointer_values_compile(t : T?) {
+    t |> equal(pv_run(@@pv_list, "1 2 3 +"), "6")
+    t |> equal(pv_run(@@pv_table, "1 2 3"), "3")
+    t |> equal(pv_run(@@pv_tuple, "1 2 3"), "33")
+    t |> equal(pv_run(@@pv_nested, "1 2 3"), "133")
+    t |> equal(pv_run(@@pv_holder, "1 2 3"), "22")
+    t |> equal(pv_run(@@pv_lambda, "1 2 3"), "21")
+    t |> equal(pv_run(@@pv_variant, "1 2 3"), "6")
+    t |> equal(pv_run(@@pv_variant, "1"), "1")
+    t |> equal(pv_run(@@pv_class, "1 2 3"), "5")
+    t |> equal(pv_run(@@pv_iter, "1 2 3"), "3")
+    t |> equal(pv_run(@@pv_plain, "1 2 3"), "5")
+    t |> equal(pv_check_and_free(), 17)
+}
+
+[test(description = "the driver does not finalize a value that holds a raw pointer: after accepted parses whose action copies the list (:=) rather than moving it, parses refused at the end of input and by an action with lists on the stacks, an overwrite of those leftovers by the next parse, and pv_list_release(), every node keeps its value and the test frees each once")]
+def test_pointer_values_not_finalized(t : T?) {
+    t |> equal(pv_check_and_free(), 0)
+    t |> equal(pv_run(@@pv_list, "1 2 3 +"), "6")
+    t |> equal(pv_run(@@pv_list, "1 2 3"), "calc.txt:1:6: unexpected end of input, expected one of: '+', '-', NUM")
+    t |> equal(pv_run(@@pv_list, "1 2 - 4"), "calc.txt:1:7: bad")
+    t |> equal(pv_run(@@pv_list, "4 +"), "1")
+    t |> equal(pv_run(@@pv_list, "1 2 3 4"), "calc.txt:1:8: unexpected end of input, expected one of: '+', '-', NUM")
+    pv_list_release()
+    t |> equal(pv_run(@@pv_list, "1 2 +"), "3")
+    for (parse in [@@pv_table, @@pv_tuple, @@pv_nested, @@pv_holder, @@pv_variant]) {
+        pv_run(parse, "1 2 3 +")
+        pv_run(parse, "1 2")
+    }
+    let made = length(pv_nodes)
+    t |> equal(pv_check_and_free(), made)
+}
+
+//! an answer placed at the symbol below the refused token's neighbour, naming that symbol's file
+[unused_argument(p, expected)]
+def fl_at_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "bad here", line = b.x, col = b.y, file = bison_file_at(r, 1))
+}
+
+//! an answer placed at that symbol that names no file, as a hook written before `file` was
+[unused_argument(p, expected)]
+def fl_at_hook_no_file(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "bad here", line = b.x, col = b.y)
+}
+
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_at_hook, positions = true, default_reduction = "accepting")]
+def fl_placed(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_at_hook_no_file, positions = true, default_reduction = "accepting")]
+def fl_placed_no_file(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+[test(description = "an on_error hook that places its error at an earlier symbol names that symbol's file in the answer, and p.err carries it: x from a.h, y from b.c, refused z from c.h gives a.h at x's position; a hook that names no file keeps the lexer's file, as before the answer had one")]
+def test_hook_answer_file(t : T?) {
+    let lead = repeat("\n", 9) + " x" + repeat("\n", 10) + "  y "
+    t |> equal(fl_run(@@fl_placed, lead + "z"), "a.h:10:2: bad here")
+    t |> equal(fl_run(@@fl_placed_no_file, lead + "z"), "c.h:10:2: bad here")
+}
+
+// a list whose `^` panics and whose `(` parses `p.err` again from inside its action, a nested
+// parse that may panic, deleting its own parser before it passes the panic on; `nk_sum` the same
+// over a copyable value
+[bison(tokens = CTok, lexer = calc_lex)]
+def nk_list(var p : Parser) : array<int> {
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "'^'") <| $() : array<int> {
+        panic("nested boom")
+    }
+    rule("list", "'('") <| $() : array<int> {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var n = 0
+        try {
+            var inscope v <- nk_list(q)
+            n = length(v)
+        } recover {
+            unsafe {
+                delete q
+            }
+            bison_panic_again()
+        }
+        unsafe {
+            delete q
+        }
+        return <- [n]
+    }
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("list")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def nk_sum(var p : Parser) : int {
+    rule("sum", "NUM") <| $() => 1
+    rule("sum", "'^'") <| $() : int {
+        panic("nested boom")
+    }
+    rule("sum", "'('") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var v = 0
+        try {
+            v = nk_sum(q)
+        } recover {
+            unsafe {
+                delete q
+            }
+            bison_panic_again()
+        }
+        unsafe {
+            delete q
+        }
+        return v + 100
+    }
+    rule("sum", "sum NUM") <| $(s : int; n : FlexToken) => s + 1
+    root("sum")
+}
+
+//! `nk_list` over `p` as an int: its length
+def nk_list_len(var p : Parser) : int {
+    var inscope l <- nk_list(p)
+    return length(l)
+}
+
+//! `n` outer parses of `(` whose nested parse of `nested` panics, each recovered by the caller,
+//! which then releases the outer context: the live heap bytes they leave and the last panic's text
+def nk_panics(parse : function<(var p : Parser) : int>; release : function<() : void>; nested : string;
+              n : int) : tuple<bytes : uint64; text : string> {
+    var text = ""
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var q : Parser
+        parser_open(q, "(", "calc.txt")
+        q.err = nested
+        try {
+            invoke(parse, q)
+        } recover {
+            text = clone_string(this_context().last_exception)
+            invoke(release)
+        }
+        unsafe {
+            delete q
+        }
+    }
+    return (bytes = heap_bytes_allocated() - before, text = text)
+}
+
+[test(description = "a panic out of a nested parse's action frees the nested context and still reaches the caller with its text: after a warm-up, 10 and then 20 outer parses whose nested parse panics leave 0 live bytes, for a moved and a copied result, the caller's recover sees 'nested boom' as a direct panic gives it, and after the release the next ordinary parse over the outer context is right and allocates nothing")]
+def test_nested_panic_frees_context(t : T?) {
+    let cases <- [(@@nk_list_len, @@nk_list_release, 6), (@@nk_sum, @@nk_sum_release, 3)]
+    for (c in cases) {
+        nk_panics(c._0, c._1, "^", 3)
+        let a = nk_panics(c._0, c._1, "^", 10)
+        let b = nk_panics(c._0, c._1, "^", 20)
+        t |> equal(a.bytes, 0ul)
+        t |> equal(b.bytes, 0ul)
+        t |> equal(b.text, "nested boom\n")
+        var q : Parser
+        parser_open(q, "1 2 3", "calc.txt")
+        t |> equal(invoke(c._0, q), c._2)
+        parser_open(q, "1 2 3", "calc.txt")
+        let before = heap_bytes_allocated()
+        t |> equal(invoke(c._0, q), c._2)
+        t |> success(!q.failed, q.err)
+        t |> equal(heap_bytes_allocated() - before, 0ul)
+        unsafe {
+            delete q
+        }
+    }
+    var direct = ""
+    try {
+        var q : Parser
+        parser_open(q, "^", "calc.txt")
+        nk_sum(q)
+    } recover {
+        direct = clone_string(this_context().last_exception)
+        nk_sum_release()
+    }
+    t |> equal(direct, "nested boom\n")
+}
+
+[test(description = "an on_error hook that asks for the expected set on every refusal holds the heap flat: after a warm-up, 10 and then 20 parses of lz_narrow refused at a token and at the end of input, whose hook calls expected() each time, leave the live heap where it was")]
+def test_hook_expected_heap_flat(t : T?) {
+    lz_mode = "read"
+    for (src in ["1 + * 3", "1 +"]) {
+        for (n in [3, 10, 20]) {
+            let before = heap_bytes_allocated()
+            for (_ in range(n)) {
+                var q : Parser
+                parser_open(q, src, "calc.txt")
+                lz_narrow(q)
+                t |> success(q.failed, src)
+                unsafe {
+                    delete q
+                }
+            }
+            let left = heap_bytes_allocated() - before
+            t |> equal(left, 0ul, "{src} x{n}") if (n > 3)
+        }
+    }
+    lz_mode = "takes"
 }

@@ -84,7 +84,7 @@ def private quoted_name(c : int) : string {
 //! Read a right-hand side: names, quoted characters, and an optional trailing `%prec NAME`.
 def parse_rhs(text : string) : TextRhs {
     var res : TextRhs
-    let bytes <- to_bytes(text)
+    var inscope bytes <- to_bytes(text)
     let n = length(bytes)
     var i = 0
     var want_prec = false
@@ -163,7 +163,7 @@ def private kind_term(var g : TextGrammar; var by_kind : table<int; int>; name :
 // its own that no token kind reaches (yacc's `%prec UMINUS`)
 def private prec_term(var g : TextGrammar; var by_kind : table<int; int>;
                       tokens : table<string; int>; name : string) : int {
-    let bytes <- to_bytes(name)
+    var inscope bytes <- to_bytes(name)
     if (length(bytes) == 1 && !is_name_char(int(bytes[0]))) {
         return kind_term(g, by_kind, quoted_name(int(bytes[0])), int(bytes[0]))
     }
@@ -241,7 +241,7 @@ def grammar_from_text(rules : array<TextRule>; precs : array<TextPrec>; root : s
         g.err = "the grammar has no rules"
         return <- g
     }
-    var by_kind : table<int; int>
+    var inscope by_kind : table<int; int>
     for (r in rules) {
         rule_id(g.builder, r.lhs)
     }

@@ -4,13 +4,15 @@ options indenting = 4
 module _lalr_fixtures shared public
 
 require bison/lalr
+require dastest/testing_boost
 require daslib/strings_boost
 
 //! `lhs ::= words` into `gb`: a word starting with an upper-case letter is a rule, any other a
 //! terminal; the production's index in the builder
 def prod(var gb : LalrBuilder; lhs : string; text : string) : int {
-    var rhs : array<int>
-    for (w in split(text, " ")) {
+    var inscope rhs : array<int>
+    var inscope words <- split(text, " ")
+    for (w in words) {
         continue if (empty(w))
         let c = first_character(w)
         rhs |> push(c >= 'A' && c <= 'Z' ? rule_sym(rule_id(gb, w)) : term_sym(term_id(gb, w)))
@@ -34,4 +36,21 @@ def dangling_else() : LalrBuilder {
     prod(gb, "S", "other")
     prod(gb, "C", "cond")
     return <- gb
+}
+
+//! the live heap bytes `n` runs of `blk` leave
+def heap_left(n : int; blk : block<() : void>) : uint64 {
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        invoke(blk)
+    }
+    return heap_bytes_allocated() - before
+}
+
+//! the live heap `blk` leaves is flat: after a warm-up of 3 runs, 10 runs and then 20 runs leave
+//! 0 bytes each
+def expect_heap_flat(t : T?; name : string; blk : block<() : void>) {
+    heap_left(3, blk)
+    t |> equal(heap_left(10, blk), 0ul, name)
+    t |> equal(heap_left(20, blk), 0ul, name)
 }

@@ -61,6 +61,12 @@ def main() {
   and named tokens as their token, a `FlexToken` (`text(p.lexer, t)` is its text) - or none at
   all. A rule's type is what its actions return; a rule with no action passes its one value on; a
   rule whose actions return nothing yields no value. The root's value is the function's result.
+- A value the driver lets go - left on a stack by a failed parse, overwritten by the next parse,
+  read by an action without being moved on - is deleted only when its type cannot be copied and
+  its `delete` frees only what it owns (`typeinfo is_safe_to_delete`): arrays, tables, strings in
+  containers, iterators, and structs, tuples and variants of them. A value that holds a raw
+  pointer, a lambda or a class pointer, or is copyable, is never deleted by the driver; its pointees
+  stay the actions' to free.
 - A conflict precedence leaves to yacc's default is a compile warning in `bison -v` words - a style
   warning in a module that requires `daslib/style_lint`, a log line otherwise.
   `[bison(expected = N)]` is yacc's `%expect`: the grammar must have exactly `N` shift/reduce
@@ -83,7 +89,7 @@ def main() {
   value. Walk-through: `tutorials/01_calculator.das`.
 - An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
   recovery: the action ends at the call, no statement after it runs, its value is not kept, and
-  the parse stops; `p.err` is `file:line:col: text`, at the
+  the parse stops; `p.err` is `file:line:col: text`, the file the one the symbol's token came from, at the
   production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
   `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action - in a helper,
   or in a block, lambda, generator or match arm inside the action - fails the compile, and so
@@ -94,7 +100,9 @@ def main() {
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`, or when an action refuses unless
   `positions = false` says the hook reads none - **a hook that reads them under `positions = false`
-  still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**)
+  still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**;
+  `bison_file_at(r, depth)` names the file of each position, which an answer placed there passes as
+  its `file`; an answer without one prints the lexer's file)
   and the stack now, whether the end of input
   is expected (`r.takes_end`, one walk; false at the reduce bound), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in

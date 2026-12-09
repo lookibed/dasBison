@@ -438,7 +438,8 @@ def private header(var s : RScan; var decls : RDecls) {
     let rest = slice(line, colon + 1)
     let ty = type_text(rest)
     decls.result = trim(ty)
-    for (part in split(slice(rest, length(ty) + 1), ",")) {
+    var inscope parts <- split(slice(rest, length(ty) + 1), ",")
+    for (part in parts) {
         continue if (empty(trim(part)))
         var inscope kv <- split(part, "=")
         let key = length(kv) == 2 ? trim(kv[0]) : ""
@@ -482,7 +483,8 @@ def private type_line(var s : RScan; var decls : RDecls; line : string) {
     var any = false
     let names = close > open ? slice(line, close + 1) : ""
     let ty = close > open ? trim(slice(line, open + 1, close)) : ""
-    for (n in split_by_chars(names, " \t")) {
+    var inscope words <- split_by_chars(names, " \t")
+    for (n in words) {
         if (!empty(n)) {
             decls.types[n] = ty
             decls.type_lines[n] = s.line
@@ -542,7 +544,8 @@ def private count_word(word : string) : int {
 //! `%define lr.default-reduction`, `%start`, `%type`
 def private declaration(var s : RScan; var decls : RDecls; line : string) {
     var inscope items : array<string>
-    for (word in split_by_chars(line, " \t")) {
+    var inscope words <- split_by_chars(line, " \t")
+    for (word in words) {
         if (!empty(word)) {
             items |> push(word)
         }
@@ -671,8 +674,8 @@ def private put(var o : ROut; line : int; piece : string) {
 
 //! the translation: the `[bison]` function, one output line per line of `text`
 def bison_reader_source(text : string) : BisonReaderOutput {
-    var s = RScan(d <- to_bytes(text))
-    var decls = RDecls()
+    var inscope s = RScan(d <- to_bytes(text))
+    var inscope decls = RDecls()
     header(s, decls)
     var sep_found = false
     while (empty(s.err) && next_line(s)) {
@@ -704,7 +707,7 @@ def bison_reader_source(text : string) : BisonReaderOutput {
     if (!empty(s.err)) {
         return BisonReaderOutput(err = s.err, line = s.err_line)
     }
-    let rr <- plan_rules(s, decls, alts, root)
+    var inscope rr <- plan_rules(s, decls, alts, root)
     let expected = decls.expected >= 0 ? ", expected = {decls.expected}" : ""
     let expected_rr = decls.expected_rr >= 0 ? ", expected_rr = {decls.expected_rr}" : ""
     let dr = empty(decls.default_reduction) ? "" : ", default_reduction = \"{decls.default_reduction}\""

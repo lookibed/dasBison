@@ -7,6 +7,7 @@ module bison_parser shared public
 require bison/lalr
 require flex/flex public
 require daslib/strings_boost
+require daslib/rtti
 
 // What a `[bison]` parser runs on: the `Parser` it takes, and the helpers its generated driver
 // calls - a stack's growth, the token kind's terminal, the expected set, the error text.
@@ -79,6 +80,34 @@ def bison_grow(var stack : array<auto>; i : int) {
     let cap = capacity(stack)
     let twice = 2 * length(stack)
     stack |> resize(i < cap ? cap : (i < twice ? twice : i + 1))
+}
+
+//! A context's stack freed when the context is dropped: the values the driver finalizes go with it;
+//! of any other element type only the buffer goes.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
+def bison_free_stack(var stack : array<auto(T)>) {
+    static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
+        delete stack
+    } else {
+        stack |> clear()
+        unsafe {
+            delete stack
+        }
+    }
+}
+
+//! The panic a `recover` caught raised again with its text: `panic` ends the text it raises with a
+//! line break, which the caught text already has.
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks"), cold_path]
+def bison_panic_again() {
+    let text = clone_string(this_context().last_exception)
+    panic(ends_with(text, "\n") ? slice(text, 0, length(text) - 1) : text)
+}
+
+//! A context's refusal record freed when the context is dropped.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
+def bison_free_refusal(var r : BisonRefusal) {
+    delete r
 }
 
 //! The terminal of token kind `kind` through the kind map, -2 for a kind the grammar does not know.
@@ -171,16 +200,26 @@ def bison_default_text_at_read(p : auto; names, kind_names : array<string>; term
     return bison_default_text(p, names, kind_names, term, expected)
 }
 
-//! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
-//! lexer's position at the end of input: `p.err` is `file:line:col: text`.
+//! The parse failed with `text` at `line`:`col` in `file` ("" for the lexer's), or with `line` -1 at
+//! the refused token - the lexer's position at the end of input: `p.err` is `file:line:col: text`.
 [cold_path]
-def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string) {
+def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string; file : string = "") {
     p.failed = true
     let at_token = line < 0
     p.line = !at_token ? line : (at_end ? p.lexer.line : p.lexer.tok.line)
     p.col = !at_token ? col : (at_end ? p.lexer.col : p.lexer.tok.col)
-    let place = empty(p.lexer.file) ? "" : "{p.lexer.file}:"
+    let in_file = !at_token && !empty(file) ? file : p.lexer.file
+    let place = empty(in_file) ? "" : "{in_file}:"
     p.err = "{place}{p.line}:{p.col}: {text}"
+}
+
+//! A symbol's position in the position stack: where its first token starts, and the file that
+//! token came from - the lexer's `file` when the token was shifted.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+struct BisonPos {
+    line : int
+    col : int
+    file : string
 }
 
 //! What the `on_error` hook is handed about the token the driver refused.
@@ -195,6 +234,7 @@ struct BisonRefusal {
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
     read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty unless the hook's grammar keeps read-time positions - `positions = true`, or an action refuses, and never with `positions = false`
+    read_files : array<string>      //!< beside `read_positions`, the file each entry's position is in
     takes_end : bool                //!< the end of input is in the expected set: a reduce chain from `read_states` accepts it
 }
 
@@ -208,12 +248,20 @@ def bison_position_at(r : BisonRefusal; depth : int) : int2 {
     return i >= 1 && depth >= 0 ? r.read_positions[i] : int2(-1, -1)
 }
 
+//! The file of the position `bison_position_at(r, depth)` answers; "" where that answers `int2(-1, -1)`.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def bison_file_at(r : BisonRefusal; depth : int) : string {
+    let i = length(r.read_files) - 1 - depth
+    return i >= 1 && depth >= 0 ? r.read_files[i] : ""
+}
+
 //! The `on_error` hook's answer: the error's text and position, or a terminal the refused token is
 //! taken as.
 struct BisonAnswer {
     text : string                   //!< the error's text, "" for the default message's
     line : int = -1                 //!< the error's position, -1 for the default message's
     col : int = -1
+    file : string                   //!< the file `line` and `col` are in - `bison_file_at` of the symbol they name; "" for the lexer's
     kind : int = -1                 //!< a token kind the refused token is taken as, -1 none
     end_input : bool                //!< take the end of input in place of the refused token, which stays unread
 }
@@ -256,19 +304,24 @@ def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<stri
         r.names := names
     }
     r.read_positions |> clear()
+    r.read_files |> clear()
 }
 
 //! With the position stack, the refusal's `read_positions`, written in place: the position stack as
 //! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
 //! removed, kept in `saved[0 .. nsaved)` last removed first.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions"), cold_path]
-def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>; nsaved : int) {
+def bison_refusal_at(var r : BisonRefusal; at : array<BisonPos>; low : int; saved : array<BisonPos>; nsaved : int) {
     r.read_positions |> reserve(low + nsaved)
+    r.read_files |> reserve(low + nsaved)
     for (i in range(low)) {
-        r.read_positions |> push(at[i])
+        r.read_positions |> push(int2(at[i].line, at[i].col))
+        r.read_files |> push(at[i].file)
     }
     for (k in range(nsaved)) {
-        r.read_positions |> push(saved[nsaved - 1 - k])
+        let j = nsaved - 1 - k
+        r.read_positions |> push(int2(saved[j].line, saved[j].col))
+        r.read_files |> push(saved[j].file)
     }
 }
 
@@ -330,20 +383,23 @@ def bison_failed_at_accept(var p : auto) {
 //! The position of right-hand-side symbol `k` of a reduce whose right-hand side starts at `depth`
 //! of the position stack `at`; for `k` 0 or past it the production's position: its first symbol's,
 //! with no symbol the held token's (`held`), else the lexer's.
-def bison_rhs_at(at : array<int2>; depth, nrhs, k : int; p : auto; held : bool) : int2 {
+def bison_rhs_at(at : array<BisonPos>; depth, nrhs, k : int; p : auto; held : bool) : BisonPos {
     return at[depth + k - 1] if (k >= 1 && k <= nrhs)
     return at[depth] if (nrhs > 0)
-    return held ? int2(p.lexer.tok.line, p.lexer.tok.col) : int2(p.lexer.line, p.lexer.col)
+    return BisonPos(line = held ? p.lexer.tok.line : p.lexer.line, col = held ? p.lexer.tok.col : p.lexer.col,
+                    file = p.lexer.file)
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
-def bison_refused(var p : auto; at : array<int2>; depth, nrhs : int; held : bool) {
+def bison_refused(var p : auto; at : array<BisonPos>; depth, nrhs : int; held : bool) {
+    var file = p.lexer.file
     if (p.line < 0) {
         let pos = bison_rhs_at(at, depth, nrhs, p.col, p, held)
-        p.line = pos.x
-        p.col = pos.y
+        p.line = pos.line
+        p.col = pos.col
+        file = pos.file
     }
-    let place = empty(p.lexer.file) ? "" : "{p.lexer.file}:"
+    let place = empty(file) ? "" : "{file}:"
     p.err = "{place}{p.line}:{p.col}: {p.err}"
 }

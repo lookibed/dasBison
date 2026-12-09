@@ -76,10 +76,13 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
     let first = index is ExprConstInt && (index as ExprConstInt).value == 0
     var past = first ? qmacro(empty($i(stack))) : qmacro($e(index) >= length($i(stack)))
     if (move) {
+        var drop = drop_value(qmacro($i(stack)[$e(index)]))
         return <- qmacro_block_to_array() {
             if ($e(past)) {
                 $b(grows)
                 bison_grow($i(stack), $e(index))
+            } else {
+                $e(drop)
             }
             $i(stack)[$e(index)] <- $e(value)
         }
@@ -90,6 +93,17 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
             bison_grow($i(stack), $e(index))
         }
         $i(stack)[$e(index)] = $e(value)
+    }
+}
+
+//! the finalization of the value `value` names, for a type that cannot be copied and whose delete
+//! frees only what the value owns; no statement survives inference for any other type
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def private drop_value(value : ExpressionPtr) : ExpressionPtr {
+    return <- qmacro_expr() {
+        static_if (!typeinfo can_copy($e(value)) && typeinfo is_safe_to_delete($e(value))) {
+            delete $e(value)
+        }
     }
 }
 
@@ -655,7 +669,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
         mk.makeStructFlags.alwaysUseInitializer = true
         return <- qmacro_type(type<array<typedecl($e(mk).lexer.tok) -const -&>>)
     } elif (name == "bison`at" || name == "bison`saved_at") {
-        return <- qmacro_type(type<array<int2>>)
+        return <- qmacro_type(type<array<BisonPos>>)
     } elif (name == "bison`states" || name == "bison`saved" || name == "bison`probe") {
         return <- qmacro_type(type<array<int>>)
     } elif (name == "bison`refusal") {
@@ -806,13 +820,34 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
     let g_reduce = reduce_table(spec)
     let fill = reduce_fill(spec)
+    var frees : array<ExpressionPtr>
+    for (name in spec.stacks) {
+        if (name == "bison`refusal") {
+            frees |> push <| qmacro_expr() {
+                bison_free_refusal(bison`fresh.$f(name))
+            }
+        } else {
+            frees |> push <| qmacro_expr() {
+                bison_free_stack(bison`fresh.$f(name))
+            }
+        }
+    }
     var out <- qmacro_block_to_array() {
         if (bison`s.bison`busy) {
             var bison`fresh : $t(ctype)
-            static_if (typeinfo can_copy($c(fname)($i(p), bison`fresh))) {
-                return $c(fname)($i(p), bison`fresh)
-            } else {
-                return <- $c(fname)($i(p), bison`fresh)
+            try {
+                static_if (typeinfo can_copy($c(fname)($i(p), bison`fresh))) {
+                    var bison`nested = $c(fname)($i(p), bison`fresh)
+                    $b(frees)
+                    return bison`nested
+                } else {
+                    var bison`nested <- $c(fname)($i(p), bison`fresh)
+                    $b(frees)
+                    return <- bison`nested
+                }
+            } recover {
+                $b(frees)
+                bison_panic_again()
             }
         }
         bison`s.bison`busy = true
@@ -906,8 +941,11 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
     let rl & = unsafe(spec.rules[i])
     let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
+    var drops <- [for (a in args); drop_value(qmacro($i(a)))]
     if (rl.action == null) {
-        if (vals.rule_yields[lhs]) {
+        if (!vals.rule_yields[lhs]) {
+            reduce |> push_from(drops)
+        } else {
             let a = args[0]
             reduce |> push_from <| tick(spec, BisonCount.value_writes)
             reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro($i(a)), true)
@@ -919,8 +957,11 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         reduce |> push <| qmacro_expr() {
             var bison`r = $e(call)
         }
+        var drop_r = drop_value(qmacro(bison`r))
+        reduce |> push_from(drops)
         reduce |> push <| qmacro_expr() {
             if ($i(p).failed) {
+                $e(drop_r)
                 return true
             }
         }
@@ -933,11 +974,13 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         reduce |> push <| qmacro_expr() {
             var bison`r = $e(call)
         }
+        reduce |> push_from(drops)
         reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
     } else {
         var call = action_call(spec, i, args, false, at, null)
         reduce |> push_from <| tick(spec, BisonCount.action_calls)
         reduce |> push(call)
+        reduce |> push_from(drops)
     }
     return <- reduce
 }
@@ -1378,7 +1421,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
                                                         $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                                         bison`states, bison`low, bison`saved, bison`nsaved)
         }
-        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text)
+        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text, bison`ans.file)
         $b(release)
         return <- bison`none
     }
@@ -1448,9 +1491,9 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
     return <- none if (!spec.positions)
     let p = spec.param
-    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(int2(0, 0)), false)
+    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(BisonPos()), false)
     var shift <- qmacro_block_to_array() {
-        let bison`pos = int2($i(p).lexer.tok.line, $i(p).lexer.tok.col)
+        let bison`pos = BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
     }
     shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
     return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))
@@ -1572,7 +1615,8 @@ def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
 //! the loop head after the top state and its default reduce are read: with no token held in a
 //! defaulted state below the bound its reduce (`lr_no_read_action`'s rule), else `read` and the
 //! cell's action or the default reduce (`lr_action`'s rule) - for a kind the grammar does not know,
-//! which has no cell, the default reduce
+//! which has no cell, the default reduce; the `%nonassoc` error cells are looked up only in a grammar
+//! that has one
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
     let f = spec.tables
@@ -1581,6 +1625,10 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
     let g_no_default = "{f}`bison`no_default"
     var counted <- tick_defaulted(spec)
     var cells <- tick(spec, BisonCount.action_reads)
+    var may_default = qmacro(bison`act == 0 && bison`def >= 0)
+    if (!empty(t.no_default)) {
+        may_default = qmacro($e(may_default) && !($i(g_no_default) |> key_exists(bison`cell)))
+    }
     return <- qmacro_block_to_array() {
         $b(counted)
         if (bison`term == -1 && $i(g_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
@@ -1591,7 +1639,7 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
                 $b(cells)
                 let bison`cell = bison`top * $v(t.nterms) + bison`term
                 bison`act = $i(g_action)[bison`cell]
-                if (bison`act == 0 && bison`def >= 0 && !($i(g_no_default) |> key_exists(bison`cell))) {
+                if ($e(may_default)) {
                     bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
                 }
             } elif (bison`def >= 0) {

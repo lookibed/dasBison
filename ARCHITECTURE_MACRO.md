@@ -40,7 +40,9 @@ and a `lexer`, the status fields typed as `ParserStatus` types them (`failed : b
 string`, `line`, `col : int`, `pending : bool`). `scan(var lexer) : bool` returns `true` with the token in
 `lexer.tok`, or `false` at the end of input or, with `lexer.failed : bool` set, on an error the
 lexer words in `lexer.err : string` at `lexer.line` / `lexer.col : int`; `lexer.file : string`
-names the input, `""` none. Of a token the driver reads `kind : int`, `line` and `col : int`, and
+names the input, `""` none - the file of the last token read, which the driver copies into the
+position of each token it shifts (`ARCHITECTURE_ERRORS.md#stack-positions`), so a lexer whose input
+spans files refreshes `file` when a token's file changes. Of a token the driver reads `kind : int`, `line` and `col : int`, and
 it keeps the token whole on `array<typedecl(p.lexer.tok)>`, so a token with more fields (a
 pp-token's `has_space`, `at_bol`, `sym`) or other ones (a hand-written lexer's value) reaches an
 action as it was scanned, typed as the action's argument. A token is a plain value: the driver
@@ -134,7 +136,8 @@ it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'
 with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
 terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
-`lr_action`'s rule; a kind the grammar does not know, terminal -2, has no cell and takes the
+`lr_action`'s rule, the lookup emitted only for a grammar with a `%nonassoc` error cell
+(`test_no_nonassoc_lookup`); a kind the grammar does not know, terminal -2, has no cell and takes the
 default reduce alone, and is a held token to those reduces as any other. Both rules are written into the loop rather than called: the loop runs them on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for

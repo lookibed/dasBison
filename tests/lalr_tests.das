@@ -1,5 +1,9 @@
 options gen2
 options indenting = 4
+// live-heap tests run on the persistent heap: under dastest the default heap gives a freed block's
+// bytes back to heap_bytes_allocated only when it is the block allocated last, so a grown array's old
+// buffers, a rehashed table's and any block freed out of order stay counted
+options persistent_heap = true
 
 require dastest/testing_boost public
 require bison/lalr
@@ -595,4 +599,146 @@ def test_takes_at_read_is_lr_takes(t : T?) {
         }
     }
     t |> success(checks > 1000, "{checks} checks")
+}
+
+//! the live heap bytes `n` builds of `S ::= x` leave, every result held in an `inscope` local
+def private build_bytes(n : int) : uint64 {
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var inscope gb : LalrBuilder
+        prod(gb, "S", "x")
+        var inscope t <- build_lalr(gb, rule_id(gb, "S"))
+        var inscope r <- resolve_precedence(t, gb)
+        var inscope cs <- describe_conflicts(r.tables)
+    }
+    return heap_bytes_allocated() - before
+}
+
+//! the live heap bytes `n` runs of `lr_parse` over `text` leave, every result held in an `inscope` local
+def private parse_bytes(t : LalrTables; gb : LalrBuilder; text : string; n : int) : uint64 {
+    var inscope toks <- tokens(gb, text)
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var inscope r <- lr_parse(t, toks)
+    }
+    return heap_bytes_allocated() - before
+}
+
+[test(description = "the builder and the reference driver free their working storage: after a warm-up, the live heap after 20 builds of S ::= x (with precedence resolution and the conflict list) is the live heap after 10, and so is the heap after 20 lr_parse runs - an accepted and a refused one, with default reductions and with every reduce reading its lookahead (which keeps the read-time states) - against 10, every returned object held in an inscope local")]
+def test_builder_and_driver_heap_flat(t : T?) {
+    build_bytes(3)
+    let b10 = build_bytes(10)
+    t |> equal(build_bytes(20), b10)
+    t |> equal(b10, 0ul)
+    var inscope gb : LalrBuilder
+    prod(gb, "S", "x")
+    for (policy in [DefaultReduction.most, DefaultReduction.accepting]) {
+        var inscope tables <- build_lalr(gb, rule_id(gb, "S"), policy)
+        for (text in ["x", "x x"]) {
+            parse_bytes(tables, gb, text, 3)
+            let p10 = parse_bytes(tables, gb, text, 10)
+            t |> equal(parse_bytes(tables, gb, text, 20), p10, text)
+            t |> equal(p10, 0ul, text)
+        }
+    }
+}
+
+[test(description = "the builder functions of lalr free what they do not return, on the success path and on each error path: after a warm-up, 10 and then 20 calls leave the live heap where it was - the builder calls, build_lalr on a good grammar, an undeclared rule, an empty grammar, a rule deriving no terminal string and a grammar with conflicts, the describe_* family and set_default_reductions")]
+def test_lalr_builder_heap_flat(t : T?) {
+    var inscope good : LalrBuilder
+    prod(good, "S", "S S")
+    prod(good, "S", "x")
+    var inscope tb <- build_lalr(good, rule_id(good, "S"))
+    let x = tid(good, "x")
+    expect_heap_flat(t, "builder calls") {
+        var inscope gb : LalrBuilder
+        declare_terms(gb, 3)
+        let s = rule_id(gb, "S")
+        let tx = term_id(gb, "x")
+        var inscope rhs <- [term_sym(tx), rule_sym(s)]
+        add_production(gb, s, rhs)
+        var inscope names : array<string>
+        var inscope index : table<string; int>
+        intern(names, index, "a")
+    }
+    for (kind in range(5)) {
+        expect_heap_flat(t, "build_lalr kind {kind}") {
+            var inscope gb : LalrBuilder
+            if (kind == 0) {
+                prod(gb, "S", "x")
+            } elif (kind == 1) {
+                prod(gb, "S", "U")
+            } elif (kind == 2) {
+                rule_id(gb, "S")
+            } elif (kind == 3) {
+                prod(gb, "S", "S x")
+            } else {
+                prod(gb, "S", "S S")
+                prod(gb, "S", "x")
+            }
+            var inscope r <- build_lalr(gb, rule_id(gb, "S"), DefaultReduction.accepting)
+        }
+    }
+    expect_heap_flat(t, "describe_*") {
+        let a = describe_prod(tb, 1)
+        var inscope items <- state_items(tb, 1)
+        let b = describe_item(tb, items[0])
+        let c = describe_action(tb, tb.action[x])
+        var inscope cs <- describe_conflicts(tb)
+    }
+    expect_heap_flat(t, "set_default_reductions") {
+        var inscope copy := tb
+        set_default_reductions(copy, DefaultReduction.consistent)
+    }
+}
+
+[test(description = "the driver functions of lalr free what they do not return: after a warm-up, 10 and then 20 calls leave the live heap where it was - lr_action, lr_no_read_action, the lr_takes family, prod_columns, lr_expected, lr_keep_popped, lr_stack_at_read, the scalar helpers, and lr_parse accepting, refusing and over tables with err set")]
+def test_lalr_driver_heap_flat(t : T?) {
+    var inscope good : LalrBuilder
+    prod(good, "S", "S S")
+    prod(good, "S", "x")
+    var inscope tb <- build_lalr(good, rule_id(good, "S"))
+    var inscope bad : LalrBuilder
+    prod(bad, "S", "U x")
+    rule_id(bad, "U")
+    var inscope bad_t <- build_lalr(bad, rule_id(bad, "S"))
+    t |> success(!empty(bad_t.err))
+    var inscope cols <- prod_columns(tb)
+    var inscope stack <- [0]
+    var inscope toks <- tokens(good, "x x x")
+    var inscope refused <- tokens(good, "")
+    let x = tid(good, "x")
+    expect_heap_flat(t, "lr_action, lr_no_read_action") {
+        let a = lr_action(tb.action, tb.defred, tb.no_default, tb.nterms, 0, x)
+        let b = lr_no_read_action(tb.defaulted, tb.defred, 0, false, 0)
+    }
+    expect_heap_flat(t, "lr_takes family") {
+        let a = lr_takes(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules, stack, x)
+        var inscope probe <- [0]
+        let b = lr_takes_on(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules, probe, x)
+        let c = lr_takes_at_read(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules, stack, 1, stack, 0, probe, x)
+    }
+    expect_heap_flat(t, "prod_columns, lr_expected") {
+        var inscope pc <- prod_columns(tb)
+        var inscope e <- lr_expected(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules, stack)
+    }
+    expect_heap_flat(t, "lr_keep_popped, lr_stack_at_read") {
+        var inscope deep <- [0, 1, 2]
+        var inscope saved : array<int>
+        var low = 3
+        lr_keep_popped(deep, low, saved, 1)
+        var inscope at <- lr_stack_at_read(deep, low, saved)
+    }
+    for (accepted in [true, false]) {
+        expect_heap_flat(t, "lr_parse") {
+            var inscope r <- lr_parse(tb, accepted ? toks : refused)
+        }
+    }
+    expect_heap_flat(t, "scalar helpers") {
+        let a = is_shift(1) && sym_is_rule(rule_sym(0)) && sym_rule_of(-1) == 0
+        let b = reduce_action(1) + reduce_prod(-2) + term_sym(1)
+    }
+    expect_heap_flat(t, "lr_parse err tables") {
+        var inscope r <- lr_parse(bad_t, toks)
+    }
 }
