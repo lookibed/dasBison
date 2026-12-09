@@ -149,7 +149,7 @@ context by reference and the reduce's `depth`; it moves the right-hand side's va
 takes out of their slots (into locals, last symbol first, so the arguments never depend on
 evaluation order), calls the action function, and writes its result in slot `depth` of the rule's
 stack (`ARCHITECTURE_STACKS.md#value-slots`); with an action that calls `bison_refuse` in the grammar, it answers whether its
-action refused. A null entry is a reduce that moves no value and runs nothing - an action-less
+action refused, and a refusing action's answer comes before the write (`ARCHITECTURE_ERRORS.md#action-refusal`). A null entry is a reduce that moves no value and runs nothing - an action-less
 unit rule whose class shares one stack (`ARCHITECTURE_STACKS.md#unit-reduce`) - so the call is
 skipped. The goto after it is one uniform block for every production: the `lhs` and `len`
 columns give the rule and the cut, the GOTO cell the state, written in its slot. A reduce

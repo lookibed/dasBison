@@ -138,30 +138,83 @@ def private block_yields(var blk : ExprBlock?) : bool {
     return yields
 }
 
-//! finds a call of `bison_refuse` anywhere in an action
+//! whether `e` is a call of `bison_refuse`, or of the `bison`refuse` it is renamed to
+def private is_refusal(e : Expression const?) : bool {
+    return false if (!(e is ExprCall))
+    let name = string((e as ExprCall).name)
+    return name == "bison_refuse" || ends_with(name, "::bison_refuse") || ends_with(name, "bison`refuse")
+}
+
+//! the calls of `bison_refuse` in an action: every one, the ones in a block or lambda nested in it,
+//! the ones that are statements of a block of the action itself
 class private RefuseScan : AstVisitor {
-    found : bool
+    depth : int
+    found : int
+    nested : Expression const?
+    statements : int
+    def override preVisitExprMakeBlock(expr : ExprMakeBlock?) {
+        depth++
+    }
+    def override visitExprMakeBlock(var expr : ExprMakeBlock?) : ExpressionPtr {
+        depth--
+        return expr
+    }
     def override preVisitExprCall(expr : ExprCall?) {
-        let name = string(expr.name)
-        found ||= name == "bison_refuse" || ends_with(name, "::bison_refuse")
+        return if (!is_refusal(expr))
+        found++
+        if (depth > 0 && nested == null) {
+            nested = expr
+        }
+    }
+    def override preVisitExprBlock(blk : ExprBlock?) {
+        return if (depth > 0)
+        for (s in blk.list) {
+            statements += is_refusal(s) ? 1 : 0
+        }
     }
 }
 
 //! renames every `bison_refuse` call of an action's body to `bison`refuse`, the spelling a call
-//! outside an action does not reach
+//! outside an action does not reach, and puts `leave` - a return from the action - after each
 class private RefuseRename : AstVisitor {
+    leave : ExpressionPtr
     def override visitExprCall(var expr : ExprCall?) : ExpressionPtr {
-        let name = string(expr.name)
-        if (name == "bison_refuse" || ends_with(name, "::bison_refuse")) {
+        if (is_refusal(expr)) {
             expr.name := "bison_parser::bison`refuse"
         }
         return expr
     }
+    def override visitExprBlock(var blk : ExprBlock?) : ExpressionPtr {
+        if (leave != null) {
+            leave_after_refusals(blk.list, leave)
+        }
+        return blk
+    }
 }
 
+//! `list` with a clone of `leave` after every statement that refuses
+def private leave_after_refusals(var list : dasvector`ptr`Expression; leave : ExpressionPtr) {
+    var refusals = 0
+    for (s in list) {
+        refusals += is_refusal(s) ? 1 : 0
+    }
+    return if (refusals == 0)
+    var stmts : array<ExpressionPtr>
+    stmts |> reserve(length(list) + refusals)
+    for (s in list) {
+        stmts |> push(s)
+        stmts |> push(clone_expression(leave)) if (is_refusal(s))
+    }
+    list |> clear()
+    for (s in stmts) {
+        list |> push(s)
+    }
+}
+
+//! renames the refusals of an action's body to `bison`refuse`; with `leave`, each is followed by it
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
-def private rename_refusals(var blk : ExprBlock?) {
-    var scan = new RefuseRename()
+def private rename_refusals(var blk : ExprBlock?; var leave : ExpressionPtr) {
+    var scan = new RefuseRename(leave = leave)
     make_visitor(*scan) $(adapter) {
         for (s in blk.list) {
             visit_expression(s, adapter)
@@ -170,18 +223,29 @@ def private rename_refusals(var blk : ExprBlock?) {
     unsafe {
         delete scan
     }
+    leave_after_refusals(blk.list, leave) if (leave != null)
 }
 
-//! whether an action can refuse the parse: it calls `bison_refuse` itself
+//! whether an action can refuse the parse: it calls `bison_refuse` itself. A call in a block or
+//! lambda nested in the action, or one that is not a statement of its own, fails the compile: the
+//! return that leaves the action at the call would leave only the nested block
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
-def private block_refuses(var blk : ExprBlock?) : bool {
+def private block_refuses(var spec : BisonSpec; var blk : ExprBlock?) : bool {
     var scan = new RefuseScan()
     make_visitor(*scan) $(adapter) {
         for (s in blk.list) {
             visit_expression(s, adapter)
         }
     }
-    let refuses = scan.found
+    for (s in blk.list) {
+        scan.statements += is_refusal(s) ? 1 : 0
+    }
+    if (scan.nested != null) {
+        fail_at(spec, "bison_refuse is called directly in a rule's action, not in a block or lambda inside it: it leaves the action at once", scan.nested)
+    } elif (scan.statements != scan.found) {
+        fail_at(spec, "bison_refuse is a statement of its own in a rule's action: it leaves the action at once", blk)
+    }
+    let refuses = scan.found > 0
     unsafe {
         delete scan
     }
@@ -206,7 +270,7 @@ def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
     if (has_block) {
         r.action = call.arguments[2] |> unquote_block
         r.yields = block_yields(r.action)
-        r.refuses = block_refuses(r.action)
+        r.refuses = block_refuses(spec, r.action)
         spec.refuses ||= r.refuses
     }
     spec.rules |> emplace(r)
@@ -397,12 +461,63 @@ def private action_name(spec : BisonSpec; i : int) : string => "{spec.tables}`bi
 def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.stack_of[r]}"
 
 //! production `i`'s action as a private function: the parser, then the action's arguments, each
-//! `var` - the value is the action's own, popped off its stack
+//! `var` - the value is the action's own, popped off its stack. A refusing action leaves at each
+//! refusal (`action_leave`).
 def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
                        var errors : das_string) : bool {
     let r & = unsafe(spec.rules[i])
+    var leave : ExpressionPtr
+    if (r.refuses) {
+        let declared = r.action.returnType != null && !r.action.returnType.isAuto
+        if (r.yields && !declared) {
+            return false if (!add_action_fn(spec, i, type_probe_name(spec, i), parser_type, null, errors))
+        }
+        leave = action_leave(spec, i, parser_type)
+    }
+    return add_action_fn(spec, i, action_name(spec, i), parser_type, leave, errors)
+}
+
+//! the name of the never-called copy of production `i`'s action whose result type a refusal of
+//! the action returns when the action declares none
+def private type_probe_name(spec : BisonSpec; i : int) : string => "{spec.tables}`bison`act`{i}`type"
+
+//! the statement a refusal of production `i`'s action is followed by: a return from the action, of
+//! a default value of its result type when it yields one - the declared type, else the type of its
+//! never-called copy (`type_probe_name`)
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+def private action_leave(spec : BisonSpec; i : int; parser_type : TypeDeclPtr) : ExpressionPtr {
+    let r & = unsafe(spec.rules[i])
     let at = r.site.at
-    var fn <- new Function(at = at, atDecl = at, name := action_name(spec, i),
+    if (!r.yields) {
+        return qmacro_expr() {
+            return
+        }
+    }
+    var tp : TypeDeclPtr
+    if (r.action.returnType != null && !r.action.returnType.isAuto) {
+        tp = clone_type(r.action.returnType)
+    } else {
+        let none : array<string>
+        var probe = action_call(spec, i, none, true, at, parser_type) as ExprCall
+        probe.name := type_probe_name(spec, i)
+        tp = qmacro_type(type<typedecl($e(probe))>)
+    }
+    tp.flags.constant = false
+    tp.flags.ref = false
+    return qmacro_expr() {
+        {
+            var bison`refused : $t(tp)
+            return <- bison`refused
+        }
+    }
+}
+
+//! production `i`'s action as the private function `name`, `leave` after each refusal when not null
+def private add_action_fn(spec : BisonSpec; i : int; name : string; parser_type : TypeDeclPtr; var leave : ExpressionPtr;
+                          var errors : das_string) : bool {
+    let r & = unsafe(spec.rules[i])
+    let at = r.site.at
+    var fn <- new Function(at = at, atDecl = at, name := name,
                            flags = FunctionFlags.privateFunction)
     var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
     pvar.flags.generated = true
@@ -424,7 +539,7 @@ def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
     body.returnType = null
     body.blockFlags.isClosure = false
     body.genFlags.generated = true
-    rename_refusals(body) if (r.refuses)
+    rename_refusals(body, leave) if (r.refuses)
     fn.body = body
     if (!(compiling_module() |> add_function(fn))) {
         errors := "can't add the action function of {rule_name(spec, i)}"
@@ -770,6 +885,20 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
             reduce |> push_from <| tick(spec, BisonCount.value_writes)
             reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro($i(a)), true)
         }
+    } elif (rl.yields && rl.refuses) {
+        let p = spec.param
+        var call = action_call(spec, i, args, false, at, null)
+        reduce |> push_from <| tick(spec, BisonCount.action_calls)
+        reduce |> push <| qmacro_expr() {
+            var bison`r = $e(call)
+        }
+        reduce |> push <| qmacro_expr() {
+            if ($i(p).failed) {
+                return true
+            }
+        }
+        reduce |> push_from <| tick(spec, BisonCount.value_writes)
+        reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
     } elif (rl.yields) {
         var call = action_call(spec, i, args, false, at, null)
         reduce |> push_from <| tick(spec, BisonCount.action_calls)

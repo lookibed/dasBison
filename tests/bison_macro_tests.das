@@ -2663,6 +2663,99 @@ def test_refuse_in_helper(t : T?) {
     t |> equal(compile_issues("refuse_direct.das", direct), "")
 }
 
+var private ra_after = 0
+
+// actions with statements after their refusal, each counting in `ra_after`: `^` refuses as its first
+// statement, `*` inside a nested `if`, `/` inside a loop on its second turn; `<` declares no result
+// type; `-` is a rule without a value, its action void, refusing whenever a token is read
+[bison(tokens = CTok, lexer = calc_lex)]
+def ra_calc(var p : Parser) : int {
+    rule("list", "item") <| $(a : int) => a
+    rule("list", "list item") <| $(a, b : int) => a + b
+    rule("item", "NUM") <| $(t : FlexToken) => to_int(text(p.lexer, t))
+    rule("item", "'^'") <| $() : int {
+        bison_refuse(p, "caret")
+        ra_after++
+        return 7
+    }
+    rule("item", "'*' NUM") <| $(t : FlexToken) : int {
+        let n = to_int(text(p.lexer, t))
+        if (n > 0) {
+            if (n == 5) {
+                bison_refuse(p, "five", t.line, t.col)
+                ra_after++
+            }
+            ra_after += 10
+        }
+        ra_after += 100
+        return n
+    }
+    rule("item", "'/' NUM") <| $(t : FlexToken) : int {
+        for (i in range(3)) {
+            ra_after++
+            bison_refuse(p, "turn") if (i == 1 && text(p.lexer, t) == "0")
+        }
+        ra_after += 10
+        return 2
+    }
+    rule("item", "'<' NUM") <| $(t : FlexToken) {
+        bison_refuse(p, "lt") if (text(p.lexer, t) == "0")
+        ra_after++
+        return 3
+    }
+    rule("item", "mark NUM") <| $(t : FlexToken) => 4
+    rule("mark", "'-'") <| $() {
+        bison_refuse(p, "minus") if (p.lexer.tok.line > 0)
+        ra_after++
+    }
+    root("list")
+}
+
+//! `ra_calc` over `src` read as `calc.txt`: its value or the error, then `ra_after`
+def private ra_run(src : string) : string {
+    ra_after = 0
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = ra_calc(p)
+    return p.failed ? "{p.err} | {ra_after}" : "{v} | {ra_after}"
+}
+
+[test(description = "bison_refuse leaves its action at once, as bison's YYERROR: no statement after it runs - as the first statement, in a nested if, in a loop, in an action without a declared result type, in a void action of a rule without a value - and the parse stops with the refusal's text")]
+def test_refusal_leaves_action(t : T?) {
+    t |> equal(ra_run("1 *3 /4 <2"), "9 | 124")
+    t |> equal(ra_run("1 ^ 2"), "calc.txt:1:3: caret | 0")
+    t |> equal(ra_run("1 *5 2"), "calc.txt:1:4: five | 0")
+    t |> equal(ra_run("/0"), "calc.txt:1:1: turn | 2")
+    t |> equal(ra_run("<0 1"), "calc.txt:1:1: lt | 0")
+    t |> equal(ra_run("1 - 4"), "calc.txt:1:3: minus | 0")
+}
+
+[test(description = "a refusing action's result is not written: on a fresh context the value stack its rule's value would be written to stays empty")]
+def test_refusal_writes_no_value(t : T?) {
+    var ctx <- make_ra_calc_stacks(0)
+    var p : Parser
+    parser_open(p, "^", "")
+    ra_calc_with(p, ctx)
+    t |> success(p.failed)
+    t |> equal(length(ctx.bison`v`1), 0)
+    parser_open(p, "4", "")
+    t |> equal(ra_calc_with(p, ctx), 4)
+    t |> success(length(ctx.bison`v`1) > 1, "the same stack takes a value written")
+}
+
+[test(description = "bison_refuse in a block or lambda inside an action fails the compile at the call, a return there would leave the block, not the action; so does a bison_refuse that is not a statement of its own")]
+def test_refuse_in_block(t : T?) {
+    let body = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        each_one() $() \{\n            bison_refuse(p, \"no\")\n        \}\n        return 1\n    \}\n"
+    let src = replace(grammar_module(body), "[bison(",
+                      "def each_one(blk : block<() : void>) \{\n    invoke(blk)\n\}\n[bison(")
+    let issues = compile_issues("refuse_block.das", src)
+    t |> has_issue(issues, "bison_refuse is called directly in a rule's action, not in a block or lambda inside it")
+    t |> has_issue(issues, "refuse_block.das:20:")
+    let arg = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        debug(bison_refuse(p, \"no\"))\n        return 1\n    \}\n"
+    t |> has_issue(compile_issues("refuse_arg.das", grammar_module(arg)),
+                   "bison_refuse is a statement of its own in a rule's action")
+}
+
 [test(description = "positions = true without an on_error hook fails the compile: only the hook reads the position stack")]
 def test_positions_arg(t : T?) {
     let tok = "enum Tok \{\n    NUM = 256\n\}\n"

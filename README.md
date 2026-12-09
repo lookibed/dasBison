@@ -82,9 +82,12 @@ def main() {
   (`file:line:col: unexpected TOKEN, expected one of: a, b, c`) and the function returns the default
   value. Walk-through: `tutorials/01_calculator.das`.
 - An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
-  recovery: the parse stops after the action, `p.err` is `file:line:col: text`, at the
+  recovery: the action ends at the call, no statement after it runs, its value is not kept, and
+  the parse stops; `p.err` is `file:line:col: text`, at the
   production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
-  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action fails the compile.
+  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action - in a helper,
+  or in a block or lambda inside the action - fails the compile, and so does a call that is not a
+  statement of its own.
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`, or when an action refuses unless

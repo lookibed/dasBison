@@ -285,7 +285,8 @@ def bison_substitute(kind_terms : array<int>; eof : int; ans : BisonAnswer) : in
 //! An action refuses the parse, bison's `YYERROR`: the parse stops with `text` at the position of
 //! the reduced production's right-hand-side symbol `k`, counted from 1 as bison's `@k`, or at the
 //! production's own position when `k` is 0 or past its right-hand side. Called only directly in a
-//! rule's action, which the macro rewrites to `bison`refuse`; anywhere else the compile fails.
+//! rule's action, as a statement of its own, which the macro rewrites to `bison`refuse` and a return
+//! from the action; anywhere else the compile fails.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), unused_argument(p, text, k)]
 def bison_refuse(var p : auto; text : string; k : int = 0) {
     concept_assert(false, "bison_refuse is called only directly in a [bison] rule's action: a helper returns what it found and the action refuses")
