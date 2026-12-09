@@ -1,5 +1,8 @@
 options gen2
 options indenting = 4
+// live-heap tests run on the persistent heap: under dastest the default heap gives a freed block's
+// bytes back to heap_bytes_allocated only when it is the block allocated last, so a grown array's old
+// buffers, a rehashed table's and any block freed out of order stay counted
 options persistent_heap = true
 
 require dastest/testing_boost public
