@@ -31,9 +31,10 @@ names no token fails it at its first rule, since the kind map would have no entr
 ## An action refuses the parse {#action-refusal}
 
 `bison_refuse(p, text)`, `bison_refuse(p, text, k)` and `bison_refuse(p, text, line, col)` are
-bison's `YYERROR` without error recovery: the action marks the parse failed and the driver stops it
-right after the action returns. The action itself goes on to its end and returns its value, which
-the driver writes in its slot; it then writes neither the goto state nor a position, runs no other action,
+bison's `YYERROR` without error recovery: the action marks the parse failed and leaves at once - no
+statement after the call runs, in a nested `if` or loop of the action as well - and the driver stops
+the parse before it writes the action's result in its slot. It then writes neither the goto state nor
+a position, runs no other action,
 calls neither the lexer nor the `reclassify` hook, and returns the default value with `p.failed`
 set, `p.line` / `p.col` the refusal's position and `p.err` `file:line:col: text`. The reduces of
 default states before it, under `most` and `consistent`, have run with their actions, as before any
@@ -53,7 +54,18 @@ Actions read positions through the tokens they take as arguments (a named token'
 a rule's value or a quoted character carries none, which is what `k` reaches. `k` reads the position
 stack (`#stack-positions`), which the driver keeps whenever some action of the grammar calls
 `bison_refuse`: the macro finds the call in the
-action's body before inference (`block_refuses`), by its name, in nested blocks too. Once some
+action's body before inference (`block_refuses`), by its name, in nested blocks too. The macro puts
+a return after each call (`action_leave`): bare in an action without a value, else of a
+default-initialized value of the action's result type - the declared one, or, when the action
+declares none, the type of a never-called copy of the action without those returns, so the
+action's own type is not read while it is inferred. The return leaves only the function it is in, so
+a call in a block, lambda, generator or match arm nested in the action, or a call that is not a
+statement in a block's list of the action - an argument, a returned value, a call in a `finally` -
+fails the compile at the call. A call with named arguments is found and renamed as a positional
+one. A statement after an unconditional call in an action without a value never runs, and the lint
+reports it as `LINT001` unreachable code; in an action with a value the return sits in a block of
+its own, which the lint does not look past. A refusing action's reduce tests `p.failed` after the call and
+answers before the write of the result (`make_reduce`), so its value is never written. Once some
 action calls it, every reduce function answers whether its action refused - `p.failed` for a
 refusing action's, `false` for every other - and the driver follows each call of a reduce-table
 entry with one `if (invoke(...))` test of that answer, whose branch is `bison_refused`. A grammar

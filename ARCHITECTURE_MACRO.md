@@ -134,7 +134,8 @@ it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'
 with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
 terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
-`lr_action`'s rule. Both rules are written into the loop rather than called: the loop runs them on
+`lr_action`'s rule; a kind the grammar does not know, terminal -2, has no cell and takes the
+default reduce alone, and is a held token to those reduces as any other. Both rules are written into the loop rather than called: the loop runs them on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for
 `lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
@@ -148,7 +149,7 @@ context by reference and the reduce's `depth`; it moves the right-hand side's va
 takes out of their slots (into locals, last symbol first, so the arguments never depend on
 evaluation order), calls the action function, and writes its result in slot `depth` of the rule's
 stack (`ARCHITECTURE_STACKS.md#value-slots`); with an action that calls `bison_refuse` in the grammar, it answers whether its
-action refused. A null entry is a reduce that moves no value and runs nothing - an action-less
+action refused, and a refusing action's answer comes before the write (`ARCHITECTURE_ERRORS.md#action-refusal`). A null entry is a reduce that moves no value and runs nothing - an action-less
 unit rule whose class shares one stack (`ARCHITECTURE_STACKS.md#unit-reduce`) - so the call is
 skipped. The goto after it is one uniform block for every production: the `lhs` and `len`
 columns give the rule and the cut, the GOTO cell the state, written in its slot. A reduce
@@ -242,7 +243,7 @@ which reads that token first, the typedef-scope cases f6, f9 and f16 are refused
 Without the argument `make_retag` emits nothing and no `acts` table exists: the reduce step is the
 one above, with no read, no call and no branch. With it, every reduce gains the read of
 `acts[prod]` and its test; the reduce of an action production then gains two comparisons of the
-held terminal (`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison
+held terminal (`term != -1`, `term != eof`) and, when a token is held, the call and one comparison
 of the returned kind with the token's; a changed kind costs the kind map's lookup and the
 error-state reset.
 

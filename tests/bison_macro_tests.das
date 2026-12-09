@@ -97,6 +97,153 @@ def test_runtime_edges(t : T?) {
     t |> equal(p.err, "")
 }
 
+var private uk_log : array<string>
+
+// `s: n 'a' | 'q' | e 'y'; n: 'x' | 'x' 'b'; e: ε` over single letters, the actions of `n` and `e`
+// logged: under most, `n: 'x'` is the default of the state after 'x' and `e: ε` of the start state,
+// neither state defaulted; 'z' is a kind the grammar does not know
+[bison(tokens = CTok, lexer = letter_lex)]
+def uk_most(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, default_reduction = "consistent")]
+def uk_consistent(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, default_reduction = "accepting")]
+def uk_accepting(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+//! `what`, logged
+def uk_logged(what : string) : string {
+    uk_log |> push(what)
+    return what
+}
+
+//! the terminals `letter_lex` reads from `src` through the kinds of `g`, -2 for a kind it does not know
+def private uk_terms(g : TextGrammar; src : string) : array<int> {
+    var p : Parser
+    parser_open(p, src, "")
+    var out : array<int>
+    while (letter_lex(p.lexer)) {
+        let term = find_index(g.term_kinds, p.lexer.tok.kind)
+        out |> push(term >= 0 ? term : -2)
+    }
+    return <- out
+}
+
+//! `parse` over `src`: the log of actions, then the error or the value
+def private uk_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    uk_log |> clear()
+    var p : Parser
+    parser_open(p, src, "")
+    let v = invoke(parse, p)
+    return "{uk_log} {p.failed ? p.err : v}"
+}
+
+[test(description = "a token kind the grammar does not know is refused as any wrong terminal is: the default reduction of the state it is read in runs first, with its action - under most, consistent and accepting; as the first token; in a state without a default it is refused at once; lr_parse over the same tables takes the same reductions")]
+def test_unknown_kind_takes_defaults(t : T?) {
+    let parsers <- [@@uk_most, @@uk_consistent, @@uk_accepting]
+    let modes <- [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting]
+    // the input with the unknown 'z', the same with a known wrong token, that token, and the log before
+    // the refusal under most, consistent and accepting
+    let cases <- [("x z", "x q", "q", "[ n]", "[]", "[]"),
+                  ("z", "a", "a", "[ e]", "[]", "[]"),
+                  ("x b z", "x b q", "q", "[ nb]", "[ nb]", "[]")]
+    for (parse, mode in parsers, modes) {
+        for (c in cases) {
+            let unknown = uk_run(parse, c._0)
+            let known = uk_run(parse, c._1)
+            let logged = mode == DefaultReduction.most ? c._3 : (mode == DefaultReduction.consistent ? c._4 : c._5)
+            t |> success(starts_with(unknown, "{logged} "), "{mode} '{c._0}': {unknown}")
+            t |> success(find(unknown, "unexpected token kind 122") >= 0, unknown)
+            t |> equal(unknown, replace(known, "unexpected '{c._2}'", "unexpected token kind 122"), "{mode} '{c._0}'")
+        }
+    }
+    let rules <- [TextRule(lhs = "s", rhs = "n 'a'"), TextRule(lhs = "s", rhs = "'q'"),
+                  TextRule(lhs = "s", rhs = "e 'y'"), TextRule(lhs = "n", rhs = "'x'"),
+                  TextRule(lhs = "n", rhs = "'x' 'b'"), TextRule(lhs = "e", rhs = "")]
+    let precs : array<TextPrec>
+    let g <- grammar_from_text(rules, precs, "s", {"NUM" => 256})
+    t |> equal(g.err, "")
+    for (mode in modes) {
+        let res <- resolve_precedence(build_lalr(g.builder, g.root, mode), g.builder)
+        for (c in cases) {
+            var inscope unknown <- uk_terms(g, c._0)
+            var inscope known <- uk_terms(g, c._1)
+            let a <- lr_parse(res.tables, unknown)
+            let k <- lr_parse(res.tables, known)
+            t |> success(!a.ok && !k.ok)
+            t |> equal(a.reductions, k.reductions, "{mode} '{c._0}'")
+        }
+        let first <- lr_parse(res.tables, [-2])
+        t |> equal(length(first.reductions), mode == DefaultReduction.most ? 1 : 0, "{mode}: e reduced before the unknown first token")
+    }
+}
+
+// `s: e 'y' | 'q' | 'w' f 'y'; f: g | 'v'; e: ε; g: ε` whose empty rule `e` refuses at its own
+// position, the held token's, and whose `f: g` refuses at `g`'s, the position stack's; and
+// `s: e 'y' | 'q'` with a reclassify hook that takes the unknown 'z' as 'y'
+[bison(tokens = CTok, lexer = letter_lex)]
+def uk_refusing(var p : Parser) : string {
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "'w' f 'y'") <| $(f : string) => "w{f}y"
+    rule("f", "g") <| $(g : string) : string {
+        bison_refuse(p, "at g", 1)
+        return g
+    }
+    rule("f", "'v'") <| $() => "v"
+    rule("e", "") <| $() : string {
+        bison_refuse(p, "empty")
+        return "e"
+    }
+    rule("g", "") <| $() => "g"
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, reclassify = uk_retag)]
+def uk_retagged(var p : Parser) : string {
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+//! the reclassify hook of `uk_retagged`: 'z' is taken as 'y'
+def uk_retag(p : Parser) : int => p.lexer.tok.kind == 'z' ? 'y' : p.lexer.tok.kind
+
+[test(description = "a token kind the grammar does not know is a held token to the reduces it is taken by default before: an empty rule's refusal names its position, and so does a later refusal naming the empty rule's symbol, as with a wrong known token; the reclassify hook is called after the action and can make it a kind the grammar knows")]
+def test_unknown_kind_is_held(t : T?) {
+    t |> equal(uk_run(@@uk_refusing, "  z"), "[] 1:3: empty")
+    t |> equal(uk_run(@@uk_refusing, "  a"), "[] 1:3: empty")
+    t |> equal(uk_run(@@uk_refusing, "w  z"), "[] 1:4: at g")
+    t |> equal(uk_run(@@uk_refusing, "w  a"), "[] 1:4: at g")
+    t |> equal(uk_run(@@uk_retagged, "z"), "[ e] ey")
+    t |> equal(uk_run(@@uk_retagged, "y"), "[ e] ey")
+}
+
 enum TnTok {
     TYPE = 256
     NAME
@@ -2514,6 +2661,179 @@ def test_refuse_in_helper(t : T?) {
                    "bison_refuse is called only directly in a [bison] rule's action")
     let direct = replace(grammar_module(body), "        nope(p)\n", "        bison_refuse(p, \"no\") if (n.line < 0)\n")
     t |> equal(compile_issues("refuse_direct.das", direct), "")
+}
+
+var private ra_after = 0
+
+// actions with statements after their refusal, each counting in `ra_after`: `^` refuses as its first
+// statement, `*` inside a nested `if`, `/` inside a loop on its second turn; `<` declares no result
+// type; `-` is a rule without a value, its action void, refusing whenever a token is read; `+` refuses
+// through a call with named arguments
+[bison(tokens = CTok, lexer = calc_lex, counted = "ra_counted")]
+def ra_calc(var p : Parser) : int {
+    rule("list", "item") <| $(a : int) => a
+    rule("list", "list item") <| $(a, b : int) => a + b
+    rule("item", "NUM") <| $(t : FlexToken) => to_int(text(p.lexer, t))
+    rule("item", "'^'") <| $() : int {
+        bison_refuse(p, "caret")
+        ra_after++
+        return 7
+    }
+    rule("item", "'*' NUM") <| $(t : FlexToken) : int {
+        let n = to_int(text(p.lexer, t))
+        if (n > 0) {
+            if (n == 5) {
+                bison_refuse(p, "five", t.line, t.col)
+                ra_after++
+            }
+            ra_after += 10
+        }
+        ra_after += 100
+        return n
+    }
+    rule("item", "'/' NUM") <| $(t : FlexToken) : int {
+        for (i in range(3)) {
+            ra_after++
+            bison_refuse(p, "turn") if (i == 1 && text(p.lexer, t) == "0")
+        }
+        ra_after += 10
+        return 2
+    }
+    rule("item", "'<' NUM") <| $(t : FlexToken) {
+        bison_refuse(p, "lt") if (text(p.lexer, t) == "0")
+        ra_after++
+        return 3
+    }
+    rule("item", "mark NUM") <| $(t : FlexToken) => 4
+    rule("item", "'+' NUM") <| $(t : FlexToken) : int {
+        if (text(p.lexer, t) == "0") {
+            bison_refuse([p = p, text = "named", line = t.line, col = t.col])
+            ra_after++
+        }
+        ra_after += 10
+        return 5
+    }
+    rule("mark", "'-'") <| $() {
+        bison_refuse(p, "minus") if (p.lexer.tok.line > 0)
+        ra_after++
+    }
+    root("list")
+}
+
+//! `ra_calc` over `src` read as `calc.txt`: its value or the error, then `ra_after`
+def private ra_run(src : string) : string {
+    ra_after = 0
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = ra_calc(p)
+    return p.failed ? "{p.err} | {ra_after}" : "{v} | {ra_after}"
+}
+
+[test(description = "bison_refuse leaves its action at once, as bison's YYERROR: no statement after it runs - as the first statement, in a nested if, in a loop, in an action without a declared result type, in a void action of a rule without a value, called with named arguments - and the parse stops with the refusal's text")]
+def test_refusal_leaves_action(t : T?) {
+    t |> equal(ra_run("1 *3 /4 <2"), "9 | 124")
+    t |> equal(ra_run("1 ^ 2"), "calc.txt:1:3: caret | 0")
+    t |> equal(ra_run("1 *5 2"), "calc.txt:1:4: five | 0")
+    t |> equal(ra_run("/0"), "calc.txt:1:1: turn | 2")
+    t |> equal(ra_run("<0 1"), "calc.txt:1:1: lt | 0")
+    t |> equal(ra_run("1 - 4"), "calc.txt:1:3: minus | 0")
+    t |> equal(ra_run("+1 +0"), "calc.txt:1:5: named | 10")
+}
+
+//! `ra_counted` over `src` on a fresh context: whether it failed, its action calls and value writes
+def private ra_counts(src : string) : tuple<failed : bool; calls : int64; writes : int64> {
+    var ctx <- make_ra_counted_stacks(0)
+    var p : Parser
+    parser_open(p, src, "")
+    ra_counted_with(p, ctx)
+    return (failed = p.failed, calls = ctx.counts[int(BisonCount.action_calls)],
+            writes = ctx.counts[int(BisonCount.value_writes)])
+}
+
+[test(description = "the counted twin counts a refusing action's call and no write of its value: the refused action adds one action call and no value write to the counts of the parse before it")]
+def test_counted_refusal(t : T?) {
+    let alone = ra_counts("^")
+    t |> success(alone.failed)
+    t |> equal(alone.calls, 1l)
+    t |> equal(alone.writes, 0l)
+    let good = ra_counts("1")
+    let refused = ra_counts("1 ^")
+    t |> success(!good.failed && refused.failed)
+    t |> equal(refused.calls - good.calls, 1l)
+    t |> equal(refused.writes - good.writes, 0l)
+}
+
+[test(description = "a refusing action's result is not written: on a fresh context the value stack its rule's value would be written to stays empty")]
+def test_refusal_writes_no_value(t : T?) {
+    var ctx <- make_ra_calc_stacks(0)
+    var p : Parser
+    parser_open(p, "^", "")
+    ra_calc_with(p, ctx)
+    t |> success(p.failed)
+    t |> equal(length(ctx.bison`v`1), 0)
+    parser_open(p, "4", "")
+    t |> equal(ra_calc_with(p, ctx), 4)
+    t |> success(length(ctx.bison`v`1) > 1, "the same stack takes a value written")
+}
+
+//! the compile issues of a grammar whose action is `action`, under `require daslib/match` and beside
+//! `each_one`, which invokes the block it is given; the action's first statement is line 20
+def private refuse_issues(name, action : string) : string {
+    let body = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n{action}        return 1\n    \}\n"
+    let src = replace(replace(grammar_module(body), "[bison(", "def each_one(blk : block<() : void>) \{\n    invoke(blk)\n\}\n[bison("),
+                      "require bison/bison_macro\n", "require bison/bison_macro\nrequire daslib/match\n")
+    return compile_issues(name, src)
+}
+
+[test(description = "bison_refuse in a block, lambda, generator or match arm inside an action fails the compile at the call, a return there would leave the block, not the action; so does a bison_refuse that is not a statement of its own - an argument, a returned value, a branch of ?:, a call in a finally block of the action or of a block in it; a named-argument call is a refusal too")]
+def test_refuse_in_block(t : T?) {
+    let nested = "bison_refuse must be called in the rule's action itself, not in a block, lambda, generator or match arm inside it: it leaves the action at once"
+    let loose = "bison_refuse must be a statement of its own in the rule's action, outside a finally block: it leaves the action at once"
+    let forms <- [
+        ("refuse_block.das", "        each_one() $() \{\n            bison_refuse(p, \"no\")\n        \}\n", nested, 21),
+        ("refuse_lambda.das", "        var l = @() \{\n            bison_refuse(p, \"no\")\n        \}\n        l()\n", nested, 21),
+        ("refuse_gen.das", "        var g <- generator<int>() <| $() \{\n            bison_refuse(p, \"no\")\n            return false\n        \}\n", nested, 21),
+        ("refuse_match.das", "        match (n.line) \{\n            0 => \{\n                bison_refuse(p, \"no\")\n            \}\n            _ => \{\n            \}\n        \}\n", nested, 22),
+        ("refuse_arg.das", "        debug(bison_refuse(p, \"no\"))\n", loose, 20),
+        ("refuse_named_arg.das", "        debug(bison_refuse([p = p, text = \"no\"]))\n", loose, 20),
+        ("refuse_ret.das", "        if (n.line < 0) \{\n            return bison_refuse(p, \"no\")\n        \}\n", loose, 21),
+        ("refuse_ternary.das", "        n.line < 0 ? bison_refuse(p, \"a\") : bison_refuse(p, \"b\")\n", loose, 20),
+        ("refuse_finally.das", "        \{\n            debug(n.line)\n        \} finally \{\n            bison_refuse(p, \"no\")\n        \}\n", loose, 23)
+    ]
+    for (f in forms) {
+        let issues = refuse_issues(f._0, f._1)
+        t |> has_issue(issues, f._2)
+        t |> has_issue(issues, "{f._0}:{f._3}:")
+    }
+    let own = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        return 1\n    \} finally \{\n        bison_refuse(p, \"no\")\n    \}\n"
+    let own_issues = compile_issues("refuse_own_finally.das", grammar_module(own))
+    t |> has_issue(own_issues, loose)
+    t |> has_issue(own_issues, "refuse_own_finally.das:18:")
+}
+
+//! a void action whose `stmts` follow the line `t` is read in, in a module that requires
+//! `daslib/lint`: its compile issues; the action's first statement is line 18
+def private lint_refuse_issues(name, stmts : string) : string {
+    let body = "    rule(\"e\", \"NUM m\") <| $(n : FlexToken) => 1\n    rule(\"m\", \"NUM\") <| $(t : FlexToken) \{\n{stmts}    \}\n"
+    let src = replace(grammar_module(body), "require bison/bison_macro\n", "require bison/bison_macro\nrequire daslib/lint\n")
+    return compile_issues(name, src)
+}
+
+[test(description = "a statement after an unconditional bison_refuse in a void action never runs, and the lint reports it as LINT001 unreachable code at that statement; a refusal as the last statement, in both arms of an if, in one arm with code after the if, or in a loop leaves no finding")]
+def test_refusal_unreachable_lint(t : T?) {
+    let dead = lint_refuse_issues("refuse_dead.das", "        bison_refuse(p, \"no\")\n        debug(t.line)\n")
+    t |> has_issue(dead, "LINT001: unreachable code")
+    t |> has_issue(dead, "refuse_dead.das:19:")
+    t |> equal(count(dead, "LINT0"), 1, dead)
+    let clean <- [
+        "        debug(t.line)\n        bison_refuse(p, \"no\")\n",
+        "        if (t.line == 0) \{\n            bison_refuse(p, \"a\")\n        \} else \{\n            bison_refuse(p, \"b\")\n        \}\n",
+        "        if (t.line == 0) \{\n            debug(t.col)\n            bison_refuse(p, \"a\")\n        \}\n        debug(t.line)\n",
+        "        for (i in range(2)) \{\n            debug(t.col + i)\n            bison_refuse(p, \"a\") if (i == 1)\n        \}\n"
+    ]
+    for (stmts in clean) {
+        t |> equal(lint_refuse_issues("refuse_clean.das", stmts), "", stmts)
+    }
 }
 
 [test(description = "positions = true without an on_error hook fails the compile: only the hook reads the position stack")]
