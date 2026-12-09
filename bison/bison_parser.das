@@ -9,7 +9,7 @@ require flex/flex public
 require daslib/strings_boost
 
 // What a `[bison]` parser runs on: the `Parser` it takes, and the helpers its generated driver
-// calls - the value stack's pop, the token kind's terminal, the expected set, the error text.
+// calls - a stack's growth, the token kind's terminal, the expected set, the error text.
 
 //! Where and why a parse failed: the fields every parser struct holds beside its `lexer`.
 struct ParserStatus {
@@ -51,17 +51,17 @@ enum BisonCount {
     action_reads            //!< ACTION cell reads
     shifts
     reductions
-    free_units              //!< reductions with no pop, push or call: the goto only
+    free_units              //!< reductions with no read, write or call: the goto only
     action_calls            //!< calls of a production's action function
     goto_reads              //!< GOTO cell reads
     dispatch_tests          //!< tests of the production number on a reduce's way to its work
-    state_pushes            //!< state stack: entries pushed
-    state_writes            //!< state stack: entries written in place
-    token_pushes
-    token_pops
-    value_pops
-    value_pushes
-    saved_pushes            //!< read-time states kept on a reduce below the read
+    state_writes            //!< state stack: entries written at the top, by a shift or a goto
+    token_writes            //!< token stack: the shifted token written in its slot
+    token_reads             //!< token stack: a token an action takes, read out of its slot
+    value_reads             //!< value stacks: a value read (moved) out of its slot by a reduce
+    value_writes            //!< value stacks: a reduce's value written in its slot
+    saved_writes            //!< read-time states kept on a reduce below the read
+    stack_grows             //!< slot writes past a stack's length, which grow it
     refusals                //!< refusals of the held token
     accepts
     total
@@ -70,11 +70,14 @@ enum BisonCount {
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
 typedef BisonCounts = int64[20]
 
-//! The top value of a value stack, moved out and popped.
-def bison_pop(var stack : array<auto(TT)>) : TT -const -& {
-    var top <- stack[length(stack) - 1]
-    stack |> pop()
-    return <- top
+//! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
+//! within it, which allocates nothing, else to twice its length at least. The driver writes a
+//! stack's slot in place and calls this only when the slot is past the length.
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops"), cold_path]
+def bison_grow(var stack : array<auto>; i : int) {
+    let cap = capacity(stack)
+    let twice = 2 * length(stack)
+    stack |> resize(i < cap ? cap : (i < twice ? twice : i + 1))
 }
 
 //! The terminal of token kind `kind` through the kind map, -2 for a kind the grammar does not know.
@@ -82,12 +85,19 @@ def bison_terminal(kind_terms : array<int>; kind : int) : int =>
     kind >= 0 && kind < length(kind_terms) ? kind_terms[kind] : -2
 
 //! The expected terminals of a refused token, from the stack it was read on (`states[0 .. low)`
-//! and `saved`) and the emitted tables: `action`, `goto_nt`, the left-hand side and length per
+//! and `saved[0 .. nsaved)`) and the emitted tables: `action`, `goto_nt`, the left-hand side and length per
 //! production, the table sizes.
-[arch(at="../ARCHITECTURE.md#driver")]
+[arch(at="../ARCHITECTURE.md#driver"), cold_path]
 def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
-                   states : array<int>; low : int; saved : array<int>) : array<int> {
-    var inscope at_read <- lr_stack_at_read(states, low, saved)
+                   states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
+    var inscope at_read : array<int>
+    at_read |> reserve(low + nsaved)
+    for (i in range(low)) {
+        at_read |> push(states[i])
+    }
+    for (k in range(nsaved)) {
+        at_read |> push(saved[nsaved - 1 - k])
+    }
     return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
 }
 
@@ -107,6 +117,7 @@ def bison_cell_set(cells : array<int>) : table<int> {
 }
 
 //! The lexer refused its input: its error is the parser's.
+[cold_path]
 def bison_lexer_failed(var p : auto) {
     p.failed = true
     p.err = p.lexer.err
@@ -120,12 +131,14 @@ def bison_term_name(p : auto; names : array<string>; term : int) : string =>
 
 //! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
 //! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
+[cold_path]
 def bison_syntax_error(var p : auto; names : array<string>; term, eof : int;
                        expected : array<int>) {
     bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, term, expected))
 }
 
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
+[cold_path]
 def bison_default_text(p : auto; names : array<string>; term : int; expected : array<int>) : string {
     let want = join([for (x in expected); names[x]], ", ")
     return "unexpected {bison_term_name(p, names, term)}, expected one of: {want}"
@@ -133,6 +146,7 @@ def bison_default_text(p : auto; names : array<string>; term : int; expected : a
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
 //! lexer's position at the end of input: `p.err` is `file:line:col: text`.
+[cold_path]
 def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string) {
     p.failed = true
     let at_token = line < 0
@@ -182,7 +196,7 @@ struct BisonAnswer {
 //! it, false at a refusal of the reduce bound, which takes no substitution. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, eof : int; bound : bool;
-                  states : array<int>; top, low : int; saved : array<int>;
+                  states : array<int>; top, low : int; saved : array<int>; nsaved : int;
                   action, goto_nt, lhs, len : array<int>; nterms, nrules : int) {
     let at_end = term == eof
     r.term = term
@@ -192,12 +206,12 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
     r.col = at_end ? p.lexer.col : p.lexer.tok.col
     r.bound = bound
     r.read_states |> clear()
-    r.read_states |> reserve(low + length(saved))
+    r.read_states |> reserve(low + nsaved)
     for (i in range(low)) {
         r.read_states |> push(states[i])
     }
-    for (k in range(length(saved))) {
-        r.read_states |> push(saved[length(saved) - 1 - k])
+    for (k in range(nsaved)) {
+        r.read_states |> push(saved[nsaved - 1 - k])
     }
     r.states |> clear()
     r.takes_end = false
@@ -218,15 +232,15 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
 
 //! With the position stack, the refusal's `read_positions`, written in place: the position stack as
 //! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
-//! removed, kept in `saved` last removed first.
+//! removed, kept in `saved[0 .. nsaved)` last removed first.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
-def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>) {
-    r.read_positions |> reserve(low + length(saved))
+def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>; nsaved : int) {
+    r.read_positions |> reserve(low + nsaved)
     for (i in range(low)) {
         r.read_positions |> push(at[i])
     }
-    for (k in range(length(saved))) {
-        r.read_positions |> push(saved[length(saved) - 1 - k])
+    for (k in range(nsaved)) {
+        r.read_positions |> push(saved[nsaved - 1 - k])
     }
 }
 
@@ -278,7 +292,7 @@ def bison`refuse(var p : auto; text : string; line, col : int) {
 
 //! A parse that reached its accept with `failed` set - written by hand, not by `bison_refuse` -
 //! fails at the end of input: the text written, else `an action marked the parse failed`.
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
 def bison_failed_at_accept(var p : auto) {
     let text = empty(p.err) ? "an action marked the parse failed" : p.err
     bison_error_at(p, true, -1, -1, text)
@@ -294,7 +308,7 @@ def bison_rhs_at(at : array<int2>; depth, nrhs, k : int; p : auto; held : bool) 
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
 def bison_refused(var p : auto; at : array<int2>; depth, nrhs : int; held : bool) {
     if (p.line < 0) {
         let pos = bison_rhs_at(at, depth, nrhs, p.col, p, held)

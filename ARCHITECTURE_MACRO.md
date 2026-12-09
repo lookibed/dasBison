@@ -84,10 +84,10 @@ action-less unit productions join (`ARCHITECTURE_STACKS.md#unit-reduce`); a rule
 names is a class of its own. `apply` runs before type inference, when no action's result type is
 known, so the macro cannot write a `variant` of the value types; it declares a class's stack as
 `array<typedecl(<first action of the class's least rule>(p, default<args>...)) -const>`, which
-inference resolves. The driver pops values strictly in the order the state stack pops symbols, so
-the last element of a class's array is the value of the topmost symbol of the class on the parse
-stack - which may be another rule of the class than the one a reduce names: in `e: e '-' t` with
-`e: t` action-less, the array holds `e`'s value, then `t`'s. The stacks are plain arrays in the
+inference resolves. A value lives in the slot of its symbol's state-stack entry
+(`ARCHITECTURE_STACKS.md#value-slots`), so a class's array holds the values of every rule of the
+class at their symbols' slots: in `e: e '-' t` with `e: t` action-less, `e`'s value sits in the
+slot of `e` and `t`'s in the slot of `t`, both in one array. The stacks are plain arrays in the
 interpreter and the JIT alike, with no tag to test and no boxing. The type agreement the stacks
 cannot report by themselves - another action of the rule, or a pass-through, against the type of
 the rule's first action, compared as action types, not as stack types - is a `static_assert` the
@@ -139,17 +139,19 @@ every token and every reduce, and a call per turn into another module is what an
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for
 `lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
 loop's run to `lr_parse`'s over the same tables. A shift writes the
-state and pushes the token and drops the lookahead; accept pops the root's value and returns it; a
+state and the token in slot `sp` and drops the lookahead; accept moves the root's value out of its
+slot, `sp - 1`, and returns it; a
 reduce saves the read-time states its cut removes, then reads the reduce table at the production:
 one entry per table production, built at compile time, the address of the production's reduce
 function or null. The reduce function, `<func>`bison`red`<i>`, takes the parser and the parse
-context by reference; it pops the right-hand side's values (into locals, last symbol first, so the
-arguments never depend on evaluation order), calls the action function, and pushes its result on
-the rule's stack; with an action that calls `bison_refuse` in the grammar, it answers whether its
+context by reference and the reduce's `depth`; it moves the right-hand side's values its action
+takes out of their slots (into locals, last symbol first, so the arguments never depend on
+evaluation order), calls the action function, and writes its result in slot `depth` of the rule's
+stack (`ARCHITECTURE_STACKS.md#value-slots`); with an action that calls `bison_refuse` in the grammar, it answers whether its
 action refused. A null entry is a reduce that moves no value and runs nothing - an action-less
 unit rule whose class shares one stack (`ARCHITECTURE_STACKS.md#unit-reduce`) - so the call is
 skipped. The goto after it is one uniform block for every production: the `lhs` and `len`
-columns give the rule and the cut, the GOTO cell the state, written in place or pushed. A reduce
+columns give the rule and the cut, the GOTO cell the state, written in its slot. A reduce
 thus finds its work by one indexed read and makes no test of the production's number, where a
 chain or a search of tests on it would cost a test per step in the interpreter, which runs an if
 chain test by test; daslang has no `switch` for the compiler to turn into a jump. The reduce
@@ -158,8 +160,8 @@ captured, and a reduce allocates nothing. The table is filled by an `[init]` fun
 module rather than by its global's initializer, because an action may start a parse of the same
 grammar, and a global initialized from functions that read it is an initialization loop.
 The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
-refusal record and the root's value stack - as local references into the context it moved in
-whole (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
+refusal record and the root's value stack - as local references into the context it works on in
+place (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
 production. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
 at the bound the driver reads a token if it holds none, so the refusal names one and its expected
 set, as `lr_parse` does.
@@ -193,12 +195,20 @@ and skip the skeleton.
 `int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
 loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
-state pushes and in-place writes, token and value pushes and pops, read-time states kept,
-refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+state writes, token writes and the token reads of actions, value reads and writes, read-time
+states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
 (`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
 every counting statement is absent - `tick` returns no statement - and the driver is the one the
 grammar has without the option. Counters are for counting, not for timing: a counted driver runs
 an extra statement per operation.
+
+`[bison(counted = "name")]` emits a second public parse function, `name`, over the same rules with
+counters on - `name(p)`, `name_with(p, ctx)`, `make_name_stacks`, `name_counts()` - so a program
+pins the counts of the grammar it ships without a second copy of its rules, and the annotated
+function stays the uncounted one (`test_counted_twin`). The twin has a driver, reduce functions and a
+context of its own and reads the annotated function's table globals and calls its action functions
+(the `tables` prefix of the spec); it carries no type checks, which the annotated function's driver
+makes over the same actions, so it adds little to the module's compile beside its reduce functions.
 
 ## The reclassify hook {#reclassify-hook}
 

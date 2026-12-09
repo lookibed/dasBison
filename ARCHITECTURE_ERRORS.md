@@ -29,7 +29,7 @@ names no token fails it at its first rule, since the kind map would have no entr
 `bison_refuse(p, text)`, `bison_refuse(p, text, k)` and `bison_refuse(p, text, line, col)` are
 bison's `YYERROR` without error recovery: the action marks the parse failed and the driver stops it
 right after the action returns. The action itself goes on to its end and returns its value, which
-the driver pushes on its value stack; it then pushes neither the goto state nor a position, runs no other action,
+the driver writes in its slot; it then writes neither the goto state nor a position, runs no other action,
 calls neither the lexer nor the `reclassify` hook, and returns the default value with `p.failed`
 set, `p.line` / `p.col` the refusal's position and `p.err` `file:line:col: text`. The reduces of
 default states before it, under `most` and `consistent`, have run with their actions, as before any
@@ -127,12 +127,12 @@ nothing to the driver, and with it nothing outside the refusal's branch.
 
 The driver keeps a position stack - an `int2` (line, col) per state-stack entry, the start state's
 `(0, 0)` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
-either it keeps none and its driver is the one without the feature. A shift pushes the token's
-position; a reduce replaces the right-hand side's positions with the production's (its first
+either it keeps none and its driver is the one without the feature. A shift writes the token's
+position in its slot; a reduce replaces the right-hand side's positions with the production's (its first
 symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
 the left-hand side takes, so only an empty right-hand side writes one
 (`ARCHITECTURE_STACKS.md#stack-tops`). Like the states, the positions the
-reduces after a read remove below the read-time top are kept and cleared
+reduces after a read remove below the read-time top are kept, and dropped
 when a new token is held, so the stack the token was read on is whole at a refusal under every
 default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
 triggered still has its position. The hot loop gains a store per shift, and per reduce the keep's comparison.

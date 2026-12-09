@@ -963,7 +963,7 @@ def test_declared_after(t : T?) {
         + "struct HandParser : ParserStatus \{\n    lexer : Lexer\n\}\n"
         + "def scan(var lx : Lexer) : bool \{\n    return false\n\}\n")
     let issues = compile_issues("tok_late.das", late)
-    t |> has_issue(issues, "error[31400]: can't push value, which can't be copied")
+    t |> has_issue(issues, "error[30950]: this type can't be copied, Token& = Token&")
     t |> success(find(issues, "is not copyable") < 0, issues)
 }
 
@@ -2314,7 +2314,7 @@ def al_calc(var p : AlParser) : int {
     rule("f", "'@'") <| $() => al_nested(p.nested)
 }
 
-[bison(tokens = AlTok, lexer = al_scan, stack_reserve = 600)]
+[bison(tokens = AlTok, lexer = al_scan, stack_reserve = 600, counted = "al_reserved_counted")]
 def al_reserved(var p : AlParser) : int {
     rule("e", "e '+' t") <| $(a, b : int) => a + b
     rule("e", "t")
@@ -2332,6 +2332,21 @@ def al_counted(var p : AlParser) : int {
     rule("t", "f")
     rule("f", "NUM") <| $(n : AlToken) => n.value
     rule("f", "'(' e ')'")
+}
+
+//! `al_calc` whose `@` panics when the parser's `nested` says so, else is 7
+[bison(tokens = AlTok, lexer = al_scan)]
+def pk_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() : int {
+        panic("an action panics") if (p.nested == "panic")
+        return 7
+    }
 }
 
 //! the heap blocks one parse of `p` by `parse` allocates, and its value
@@ -2397,6 +2412,31 @@ def test_reentrant_parse(t : T?) {
     var deep : AlParser
     al_open(deep, repeat("(", 60) + "8 + 1" + repeat(")", 60))
     t |> equal(al_count(deep, @@al_calc).blocks, 0ul)
+}
+
+[test(description = "a panic out of an action leaves the context marked in use: a later parse over it still gives the right value, on a fresh context of its own; after the caller's recover calls <func>_release(), the next parse runs on the kept stacks the panicked parse grew and allocates nothing")]
+def test_panic_in_action(t : T?) {
+    let src = repeat("(", 40) + "1 + @" + repeat(")", 40)
+    var p : AlParser
+    al_open(p, src)
+    p.nested = "panic"
+    var panicked = false
+    try {
+        pk_calc(p)
+    } recover {
+        panicked = true
+    }
+    t |> success(panicked, "the action panicked")
+    var q : AlParser
+    al_open(q, src)
+    let marked = al_count(q, @@pk_calc)
+    t |> equal(marked.value, 8)
+    t |> success(marked.blocks > 0ul, "a context left marked in use is not reused")
+    pk_calc_release()
+    let released = al_count(q, @@pk_calc)
+    t |> equal(released.value, 8)
+    t |> equal(released.blocks, 0ul)
+    t |> equal(al_count(q, @@pk_calc).blocks, 0ul)
 }
 
 [test(description = "bison_refuse past the right-hand side (@7 of two symbols) refuses at the production's position; a negative line refuses at the production's position too, never leaking the -1 marker")]
@@ -2910,16 +2950,19 @@ def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) :
     return (bytes = heap_bytes_allocated() - before, got = got)
 }
 
-[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left on the shared stack hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice")]
+[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context allocates the same bytes, so what failed parses leave in slots below their tops does not pile up")]
 def test_unit_reduce_heap_values(t : T?) {
     let inputs <- ["1 + 2 + 3", "((4 + 5))", "1 + 2 + 3 + 0", "1 + + 2", "((1 + 2 + 3 + 0))", "(((7"]
     let want = "303; 399; calc.txt:1:1: empty; calc.txt:1:5: unexpected '+', expected one of: NUM; calc.txt:1:1: empty; calc.txt:1:5: unexpected end of input, expected one of: ')', '+'"
+    var last = 0ul
     for (round in range(4)) {
         let free = uh_round(@@uh_free, inputs)
         let moved = uh_round(@@uh_moved, inputs)
         t |> equal(free.got, want)
         t |> equal(moved.got, want)
         t |> equal(free.bytes, moved.bytes) if (round > 0)
+        t |> equal(free.bytes, last) if (round > 1)
+        last = free.bytes
     }
 }
 
@@ -3525,14 +3568,14 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
-[test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that pops its values and pushes the result")]
+[test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that reads its values out of their slots at the reduce's depth and writes the result in a slot of its stack")]
 def test_unit_reduce_has_no_function(t : T?) {
     let unit = walk_driver(2, "uf`bison`red`2")
     t |> equal(unit.issues, "")
     t |> equal(unit.text, "")
     let sum = walk_driver(2, "uf`bison`red`1")
     t |> equal(sum.issues, "")
-    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison_pop") >= 0 && find(sum.text, "emplace") >= 0, sum.text)
+    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth") >= 0 && find(sum.text, "bison_grow") >= 0, sum.text)
 }
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
@@ -3576,9 +3619,9 @@ def test_operation_counts(t : T?) {
     let sum <- {
         "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
-        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l, "state_pushes" => 5l,
-        "state_writes" => 4666l, "token_pushes" => 2001l, "token_pops" => 2001l, "value_pops" => 1999l,
-        "value_pushes" => 2000l, "saved_pushes" => 2667l, "refusals" => 0l, "accepts" => 1l
+        "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
+        "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
+        "value_writes" => 2000l, "saved_writes" => 2667l, "refusals" => 0l, "accepts" => 1l
     }
     for (k, v in keys(sum), values(sum)) {
         t |> equal(got?[k] ?? -1l, v, k)
@@ -3587,11 +3630,69 @@ def test_operation_counts(t : T?) {
     let refused <- {
         "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
-        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l, "state_pushes" => 2l,
-        "state_writes" => 3l, "token_pushes" => 2l, "token_pops" => 1l, "value_pops" => 0l,
-        "value_pushes" => 1l, "saved_pushes" => 1l, "refusals" => 1l, "accepts" => 0l
+        "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
+        "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
+        "value_writes" => 1l, "saved_writes" => 1l, "refusals" => 1l, "accepts" => 0l
     }
     for (k, v in keys(refused), values(refused)) {
         t |> equal(bad?[k] ?? -1l, v, k)
     }
+    let grows = int(BisonCount.stack_grows)
+    t |> success((got?["stack_grows"] ?? 0l) > 0l, "a fresh context's stacks grow")
+    var p : AlParser
+    var ctx <- make_al_counted_stacks(0)
+    for (src in ["1 + 2 * 3", "1 + + 2", "(((1 + 2)))"]) {
+        al_open(p, src)
+        al_counted_with(p, ctx)
+        let before = ctx.counts[grows]
+        al_open(p, src)
+        al_counted_with(p, ctx)
+        t |> equal(ctx.counts[grows] - before, 0l, "a parse no deeper than the one before grows no stack: '{src}'")
+    }
+}
+
+[test(description = "counted = \"name\" emits a second parse function over the same rules with counters on: it gives the value of the annotated function, and its counts equal those of the same rules written out again under counters = true, on an accepted and on a refused input; the annotated function stays uncounted")]
+def test_counted_twin(t : T?) {
+    for (src in [repeat("1 + 2 * 3 + ", 333) + "(4)", "1 + + 2"]) {
+        var p : AlParser
+        al_open(p, src)
+        let plain = al_reserved(p)
+        al_open(p, src)
+        var ctx <- make_al_reserved_counted_stacks(0)
+        t |> equal(al_reserved_counted_with(p, ctx), plain)
+        var inscope want <- al_counts(src)
+        for (c in each(BisonCount.turns)) {
+            break if (c == BisonCount.total)
+            t |> equal(ctx.counts[int(c)], want?["{c}"] ?? -1l, "{c} '{src}'")
+        }
+    }
+    t |> success(!(typeinfo has_field<counts>(make_al_reserved_stacks(0))), "the annotated function's context has no counts")
+}
+
+//! a module of a grammar whose function carries `hot_path`, over a hand lexer that allocates
+//! nothing, with an allocating `hot_path` control beside it
+let private HOT_MODULE = "options gen2\nrequire bison/bison_macro\nrequire strings\nrequire daslib/perf_lint\n\n//! a hand lexer's token: the fields the driver reads\nstruct HotToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer that allocates nothing per token\nstruct HotLexer \{\n    src : array<int>\n    pos : int\n    line : int\n    col : int\n    tok : HotToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct HotParser : ParserStatus \{\n    lexer : HotLexer\n\}\n\nenum HotTok \{\n    NUM = 256\n\}\n\n//! one token per call: a digit, or a byte of its own kind\ndef hot_scan(var lx : HotLexer) : bool \{\n    return false if (lx.pos >= length(lx.src))\n    let c = lx.src[lx.pos]\n    lx.tok = HotToken(kind = is_number(c) ? int(HotTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = HotTok, lexer = hot_scan), hot_path]\ndef hot_calc(var p : HotParser) : int \{\n    prec_left(\"+\")\n    prec_left(\"*\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"e '*' e\") <| $(a, b : int) => a * b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value\n\}\n\n//! the control: an allocation the lint must report\n[hot_path]\ndef hot_control(var a : array<int>) \{\n    a |> push(1)\n\}\n"
+
+[test(description = "the driver passes the hot-path lint: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
+def test_driver_hot_path_lint(t : T?) {
+    let none : array<VirtualFile>
+    let issues = compile_issues("hot_driver.das", HOT_MODULE, none, true)
+    t |> has_issue(issues, "hot_control")
+    t |> equal(count(issues, "31208"), 1, issues)
+}
+
+[test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
+def test_stacks_in_place(t : T?) {
+    let driver = walk_driver(2, "uf_with")
+    t |> equal(driver.issues, "")
+    let reduce = walk_driver(2, "uf`bison`red`1")
+    t |> equal(reduce.issues, "")
+    for (text in [driver.text, reduce.text]) {
+        for (op in ["push", "pop", "emplace", "clear", "resize", "bison_pop"]) {
+            t |> success(find(text, "{op}(") < 0 && find(text, "`{op}`") < 0, "{op} in {text}")
+        }
+        t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
+    }
+    t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
+    t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
 }
