@@ -133,12 +133,17 @@ fresh context of its own, a local of its `<func>_with` call, which it grows on e
 when the nested parse returns, accepted or refused, its result copied or moved out first: a stack of
 a type the driver finalizes is deleted with the values left in it (`#value-drops`), any other
 stack loses its buffer only (`bison_free_stack`), and the refusal record is deleted
-(`test_nested_parse_heap_flat`). A panic out of the nested parse's action skips the free, as it
-skips every release (below), and the fresh context's memory stays allocated. The outer parse's stacks are untouched, and they are the ones the context keeps
+(`test_nested_parse_heap_flat`). The nested branch runs its parse under a `try`: a panic out of the
+nested parse's action is recovered there, the fresh context freed the same way, and the panic raised
+again with its text (`bison_panic_again`: the caught text is `this_context().last_exception`, which
+`panic` ends with a line break) - so it reaches the outer action and the caller as a direct panic
+would, and the fresh context leaves nothing (`test_nested_panic_frees_context`). Only the nested
+branch pays for the `try`; the parse that is not nested has none. The outer parse's stacks are untouched, and they are the ones the context keeps
 (`test_reentrant_parse`). A nested parse over a context of its own allocates nothing after its
-warm-up. A parse that panics out of an action leaves the mark set: daslang runs neither a
-`finally` nor a scope's end on a panic, and a `recover` in the driver cannot raise the caught panic
-again with its text. Every later parse over that context is then right but runs on a fresh one; a
+warm-up. A parse that panics out of an action leaves the mark set, the outer parse of a nested panic
+among them: daslang runs neither a `finally` nor a scope's end on a panic, and a parse that is not
+nested runs no `try`, which would cost every parse a recovery point. Every later parse over that
+context is then right but runs on a fresh one, which it frees; a
 caller that recovers from the panic calls `release_<func>_stacks(ctx)` - `<func>_release()` for the
 global context - and the next parse reuses the stacks (`test_panic_in_action`). The global context is the program context's, so two contexts never share it. Actions are
 not handed it; the `on_error` hook is handed its refusal record, the context's own, which the next

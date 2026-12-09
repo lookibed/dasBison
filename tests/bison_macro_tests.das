@@ -5048,3 +5048,127 @@ def test_hook_answer_file(t : T?) {
     t |> equal(fl_run(@@fl_placed, lead + "z"), "a.h:10:2: bad here")
     t |> equal(fl_run(@@fl_placed_no_file, lead + "z"), "c.h:10:2: bad here")
 }
+
+// a list whose `^` panics and whose `(` parses `p.err` again from inside its action, a nested
+// parse that may panic, deleting its own parser before it passes the panic on; `nk_sum` the same
+// over a copyable value
+[bison(tokens = CTok, lexer = calc_lex)]
+def nk_list(var p : Parser) : array<int> {
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "'^'") <| $() : array<int> {
+        panic("nested boom")
+    }
+    rule("list", "'('") <| $() : array<int> {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var n = 0
+        try {
+            var inscope v <- nk_list(q)
+            n = length(v)
+        } recover {
+            unsafe {
+                delete q
+            }
+            bison_panic_again()
+        }
+        unsafe {
+            delete q
+        }
+        return <- [n]
+    }
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("list")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def nk_sum(var p : Parser) : int {
+    rule("sum", "NUM") <| $() => 1
+    rule("sum", "'^'") <| $() : int {
+        panic("nested boom")
+    }
+    rule("sum", "'('") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var v = 0
+        try {
+            v = nk_sum(q)
+        } recover {
+            unsafe {
+                delete q
+            }
+            bison_panic_again()
+        }
+        unsafe {
+            delete q
+        }
+        return v + 100
+    }
+    rule("sum", "sum NUM") <| $(s : int; n : FlexToken) => s + 1
+    root("sum")
+}
+
+//! `nk_list` over `p` as an int: its length
+def nk_list_len(var p : Parser) : int {
+    var inscope l <- nk_list(p)
+    return length(l)
+}
+
+//! `n` outer parses of `(` whose nested parse of `nested` panics, each recovered by the caller,
+//! which then releases the outer context: the live heap bytes they leave and the last panic's text
+def nk_panics(parse : function<(var p : Parser) : int>; release : function<() : void>; nested : string;
+              n : int) : tuple<bytes : uint64; text : string> {
+    var text = ""
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var q : Parser
+        parser_open(q, "(", "calc.txt")
+        q.err = nested
+        try {
+            invoke(parse, q)
+        } recover {
+            text = clone_string(this_context().last_exception)
+            invoke(release)
+        }
+        unsafe {
+            delete q
+        }
+    }
+    return (bytes = heap_bytes_allocated() - before, text = text)
+}
+
+[test(description = "a panic out of a nested parse's action frees the nested context and still reaches the caller with its text: after a warm-up, 10 and then 20 outer parses whose nested parse panics leave 0 live bytes, for a moved and a copied result, the caller's recover sees 'nested boom' as a direct panic gives it, and after the release the next ordinary parse over the outer context is right and allocates nothing")]
+def test_nested_panic_frees_context(t : T?) {
+    let cases <- [(@@nk_list_len, @@nk_list_release, 6), (@@nk_sum, @@nk_sum_release, 3)]
+    for (c in cases) {
+        nk_panics(c._0, c._1, "^", 3)
+        let a = nk_panics(c._0, c._1, "^", 10)
+        let b = nk_panics(c._0, c._1, "^", 20)
+        t |> equal(a.bytes, 0ul)
+        t |> equal(b.bytes, 0ul)
+        t |> equal(b.text, "nested boom\n")
+        var q : Parser
+        parser_open(q, "1 2 3", "calc.txt")
+        t |> equal(invoke(c._0, q), c._2)
+        parser_open(q, "1 2 3", "calc.txt")
+        let before = heap_bytes_allocated()
+        t |> equal(invoke(c._0, q), c._2)
+        t |> success(!q.failed, q.err)
+        t |> equal(heap_bytes_allocated() - before, 0ul)
+        unsafe {
+            delete q
+        }
+    }
+    var direct = ""
+    try {
+        var q : Parser
+        parser_open(q, "^", "calc.txt")
+        nk_sum(q)
+    } recover {
+        direct = clone_string(this_context().last_exception)
+        nk_sum_release()
+    }
+    t |> equal(direct, "nested boom\n")
+}

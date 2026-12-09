@@ -7,6 +7,7 @@ module bison_parser shared public
 require bison/lalr
 require flex/flex public
 require daslib/strings_boost
+require daslib/rtti
 
 // What a `[bison]` parser runs on: the `Parser` it takes, and the helpers its generated driver
 // calls - a stack's growth, the token kind's terminal, the expected set, the error text.
@@ -93,6 +94,14 @@ def bison_free_stack(var stack : array<auto(T)>) {
             delete stack
         }
     }
+}
+
+//! The panic a `recover` caught raised again with its text: `panic` ends the text it raises with a
+//! line break, which the caught text already has.
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks"), cold_path]
+def bison_panic_again() {
+    let text = clone_string(this_context().last_exception)
+    panic(ends_with(text, "\n") ? slice(text, 0, length(text) - 1) : text)
 }
 
 //! A context's refusal record freed when the context is dropped.

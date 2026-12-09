@@ -835,14 +835,19 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
     var out <- qmacro_block_to_array() {
         if (bison`s.bison`busy) {
             var bison`fresh : $t(ctype)
-            static_if (typeinfo can_copy($c(fname)($i(p), bison`fresh))) {
-                var bison`nested = $c(fname)($i(p), bison`fresh)
+            try {
+                static_if (typeinfo can_copy($c(fname)($i(p), bison`fresh))) {
+                    var bison`nested = $c(fname)($i(p), bison`fresh)
+                    $b(frees)
+                    return bison`nested
+                } else {
+                    var bison`nested <- $c(fname)($i(p), bison`fresh)
+                    $b(frees)
+                    return <- bison`nested
+                }
+            } recover {
                 $b(frees)
-                return bison`nested
-            } else {
-                var bison`nested <- $c(fname)($i(p), bison`fresh)
-                $b(frees)
-                return <- bison`nested
+                bison_panic_again()
             }
         }
         bison`s.bison`busy = true
