@@ -3658,8 +3658,8 @@ def test_stacks_in_place(t : T?) {
     let reduce = walk_driver(2, "uf`bison`red`1")
     t |> equal(reduce.issues, "")
     for (text in [driver.text, reduce.text]) {
-        for (op in ["push(", "pop(", "emplace(", "clear(", "resize(", "bison_pop("]) {
-            t |> success(find(text, op) < 0, "{op} in {text}")
+        for (op in ["push", "pop", "emplace", "clear", "resize", "bison_pop"]) {
+            t |> success(find(text, "{op}(") < 0 && find(text, "`{op}`") < 0, "{op} in {text}")
         }
         t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
     }
