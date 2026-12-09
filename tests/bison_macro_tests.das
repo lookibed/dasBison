@@ -1914,7 +1914,7 @@ var private oe_takes_end = false
 
 //! the on_error hook of the `oe_*` grammars, by `oe_mode`: the end of input or `+` in place of the
 //! refused token, the stacks it was handed, the expected set by name, a position of its own, the
-//! default message, a substitution of the end of input forever
+//! read-time positions, the default message, a substitution of the end of input forever
 [unused_argument(p)]
 def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     oe_calls++
@@ -1931,6 +1931,8 @@ def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : B
         return BisonAnswer(text = "unexpected {r.name}, expected one of: {want}")
     } elif (oe_mode == "at") {
         return BisonAnswer(text = "{r.name} at {r.line}:{r.col}", line = 9, col = 8)
+    } elif (oe_mode == "positions") {
+        return BisonAnswer(text = "{r.name} positions {r.read_positions} top {bison_position_at(r, 0)}")
     }
     return BisonAnswer()
 }
@@ -1947,6 +1949,35 @@ def oe_most(var p : Parser) : string {
         return text(p.lexer, n)
     }
     root("expr")
+}
+
+// `oe_most` whose hook reads no position: `positions = false`
+[bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, positions = false)]
+def oe_quiet(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("term", "'(' NUM ')'") <| $(n : FlexToken) : string {
+        bison_refuse(p, "zero in parentheses") if (text(p.lexer, n) == "0")
+        return text(p.lexer, n)
+    }
+    root("expr")
+}
+
+[test(description = "positions = false: a hook that reads no position gets none - the driver keeps the position stack its refusing action reads but no read-time positions, and the action's refusal, the values, the hook's other facts and the substitutions are those of the grammar without the argument")]
+def test_positions_only_where_read(t : T?) {
+    for (mode in ["", "end", "plus", "stacks", "expected", "at"]) {
+        for (src in ["1 + 2", "1 + ) 3", "1 2", "1 ) 2", "(0) 1", "1 + (0)", "(3) * 2 + (0"]) {
+            t |> equal(oe_run(@@oe_quiet, mode, src), oe_run(@@oe_most, mode, src), "{mode} '{src}'")
+        }
+    }
+    t |> equal(oe_run(@@oe_most, "positions", "(1 2"), "calc.txt:1:4: NUM positions [ 0,0, 1,1, 1,2] top 1,2 | 1 | 3 | 2")
+    t |> equal(oe_run(@@oe_quiet, "positions", "(1 2"), "calc.txt:1:4: NUM positions [] top -1,-1 | 1 | 3 | 2")
+    t |> success(typeinfo has_field<bison`at>(make_oe_quiet_stacks(0)), "the refusing action's positions")
+    t |> success(!(typeinfo has_field<bison`saved_at>(make_oe_quiet_stacks(0))), "no read-time positions")
+    t |> success(typeinfo has_field<bison`saved_at>(make_oe_most_stacks(0)), "the hook's read-time positions")
+    t |> success(!(typeinfo has_field<bison`saved_at>(make_rf_most_stacks(0))), "no hook, no read-time positions")
 }
 
 [bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, default_reduction = "consistent")]
@@ -2646,13 +2677,16 @@ var private lz_log : array<string>
 
 //! the on_error hook of the `lz_*` grammars, by `lz_mode`: the end of input in place of the refused
 //! token when `takes_end` says it is expected - reading the expected set first under "read" - or the
-//! default message, logging whether `takes_end` agrees with the expected set under "check"
+//! default message, logging whether `takes_end` agrees with the expected set under "check"; under
+//! "trace" logging the token's name and `takes_end`
 [unused_argument(p)]
 def lz_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     if (lz_mode == "check") {
         var inscope want <- invoke(expected)
         lz_log |> push("{r.name} {r.takes_end} {find_index(want, r.eof) >= 0}")
         return BisonAnswer()
+    } elif (lz_mode == "trace") {
+        lz_log |> push("{r.name} {r.takes_end}")
     } elif (lz_mode == "read") {
         var inscope want <- invoke(expected)
     }
@@ -2744,6 +2778,167 @@ def test_on_error_takes_end(t : T?) {
         t |> equal(lz_run(parse, "takes", "1 + 2 * 3 ) 4"), "(1+(2*3)) | ")
         t |> success(starts_with(lz_run(parse, "takes", "1 + * 3"), "calc.txt:1:5: unexpected '*', expected one of: NUM"))
     }
+}
+
+// `lz_narrow` ending a parse before a token the end of input can stand for, the hook left for real errors
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true)]
+def eb_narrow(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true, default_reduction = "consistent")]
+def eb_consistent(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true, default_reduction = "accepting")]
+def eb_accepting(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+// `eb_narrow` with no hook at all, counting its operations
+[bison(tokens = CTok, lexer = calc_lex, end_before = true, counters = true)]
+def eb_counted(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+//! two parses of `src` by `parse` on one parser with the hook in `mode`: each one's value or error,
+//! its pending mark and held token, then the hook's log
+def eb_run(parse : function<(var p : Parser) : string>; mode, src : string) : string {
+    lz_mode = mode
+    lz_log |> clear()
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    var out : array<string>
+    out |> reserve(2)
+    for (_ in range(2)) {
+        let v = invoke(parse, p)
+        out |> push("{p.failed ? p.err : v} {p.pending} {text(p.lexer, p.lexer.tok)}")
+        break if (p.failed)
+    }
+    return "{join(out, " / ")} | {join(lz_log, "; ")}"
+}
+
+[test(description = "end_before = true ends a parse before a token the end of input can stand for as the hook's end_input answer does - the same values, errors, pending token and next parse - without calling the hook there; every other refusal still calls it with the same record, under most, consistent and accepting")]
+def test_end_before_is_end_input(t : T?) {
+    let pairs <- [(@@lz_narrow, @@eb_narrow), (@@lz_consistent, @@eb_consistent), (@@lz_accepting, @@eb_accepting)]
+    for (pair in pairs) {
+        for (src in ["1 + 2 3", "1 + 2 * 3 ) 4", "1 2", "1 + 2 ) 3 + 4", "1 + 2 ) + 3", "1 + * 3", "1 *"]) {
+            let hooked = eb_run(pair._0, "trace", src)
+            let ended = eb_run(pair._1, "trace", src)
+            let cut_h = find(hooked, " | ")
+            let cut_e = find(ended, " | ")
+            t |> equal(slice(ended, 0, cut_e), slice(hooked, 0, cut_h), src)
+            var inscope calls <- [for (c in split(slice(hooked, cut_h + 3), "; ")); c; where !ends_with(c, " true")]
+            t |> equal(slice(ended, cut_e + 3), join(calls, "; "), "the hook calls but the ends '{src}'")
+        }
+    }
+    t |> equal(eb_run(@@eb_narrow, "trace", "1 + 2 ) 3 + 4"),
+               "(1+2) true ) / calc.txt:1:7: unexpected token kind 41, expected one of: NUM false ) | token kind 41 false")
+}
+
+[test(description = "end_before = true: a parse ended before a token counts as ends_before, not as a refusal, and builds no record; a real error is one refusal; a grammar without the argument keeps no probe; without a hook the end before a token still leaves it pending")]
+def test_end_before_counts(t : T?) {
+    var ctx <- make_eb_counted_stacks(0)
+    var p : Parser
+    parser_open(p, "1 + 2 3", "calc.txt")
+    t |> equal(eb_counted_with(p, ctx), "(1+2)")
+    t |> success(p.pending && !p.failed)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 0l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.accepts)], 1l)
+    t |> success(!(typeinfo has_field<bison`refusal>(ctx)), "no refusal record without a hook")
+    t |> success(typeinfo has_field<bison`refusal>(make_lz_narrow_stacks(0)), "a hook's grammar keeps its record")
+    t |> success(typeinfo has_field<bison`probe>(ctx), "end_before keeps its probe in the context")
+    t |> success(!(typeinfo has_field<bison`probe>(make_lz_narrow_stacks(0))), "a grammar without end_before keeps no probe")
+    parser_open(p, "1 + * 3", "calc.txt")
+    t |> equal(eb_counted_with(p, ctx), "")
+    t |> equal(p.err, "calc.txt:1:5: unexpected '*', expected one of: NUM")
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+}
+
+//! the heap blocks and strings `calc_lex` allocates scanning `src` to its end
+def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
+    var lx : FlexLexer
+    flex_open(lx, src, "calc.txt")
+    let blocks = heap_allocation_count()
+    let strings = string_heap_allocation_count()
+    while (calc_lex(lx)) {
+        pass
+    }
+    return (blocks = heap_allocation_count() - blocks, strings = string_heap_allocation_count() - strings)
+}
+
+//! the heap blocks and strings the second of two parses of `src` by `parse` allocates, the first
+//! having warmed the context, with the hook in "check" mode
+def eb_allocs(parse : function<(var p : Parser) : string>; src : string) : tuple<blocks : uint64; strings : uint64; what : string> {
+    lz_mode = "check"
+    var p1 : Parser
+    parser_open(p1, src, "calc.txt")
+    invoke(parse, p1)
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let blocks = heap_allocation_count()
+    let strings = string_heap_allocation_count()
+    let v = invoke(parse, p)
+    return (blocks = heap_allocation_count() - blocks, strings = string_heap_allocation_count() - strings,
+            what = p.failed ? p.err : v)
+}
+
+[test(description = "end_before = true allocates nothing for a parse it ends before a token once the context is warm: the heap blocks and strings of the parse ended before ')' are those of the same parse ended at the end of input, the actions' own strings, the walk's probe kept in the context")]
+def test_end_before_allocates_nothing(t : T?) {
+    for (parse in [@@eb_narrow, @@eb_consistent, @@eb_accepting]) {
+        let ended = eb_allocs(parse, "1 + 2 * 3 ) 4")
+        let whole = eb_allocs(parse, "1 + 2 * 3")
+        t |> equal(ended.what, "(1+(2*3))")
+        t |> equal(whole.what, "(1+(2*3))")
+        let lexer = calc_lex_allocs(")")
+        t |> equal(ended.strings, whole.strings + lexer.strings)
+        t |> equal(ended.blocks, whole.blocks + lexer.blocks)
+    }
+}
+
+[test(description = "a refusal names a kind the grammar does not know from the names emitted once per kind: on a warm context a parse whose refusal record names the unknown ')' builds the strings of the same parse without it, the actions' own, and the default message's text reads token kind N")]
+def test_refusal_builds_no_name(t : T?) {
+    lz_mode = "takes"
+    let refused = lz_blocks_strings(@@lz_narrow, "1 + 2 ) 3")
+    let whole = lz_blocks_strings(@@lz_narrow, "1 + 2")
+    t |> equal(refused.what, "(1+2)")
+    t |> equal(refused.strings, whole.strings + calc_lex_allocs(")").strings)
+    lz_mode = "check"
+    var q : Parser
+    parser_open(q, "1 ) 3", "calc.txt")
+    lz_narrow(q)
+    t |> equal(q.err, "calc.txt:1:3: unexpected token kind 41, expected one of: '+', '*', end of input")
+}
+
+//! the strings the second of two parses of `src` by `parse` allocates, with the hook in its current mode
+def lz_blocks_strings(parse : function<(var p : Parser) : string>; src : string) : tuple<strings : uint64; what : string> {
+    var p1 : Parser
+    parser_open(p1, src, "calc.txt")
+    invoke(parse, p1)
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let strings = string_heap_allocation_count()
+    let v = invoke(parse, p)
+    return (strings = string_heap_allocation_count() - strings, what = p.failed ? p.err : v)
 }
 
 [test(description = "on_error: the driver builds the expected set only when the hook asks for it - a parse ended by an end-of-input substitution allocates as many heap blocks with 52 more terminals as without them when the hook reads only takes_end, while a hook that reads the set allocates more with them, a stack copy per terminal")]
@@ -3673,12 +3868,17 @@ def test_counted_twin(t : T?) {
 //! nothing, with an allocating `hot_path` control beside it
 let private HOT_MODULE = "options gen2\nrequire bison/bison_macro\nrequire strings\nrequire daslib/perf_lint\n\n//! a hand lexer's token: the fields the driver reads\nstruct HotToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer that allocates nothing per token\nstruct HotLexer \{\n    src : array<int>\n    pos : int\n    line : int\n    col : int\n    tok : HotToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct HotParser : ParserStatus \{\n    lexer : HotLexer\n\}\n\nenum HotTok \{\n    NUM = 256\n\}\n\n//! one token per call: a digit, or a byte of its own kind\ndef hot_scan(var lx : HotLexer) : bool \{\n    return false if (lx.pos >= length(lx.src))\n    let c = lx.src[lx.pos]\n    lx.tok = HotToken(kind = is_number(c) ? int(HotTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = HotTok, lexer = hot_scan), hot_path]\ndef hot_calc(var p : HotParser) : int \{\n    prec_left(\"+\")\n    prec_left(\"*\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"e '*' e\") <| $(a, b : int) => a * b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value\n\}\n\n//! the control: an allocation the lint must report\n[hot_path]\ndef hot_control(var a : array<int>) \{\n    a |> push(1)\n\}\n"
 
-[test(description = "the driver passes the hot-path lint: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
+[test(description = "the driver passes the hot-path lint, with end_before = true too, compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
 def test_driver_hot_path_lint(t : T?) {
     let none : array<VirtualFile>
     let issues = compile_issues("hot_driver.das", HOT_MODULE, none, true)
     t |> has_issue(issues, "hot_control")
     t |> equal(count(issues, "31208"), 1, issues)
+    let ending = replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, end_before = true)")
+    t |> success(ending != HOT_MODULE)
+    let ending_issues = compile_issues("hot_driver_end.das", ending, none, true)
+    t |> has_issue(ending_issues, "hot_control")
+    t |> equal(count(ending_issues, "31208"), 1, ending_issues)
 }
 
 [test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]

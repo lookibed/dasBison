@@ -528,3 +528,71 @@ def test_state_items(t : T?) {
     t |> equal(words[3], "F ::= ( . E )")
     t |> equal(length(tb.kernels), tb.nstates)
 }
+
+//! the stack after `term` is taken from `stack`: its reduce chain, then the shift; empty when the
+//! term is refused or accepted
+def private stack_after(tb : LalrTables; lhs, len : array<int>; stack : array<int>; term : int) : array<int> {
+    var out := stack
+    for (_ in range(100)) {
+        let a = tb.action[out[length(out) - 1] * tb.nterms + term]
+        if (is_shift(a)) {
+            out |> push(a - 1)
+            return <- out
+        }
+        break if (a >= 0)
+        let p = reduce_prod(a)
+        let depth = length(out) - len[p]
+        let to = tb.goto_nt[out[depth - 1] * tb.nrules + lhs[p]]
+        break if (to < 0)
+        out |> resize(depth + 1)
+        out[depth] = to
+    }
+    var none : array<int>
+    return <- none
+}
+
+[test(description = "lr_takes_at_read answers lr_takes on the read-time stack laid out as states below low and saved above it, at every split of every stack the shifts of five grammars reach, for every terminal, over one probe array kept across calls")]
+def test_takes_at_read_is_lr_takes(t : T?) {
+    var inscope grammars : array<tuple<gb : LalrBuilder; root : string>>
+    grammars |> emplace((gb <- expr_grammar(), root = "E"))
+    grammars |> emplace((gb <- merged_lookaheads(), root = "S"))
+    grammars |> emplace((gb <- statements(), root = "P"))
+    grammars |> emplace((gb <- dangling_else(), root = "S"))
+    var eps : LalrBuilder
+    prod(eps, "L", "")
+    prod(eps, "L", "L item")
+    prod(eps, "L", "L ( L )")
+    grammars |> emplace((gb <- eps, root = "L"))
+    var probe : array<int>
+    var checks = 0
+    for (g in grammars) {
+        let tb <- build_lalr(g.gb, g.gb.rule_index?[g.root] ?? -1)
+        let cols <- prod_columns(tb)
+        var inscope todo : array<array<int>>
+        todo |> emplace([0])
+        var seen = 0
+        while (!empty(todo) && seen < 400) {
+            var inscope stack <- todo[length(todo) - 1]
+            todo |> pop()
+            seen++
+            for (k in range(1, length(stack) + 1)) {
+                var inscope states := stack
+                states |> resize(k)
+                var inscope saved <- [for (i in range(length(stack) - k)); stack[length(stack) - 1 - i]]
+                for (term in range(tb.nterms)) {
+                    let want = lr_takes(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules, stack, term)
+                    let got = lr_takes_at_read(tb.action, tb.goto_nt, cols.lhs, cols.len, tb.nterms, tb.nrules,
+                                               states, k, saved, length(saved), probe, term)
+                    t |> equal(got, want, "{g.root} {stack} split {k} term {term}")
+                    checks++
+                }
+            }
+            continue if (length(stack) > 6)
+            for (term in range(tb.nterms)) {
+                var inscope next <- stack_after(tb, cols.lhs, cols.len, stack, term)
+                todo |> emplace(next) if (!empty(next))
+            }
+        }
+    }
+    t |> success(checks > 1000, "{checks} checks")
+}

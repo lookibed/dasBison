@@ -103,6 +103,17 @@ of one without `on_error` or `positions = true`, emit code for the feature it la
 each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 `ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
 
+**A diff that makes a `[bison(end_before = true)]` parse that ends before a token the end of input
+can stand for build a refusal record, call the `on_error` hook, or count a refusal, or that makes a
+refusal build a string the hook did not ask for (a token's name included), is a defect** - input
+that parses refuses nothing, and a refusal's names are emitted once per grammar
+(`ARCHITECTURE_ERRORS.md#end-before`, `ARCHITECTURE_ERRORS.md#macro-errors`;
+`test_end_before_counts`, `test_end_before_allocates_nothing`, `test_refusal_builds_no_name`).
+
+**A diff that makes the generated driver write a position nothing reads - the read-time positions
+(`saved_at`) without an `on_error` hook that reads them, or with `positions = false` - is a defect**
+(`ARCHITECTURE_ERRORS.md#stack-positions`, `test_positions_only_where_read`).
+
 **A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
 same function over the same context - a parse started inside an action over its outer parse's
 context, which runs on a fresh context of its own, excepted - or lets a parse read a slot an

@@ -64,11 +64,12 @@ enum BisonCount {
     stack_grows             //!< slot writes past a stack's length, which grow it
     refusals                //!< refusals of the held token
     accepts
+    ends_before             //!< with `end_before = true`, parses ended before a token the end of input stood for
     total
 }
 
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
-typedef BisonCounts = int64[20]
+typedef BisonCounts = int64[21]
 
 //! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
 //! within it, which allocates nothing, else to twice its length at least. The driver writes a
@@ -107,6 +108,13 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
 def bison_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int =>
     lr_action(action, defred, no_default, nterms, state, term)
 
+//! With `end_before = true`, whether the end of input is taken from the stack the held token was
+//! read on (`states[0 .. low)` and `saved[0 .. nsaved)`): `lr_takes_at_read`, walked over `probe`.
+[arch(at="../ARCHITECTURE_ERRORS.md#end-before")]
+def bison_takes_end(action, goto_nt, lhs, len : array<int>; nterms, nrules : int; states : array<int>; low : int;
+                    saved : array<int>; nsaved : int; var probe : array<int>; eof : int) : bool =>
+    lr_takes_at_read(action, goto_nt, lhs, len, nterms, nrules, states, low, saved, nsaved, probe, eof)
+
 //! The set of `cells`: an emitted `no_default`, which the macro writes as the array of its cells.
 def bison_cell_set(cells : array<int>) : table<int> {
     var out : table<int>
@@ -125,23 +133,33 @@ def bison_lexer_failed(var p : auto) {
     p.col = p.lexer.col
 }
 
-//! The grammar's name of terminal `term`: `token kind N` for -2, a kind the grammar does not know.
-def bison_term_name(p : auto; names : array<string>; term : int) : string =>
-    term >= 0 ? names[term] : "token kind {p.lexer.tok.kind}"
+//! The grammar's name of terminal `term`: `token kind N` for -2, a kind the grammar does not know -
+//! read from `kind_names`, the names the macro emits once per kind, so a refusal builds no string;
+//! built only for a kind past them.
+[arch(at="../ARCHITECTURE_ERRORS.md#macro-errors")]
+def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : string {
+    return names[term] if (term >= 0)
+    let kind = p.lexer.tok.kind
+    return kind >= 0 && kind < length(kind_names) ? kind_names[kind] : bison_kind_name(kind)
+}
+
+//! The name of a token kind the grammar does not know: `token kind N`.
+[cold_path]
+def bison_kind_name(kind : int) : string => "token kind {kind}"
 
 //! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
 //! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
-def bison_syntax_error(var p : auto; names : array<string>; term, eof : int;
+def bison_syntax_error(var p : auto; names, kind_names : array<string>; term, eof : int;
                        expected : array<int>) {
-    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, term, expected))
+    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, kind_names, term, expected))
 }
 
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
-def bison_default_text(p : auto; names : array<string>; term : int; expected : array<int>) : string {
+def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string {
     let want = join([for (x in expected); names[x]], ", ")
-    return "unexpected {bison_term_name(p, names, term)}, expected one of: {want}"
+    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {want}"
 }
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
@@ -194,14 +212,14 @@ struct BisonAnswer {
 //! (`action`, `goto_nt`, the left-hand side and length per production, the table sizes): the state
 //! stack now is `states[0 .. top)`; of the expected set it holds only whether the end of input is in
 //! it, false at a refusal of the reduce bound, which takes no substitution. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
-[arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
-def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, eof : int; bound : bool;
+[arch(at="../ARCHITECTURE_ERRORS.md#error-hook"), cold_path]
+def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<string>; term, eof : int; bound : bool;
                   states : array<int>; top, low : int; saved : array<int>; nsaved : int;
                   action, goto_nt, lhs, len : array<int>; nterms, nrules : int) {
     let at_end = term == eof
     r.term = term
     r.eof = eof
-    r.name = bison_term_name(p, names, term)
+    r.name = bison_term_name(p, names, kind_names, term)
     r.line = at_end ? p.lexer.line : p.lexer.tok.line
     r.col = at_end ? p.lexer.col : p.lexer.tok.col
     r.bound = bound
@@ -233,7 +251,7 @@ def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, e
 //! With the position stack, the refusal's `read_positions`, written in place: the position stack as
 //! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
 //! removed, kept in `saved[0 .. nsaved)` last removed first.
-[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions"), cold_path]
 def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>; nsaved : int) {
     r.read_positions |> reserve(low + nsaved)
     for (i in range(low)) {
