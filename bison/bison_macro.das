@@ -34,6 +34,7 @@ struct private BisonRule {
 
 struct private BisonSpec {
     func_name : string
+    tables : string                 //!< the prefix of the table globals and action functions the driver uses: `func_name`, or the annotated function's for a `counted` twin
     param : string
     rules : array<BisonRule>
     precs : array<TextPrec>
@@ -387,7 +388,7 @@ def private table_global(name : string; vals : array<auto>; at : LineInfo;
 }
 
 //! the name of the private function production `i`'s action becomes
-def private action_name(spec : BisonSpec; i : int) : string => "{spec.func_name}`bison`act`{i}"
+def private action_name(spec : BisonSpec; i : int) : string => "{spec.tables}`bison`act`{i}"
 
 //! the value stack of rule `r`: its class's, named after the class's least rule
 def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.stack_of[r]}"
@@ -683,9 +684,11 @@ struct private TypeChecks {
 }
 
 //! the type checks: every action of a rule returns the type of its first, a pass-through passes a
-//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`)
+//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`);
+//! none for a `counted` twin, whose annotated function's driver makes them over the same actions
 def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues) : TypeChecks {
     var out : TypeChecks
+    return <- out if (spec.tables != spec.func_name)
     let none : array<string>
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
@@ -1025,7 +1028,7 @@ def private make_reduce_step(spec : BisonSpec; t : LalrTables; var retag : array
 //! right-hand side's first, the stack's top just above it
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private make_goto(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> {
-    let f = spec.func_name
+    let f = spec.tables
     let g_goto = "{f}`bison`goto"
     let g_lhs = "{f}`bison`lhs"
     var reads <- tick(spec, BisonCount.goto_reads)
@@ -1115,7 +1118,7 @@ def private make_refusal_at(positions : bool) : array<ExpressionPtr> {
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms : string) : array<ExpressionPtr> {
     let p = spec.param
-    let f = spec.func_name
+    let f = spec.tables
     let g_action = "{f}`bison`action"
     let g_goto = "{f}`bison`goto"
     let g_lhs = "{f}`bison`lhs"
@@ -1290,7 +1293,7 @@ def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
 //! cell's action or the default reduce (`lr_action`'s rule)
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
-    let f = spec.func_name
+    let f = spec.tables
     let g_action = "{f}`bison`action"
     let g_defaulted = "{f}`bison`defaulted"
     let g_no_default = "{f}`bison`no_default"
@@ -1375,7 +1378,7 @@ def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>) : arr
 def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues;
                         lexer : string; result_type : TypeDeclPtr; at : LineInfo) : ExpressionPtr {
     let p = spec.param
-    let f = spec.func_name
+    let f = spec.tables
     let g_kind_terms = "{f}`bison`kind_terms"
     let g_names = "{f}`bison`names"
     let g_len = "{f}`bison`len"
@@ -1463,6 +1466,7 @@ struct private BisonArgs {
     reclassify : string
     on_error : string
     state_items : string
+    counted : string
     positions : bool
     stack_reserve : int
     counters : bool
@@ -1479,7 +1483,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
                        lexer = string_arg(args, "lexer", ""),
                        reclassify = string_arg(args, "reclassify", ""),
                        on_error = string_arg(args, "on_error", ""),
-                       state_items = string_arg(args, "state_items", ""))
+                       state_items = string_arg(args, "state_items", ""),
+                       counted = string_arg(args, "counted", ""))
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
     let rr_arg = find_arg(args, "expected_rr")
@@ -1491,6 +1496,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     let reserve_arg = find_arg(args, "stack_reserve")
     ba.stack_reserve = reserve_arg is tInt ? reserve_arg as tInt : 0
     ba.positions = positions_arg is tBool && positions_arg as tBool
+    let counted_arg = find_arg(args, "counted")
     let counters_arg = find_arg(args, "counters")
     ba.counters = counters_arg is tBool && counters_arg as tBool
     if (empty(ba.tokens) || empty(ba.lexer)) {
@@ -1507,6 +1513,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] state_items = \"name\" names the global the state -> kernel items table is emitted as"
     } elif (!(positions_arg is nothing) && !(positions_arg is tBool)) {
         ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook"
+    } elif (!(counted_arg is nothing) && empty(ba.counted)) {
+        ba.err = "[bison] counted = \"name\" names a second parse function over the same rules that counts its operations"
     } elif (!(counters_arg is nothing) && !(counters_arg is tBool)) {
         ba.err = "[bison] counters = true adds up the driver's operations in its context's counts, a bool"
     } elif (ba.positions && empty(ba.on_error)) {
@@ -1746,6 +1754,32 @@ def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : 
     return add_reduces(spec, g, vals, parser, func.at, errors)
 }
 
+//! with `counted = "name"` (nothing without it), the public parse function `name` over the same rules with counters on:
+//! its own reduce functions, context and driver over the annotated function's tables and action
+//! functions, so a test pins the counts of the grammar it ships;
+//! called before the annotated function's body is rewritten, while the rules' action blocks live
+[arch(at="../ARCHITECTURE_MACRO.md#op-counters")]
+def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t : LalrTables; vals : BisonValues;
+                        lexer : string; func : FunctionPtr; var errors : das_string) : bool {
+    return true if (empty(name))
+    var twin <- clone_function(func)
+    twin.name := name
+    twin.annotations |> clear()
+    let own = spec.func_name
+    let own_counters = spec.counters
+    spec.func_name = name
+    spec.counters = true
+    let ok = add_parse(spec, g, t, vals, lexer, twin, errors)
+    spec.func_name = own
+    spec.counters = own_counters
+    return false if (!ok)
+    if (!(compiling_module() |> add_function(twin))) {
+        errors := "can't add {name}"
+        return false
+    }
+    return true
+}
+
 [function_macro(name="bison")]
 class BisonMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup;
@@ -1767,7 +1801,7 @@ class BisonMacro : AstFunctionAnnotation {
             errors := tk.err
             return false
         }
-        var spec = BisonSpec(func_name = string(func.name), param = string(func.arguments[0].name),
+        var spec = BisonSpec(func_name = string(func.name), tables = string(func.name), param = string(func.arguments[0].name),
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
         spec.positions = spec.refuses || ba.positions
@@ -1802,6 +1836,7 @@ class BisonMacro : AstFunctionAnnotation {
         spec.stacks <- driver_stacks(spec, vals)
         spec.stack_reserve = ba.stack_reserve
         spec.counters = ba.counters
-        return add_parse(spec, g, res.tables, vals, lexer, func, errors)
+        return (add_counted(spec, ba.counted, g, res.tables, vals, lexer, func, errors)
+            && add_parse(spec, g, res.tables, vals, lexer, func, errors))
     }
 }

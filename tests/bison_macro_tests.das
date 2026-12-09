@@ -2314,7 +2314,7 @@ def al_calc(var p : AlParser) : int {
     rule("f", "'@'") <| $() => al_nested(p.nested)
 }
 
-[bison(tokens = AlTok, lexer = al_scan, stack_reserve = 600)]
+[bison(tokens = AlTok, lexer = al_scan, stack_reserve = 600, counted = "al_reserved_counted")]
 def al_reserved(var p : AlParser) : int {
     rule("e", "e '+' t") <| $(a, b : int) => a + b
     rule("e", "t")
@@ -3649,6 +3649,24 @@ def test_operation_counts(t : T?) {
         al_counted_with(p, ctx)
         t |> equal(ctx.counts[grows] - before, 0l, "a parse no deeper than the one before grows no stack: '{src}'")
     }
+}
+
+[test(description = "counted = \"name\" emits a second parse function over the same rules with counters on: it gives the value of the annotated function, and its counts equal those of the same rules written out again under counters = true, on an accepted and on a refused input; the annotated function stays uncounted")]
+def test_counted_twin(t : T?) {
+    for (src in [repeat("1 + 2 * 3 + ", 333) + "(4)", "1 + + 2"]) {
+        var p : AlParser
+        al_open(p, src)
+        let plain = al_reserved(p)
+        al_open(p, src)
+        var ctx <- make_al_reserved_counted_stacks(0)
+        t |> equal(al_reserved_counted_with(p, ctx), plain)
+        var inscope want <- al_counts(src)
+        for (c in each(BisonCount.turns)) {
+            break if (c == BisonCount.total)
+            t |> equal(ctx.counts[int(c)], want?["{c}"] ?? -1l, "{c} '{src}'")
+        }
+    }
+    t |> success(!(typeinfo has_field<counts>(make_al_reserved_stacks(0))), "the annotated function's context has no counts")
 }
 
 [test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]

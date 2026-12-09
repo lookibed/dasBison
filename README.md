@@ -101,6 +101,8 @@ def main() {
 - `counters = true` counts the driver's operations - loop turns, table reads, shifts, reductions,
   stack slot reads and writes, stack growth, refusals - into `ctx.counts[int(BisonCount.<name>)]` of the parse context,
   for a test that pins the work per token; without it the driver has no counting code.
+  `counted = "name"` adds a second parse function `name` over the same rules with counters on, for a
+  test of the grammar you ship.
 - Another lexer plugs in by field names, its tokens unconverted: the function takes any struct
   with `ParserStatus`'s fields (`failed : bool`, `err : string`, `line`, `col : int`) and a `lexer`
   that `lexer = scan` advances - `scan(var lx) : bool`, the token in `lx.tok` (`kind : int`,

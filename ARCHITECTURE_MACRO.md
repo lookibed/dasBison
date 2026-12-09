@@ -202,6 +202,14 @@ every counting statement is absent - `tick` returns no statement - and the drive
 grammar has without the option. Counters are for counting, not for timing: a counted driver runs
 an extra statement per operation.
 
+`[bison(counted = "name")]` emits a second public parse function, `name`, over the same rules with
+counters on - `name(p)`, `name_with(p, ctx)`, `make_name_stacks`, `name_counts()` - so a program
+pins the counts of the grammar it ships without a second copy of its rules, and the annotated
+function stays the uncounted one (`test_counted_twin`). The twin has a driver, reduce functions and a
+context of its own and reads the annotated function's table globals and calls its action functions
+(the `tables` prefix of the spec); it carries no type checks, which the annotated function's driver
+makes over the same actions, so it adds little to the module's compile beside its reduce functions.
+
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
