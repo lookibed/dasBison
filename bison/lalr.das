@@ -498,10 +498,12 @@ def set_default_reductions(var t : LalrTables; policy : DefaultReduction) {
 }
 
 //! The action `state` takes on `term`: its cell's, else the reduce by `defred[state]` (as an action)
-//! when the cell is empty and not a `%nonassoc` error, else 0. The one place a driver applies
-//! a default reduction on a token it has read.
+//! when the cell is empty and not a `%nonassoc` error, else 0; a negative `term`, a kind the grammar
+//! does not know, has no cell: the default reduce, else 0. The one place a driver applies a default
+//! reduction on a token it has read.
 [arch(at="../ARCHITECTURE.md#default-reductions")]
 def lr_action(action, defred : array<int>; no_default : table<int>; nterms, state, term : int) : int {
+    return defred[state] < 0 ? 0 : reduce_action(defred[state]) if (term < 0)
     let cell = state * nterms + term
     let a = action[cell]
     return a if (a != 0 || defred[state] < 0 || no_default |> key_exists(cell))
@@ -858,7 +860,7 @@ def lr_parse(t : LalrTables; tokens : array<int>) : LrParse {
                 saved |> clear()
             }
             let known = pos >= length(tokens) || (term >= 0 && term < t.eof)
-            a = known ? lr_action(t.action, t.defred, t.no_default, t.nterms, top, term) : 0
+            a = lr_action(t.action, t.defred, t.no_default, t.nterms, top, known ? term : -2)
         }
         if (a == LALR_ACCEPT) {
             res.ok = true

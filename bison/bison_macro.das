@@ -984,7 +984,7 @@ def private make_refusal(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     let p = spec.param
     var release <- make_release()
     return <- qmacro_block_to_array() {
-        bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term >= 0 && bison`term != $v(eof))
+        bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term != -1 && bison`term != $v(eof))
         $b(release)
         return <- bison`none
     }
@@ -1079,7 +1079,7 @@ def private make_reduce_at(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     var write <- slot_write(spec, "bison`at", qmacro(bison`depth), qmacro(bison`pos), false)
     return <- qmacro_block_to_array() {
         if (bison`n == 0) {
-            let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term >= 0 && bison`term != $v(eof))
+            let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term != -1 && bison`term != $v(eof))
             $b(write)
         }
     }
@@ -1116,7 +1116,7 @@ def private make_retag(p, hook, g_kind_terms : string; eof : int) : array<Expres
     var none : array<ExpressionPtr>
     return <- none if (empty(hook))
     return <- qmacro_block_to_array() {
-        if (bison`term >= 0 && bison`term != $v(eof)) {
+        if (bison`term != -1 && bison`term != $v(eof)) {
             let bison`kind = $c(hook)($i(p))
             if (bison`kind != $i(p).lexer.tok.kind) {
                 $i(p).lexer.tok.kind = bison`kind
@@ -1415,7 +1415,8 @@ def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
 
 //! the loop head after the top state and its default reduce are read: with no token held in a
 //! defaulted state below the bound its reduce (`lr_no_read_action`'s rule), else `read` and the
-//! cell's action or the default reduce (`lr_action`'s rule)
+//! cell's action or the default reduce (`lr_action`'s rule) - for a kind the grammar does not know,
+//! which has no cell, the default reduce
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
     let f = spec.tables
@@ -1437,6 +1438,8 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
                 if (bison`act == 0 && bison`def >= 0 && !($i(g_no_default) |> key_exists(bison`cell))) {
                     bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
                 }
+            } elif (bison`def >= 0) {
+                bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
             }
         }
     }

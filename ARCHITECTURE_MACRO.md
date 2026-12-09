@@ -134,7 +134,8 @@ it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'
 with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
 terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
-`lr_action`'s rule. Both rules are written into the loop rather than called: the loop runs them on
+`lr_action`'s rule; a kind the grammar does not know, terminal -2, has no cell and takes the
+default reduce alone, and is a held token to those reduces as any other. Both rules are written into the loop rather than called: the loop runs them on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for
 `lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
@@ -242,7 +243,7 @@ which reads that token first, the typedef-scope cases f6, f9 and f16 are refused
 Without the argument `make_retag` emits nothing and no `acts` table exists: the reduce step is the
 one above, with no read, no call and no branch. With it, every reduce gains the read of
 `acts[prod]` and its test; the reduce of an action production then gains two comparisons of the
-held terminal (`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison
+held terminal (`term != -1`, `term != eof`) and, when a token is held, the call and one comparison
 of the returned kind with the token's; a changed kind costs the kind map's lookup and the
 error-state reset.
 

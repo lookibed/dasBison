@@ -185,7 +185,9 @@ What moves, and what does not:
   their actions, run before the lexer is called again - before a lexer error is reported as well
   as before a refusal.
 - Under `most` a token with no action in an inconsistent state is reduced on until a state with no
-  default refuses it. Error detection moves later by reductions only, never by a shift: a default
+  default refuses it. A token kind the grammar does not know is such a token: it has no column, so
+  `lr_action` takes it (`term` negative) by the state's default alone, as bison takes its undefined
+  symbol, and `lr_parse` hands it a terminal outside the table the same way. Error detection moves later by reductions only, never by a shift: a default
   reduce on a token leads to a shift of it only if the token is in the reduce's LALR lookahead,
   and then the cell has the reduce of its own. So the refused token, its position, and the
   expected set - the reduce chains from the read-time stack (`#driver`) - are the same under all

@@ -97,6 +97,153 @@ def test_runtime_edges(t : T?) {
     t |> equal(p.err, "")
 }
 
+var private uk_log : array<string>
+
+// `s: n 'a' | 'q' | e 'y'; n: 'x' | 'x' 'b'; e: ε` over single letters, the actions of `n` and `e`
+// logged: under most, `n: 'x'` is the default of the state after 'x' and `e: ε` of the start state,
+// neither state defaulted; 'z' is a kind the grammar does not know
+[bison(tokens = CTok, lexer = letter_lex)]
+def uk_most(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, default_reduction = "consistent")]
+def uk_consistent(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, default_reduction = "accepting")]
+def uk_accepting(var p : Parser) : string {
+    rule("s", "n 'a'") <| $(n : string) => "{n}a"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("n", "'x'") <| $() => uk_logged("n")
+    rule("n", "'x' 'b'") <| $() => uk_logged("nb")
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+//! `what`, logged
+def uk_logged(what : string) : string {
+    uk_log |> push(what)
+    return what
+}
+
+//! the terminals `letter_lex` reads from `src` through the kinds of `g`, -2 for a kind it does not know
+def private uk_terms(g : TextGrammar; src : string) : array<int> {
+    var p : Parser
+    parser_open(p, src, "")
+    var out : array<int>
+    while (letter_lex(p.lexer)) {
+        let term = find_index(g.term_kinds, p.lexer.tok.kind)
+        out |> push(term >= 0 ? term : -2)
+    }
+    return <- out
+}
+
+//! `parse` over `src`: the log of actions, then the error or the value
+def private uk_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    uk_log |> clear()
+    var p : Parser
+    parser_open(p, src, "")
+    let v = invoke(parse, p)
+    return "{uk_log} {p.failed ? p.err : v}"
+}
+
+[test(description = "a token kind the grammar does not know is refused as any wrong terminal is: the default reduction of the state it is read in runs first, with its action - under most, consistent and accepting; as the first token; in a state without a default it is refused at once; lr_parse over the same tables takes the same reductions")]
+def test_unknown_kind_takes_defaults(t : T?) {
+    let parsers <- [@@uk_most, @@uk_consistent, @@uk_accepting]
+    let modes <- [DefaultReduction.most, DefaultReduction.consistent, DefaultReduction.accepting]
+    // the input with the unknown 'z', the same with a known wrong token, that token, and the log before
+    // the refusal under most, consistent and accepting
+    let cases <- [("x z", "x q", "q", "[ n]", "[]", "[]"),
+                  ("z", "a", "a", "[ e]", "[]", "[]"),
+                  ("x b z", "x b q", "q", "[ nb]", "[ nb]", "[]")]
+    for (parse, mode in parsers, modes) {
+        for (c in cases) {
+            let unknown = uk_run(parse, c._0)
+            let known = uk_run(parse, c._1)
+            let logged = mode == DefaultReduction.most ? c._3 : (mode == DefaultReduction.consistent ? c._4 : c._5)
+            t |> success(starts_with(unknown, "{logged} "), "{mode} '{c._0}': {unknown}")
+            t |> success(find(unknown, "unexpected token kind 122") >= 0, unknown)
+            t |> equal(unknown, replace(known, "unexpected '{c._2}'", "unexpected token kind 122"), "{mode} '{c._0}'")
+        }
+    }
+    let rules <- [TextRule(lhs = "s", rhs = "n 'a'"), TextRule(lhs = "s", rhs = "'q'"),
+                  TextRule(lhs = "s", rhs = "e 'y'"), TextRule(lhs = "n", rhs = "'x'"),
+                  TextRule(lhs = "n", rhs = "'x' 'b'"), TextRule(lhs = "e", rhs = "")]
+    let precs : array<TextPrec>
+    let g <- grammar_from_text(rules, precs, "s", {"NUM" => 256})
+    t |> equal(g.err, "")
+    for (mode in modes) {
+        let res <- resolve_precedence(build_lalr(g.builder, g.root, mode), g.builder)
+        for (c in cases) {
+            var inscope unknown <- uk_terms(g, c._0)
+            var inscope known <- uk_terms(g, c._1)
+            let a <- lr_parse(res.tables, unknown)
+            let k <- lr_parse(res.tables, known)
+            t |> success(!a.ok && !k.ok)
+            t |> equal(a.reductions, k.reductions, "{mode} '{c._0}'")
+        }
+        let first <- lr_parse(res.tables, [-2])
+        t |> equal(length(first.reductions), mode == DefaultReduction.most ? 1 : 0, "{mode}: e reduced before the unknown first token")
+    }
+}
+
+// `s: e 'y' | 'q' | 'w' f 'y'; f: g | 'v'; e: ε; g: ε` whose empty rule `e` refuses at its own
+// position, the held token's, and whose `f: g` refuses at `g`'s, the position stack's; and
+// `s: e 'y' | 'q'` with a reclassify hook that takes the unknown 'z' as 'y'
+[bison(tokens = CTok, lexer = letter_lex)]
+def uk_refusing(var p : Parser) : string {
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("s", "'w' f 'y'") <| $(f : string) => "w{f}y"
+    rule("f", "g") <| $(g : string) : string {
+        bison_refuse(p, "at g", 1)
+        return g
+    }
+    rule("f", "'v'") <| $() => "v"
+    rule("e", "") <| $() : string {
+        bison_refuse(p, "empty")
+        return "e"
+    }
+    rule("g", "") <| $() => "g"
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = letter_lex, reclassify = uk_retag)]
+def uk_retagged(var p : Parser) : string {
+    rule("s", "e 'y'") <| $(e : string) => "{e}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("e", "") <| $() => uk_logged("e")
+    root("s")
+}
+
+//! the reclassify hook of `uk_retagged`: 'z' is taken as 'y'
+def uk_retag(p : Parser) : int => p.lexer.tok.kind == 'z' ? 'y' : p.lexer.tok.kind
+
+[test(description = "a token kind the grammar does not know is a held token to the reduces it is taken by default before: an empty rule's refusal names its position, and so does a later refusal naming the empty rule's symbol, as with a wrong known token; the reclassify hook is called after the action and can make it a kind the grammar knows")]
+def test_unknown_kind_is_held(t : T?) {
+    t |> equal(uk_run(@@uk_refusing, "  z"), "[] 1:3: empty")
+    t |> equal(uk_run(@@uk_refusing, "  a"), "[] 1:3: empty")
+    t |> equal(uk_run(@@uk_refusing, "w  z"), "[] 1:4: at g")
+    t |> equal(uk_run(@@uk_refusing, "w  a"), "[] 1:4: at g")
+    t |> equal(uk_run(@@uk_retagged, "z"), "[ e] ey")
+    t |> equal(uk_run(@@uk_retagged, "y"), "[ e] ey")
+}
+
 enum TnTok {
     TYPE = 256
     NAME
