@@ -241,7 +241,7 @@ def grammar_from_text(rules : array<TextRule>; precs : array<TextPrec>; root : s
         g.err = "the grammar has no rules"
         return <- g
     }
-    var by_kind : table<int; int>
+    var inscope by_kind : table<int; int>
     for (r in rules) {
         rule_id(g.builder, r.lhs)
     }

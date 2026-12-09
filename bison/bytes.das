@@ -90,7 +90,7 @@ def private byte_classes(gb : GrammarBuilder; var cls : array<int>) : int {
             }
         }
     }
-    var seen : table<int; int>
+    var inscope seen : table<int; int>
     for (b in range(256)) {
         let old = cls[b]
         if (!(seen |> key_exists(old))) {
@@ -120,14 +120,14 @@ def private class_name(cls : array<int>; c : int) : string {
 def build_grammar(gb : GrammarBuilder; root : int) : Grammar {
     var g : Grammar
     g.nclasses = byte_classes(gb, g.byte_class)
-    var lb : LalrBuilder
+    var inscope lb : LalrBuilder
     for (c in range(g.nclasses)) {
         term_id(lb, class_name(g.byte_class, c))
     }
     for (name in gb.rule_names) {
         rule_id(lb, name)
     }
-    var set_rules : table<string; int>
+    var inscope set_rules : table<string; int>
     for (gp in gb.prods) {
         var inscope rhs : array<int>
         for (s in gp.rhs) {
@@ -154,7 +154,8 @@ def build_grammar(gb : GrammarBuilder; root : int) : Grammar {
                 set_rule = rule_id(lb, "<set{length(lb.rule_names)}>")
                 set_rules[key] = set_rule
                 for (c in classes) {
-                    add_production(lb, set_rule, [term_sym(c)])
+                    var inscope one <- [term_sym(c)]
+                    add_production(lb, set_rule, one)
                 }
             }
             rhs |> push(rule_sym(set_rule))
@@ -178,4 +179,7 @@ def byte_terms(g : Grammar; s : string) : array<int> {
 }
 
 //! Run the deterministic driver over the bytes of `s`.
-def lr_parse_bytes(g : Grammar; s : string) : LrParse => <- lr_parse(g.tables, byte_terms(g, s))
+def lr_parse_bytes(g : Grammar; s : string) : LrParse {
+    var inscope terms <- byte_terms(g, s)
+    return <- lr_parse(g.tables, terms)
+}

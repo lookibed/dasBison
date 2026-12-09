@@ -1,5 +1,6 @@
 options gen2
 options indenting = 4
+options persistent_heap = true
 
 require dastest/testing_boost public
 require bison/lalr
@@ -595,4 +596,46 @@ def test_takes_at_read_is_lr_takes(t : T?) {
         }
     }
     t |> success(checks > 1000, "{checks} checks")
+}
+
+//! the live heap bytes `n` builds of `S ::= x` leave, every result held in an `inscope` local
+def private build_bytes(n : int) : uint64 {
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var inscope gb : LalrBuilder
+        prod(gb, "S", "x")
+        var inscope t <- build_lalr(gb, rule_id(gb, "S"))
+        var inscope r <- resolve_precedence(t, gb)
+        var inscope cs <- describe_conflicts(r.tables)
+    }
+    return heap_bytes_allocated() - before
+}
+
+//! the live heap bytes `n` runs of `lr_parse` over `text` leave, every result held in an `inscope` local
+def private parse_bytes(t : LalrTables; gb : LalrBuilder; text : string; n : int) : uint64 {
+    var inscope toks <- tokens(gb, text)
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var inscope r <- lr_parse(t, toks)
+    }
+    return heap_bytes_allocated() - before
+}
+
+[test(description = "the builder and the reference driver free their working storage: after a warm-up, the live heap after 20 builds of S ::= x (with precedence resolution and the conflict list) is the live heap after 10, and so is the heap after 20 lr_parse runs - an accepted and a refused one, with default reductions and with every reduce reading its lookahead (which keeps the read-time states) - against 10, every returned object held in an inscope local")]
+def test_builder_and_driver_heap_flat(t : T?) {
+    build_bytes(3)
+    let b10 = build_bytes(10)
+    t |> equal(build_bytes(20), b10)
+    t |> equal(b10, 0ul)
+    var inscope gb : LalrBuilder
+    prod(gb, "S", "x")
+    for (policy in [DefaultReduction.most, DefaultReduction.accepting]) {
+        var inscope tables <- build_lalr(gb, rule_id(gb, "S"), policy)
+        for (text in ["x", "x x"]) {
+            parse_bytes(tables, gb, text, 3)
+            let p10 = parse_bytes(tables, gb, text, 10)
+            t |> equal(parse_bytes(tables, gb, text, 20), p10, text)
+            t |> equal(p10, 0ul, text)
+        }
+    }
 }

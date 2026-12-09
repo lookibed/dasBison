@@ -671,8 +671,8 @@ def private put(var o : ROut; line : int; piece : string) {
 
 //! the translation: the `[bison]` function, one output line per line of `text`
 def bison_reader_source(text : string) : BisonReaderOutput {
-    var s = RScan(d <- to_bytes(text))
-    var decls = RDecls()
+    var inscope s = RScan(d <- to_bytes(text))
+    var inscope decls = RDecls()
     header(s, decls)
     var sep_found = false
     while (empty(s.err) && next_line(s)) {
@@ -704,7 +704,7 @@ def bison_reader_source(text : string) : BisonReaderOutput {
     if (!empty(s.err)) {
         return BisonReaderOutput(err = s.err, line = s.err_line)
     }
-    let rr <- plan_rules(s, decls, alts, root)
+    var inscope rr <- plan_rules(s, decls, alts, root)
     let expected = decls.expected >= 0 ? ", expected = {decls.expected}" : ""
     let expected_rr = decls.expected_rr >= 0 ? ", expected_rr = {decls.expected_rr}" : ""
     let dr = empty(decls.default_reduction) ? "" : ", default_reduction = \"{decls.default_reduction}\""

@@ -9,8 +9,9 @@ require daslib/strings_boost
 //! `lhs ::= words` into `gb`: a word starting with an upper-case letter is a rule, any other a
 //! terminal; the production's index in the builder
 def prod(var gb : LalrBuilder; lhs : string; text : string) : int {
-    var rhs : array<int>
-    for (w in split(text, " ")) {
+    var inscope rhs : array<int>
+    var inscope words <- split(text, " ")
+    for (w in words) {
         continue if (empty(w))
         let c = first_character(w)
         rhs |> push(c >= 'A' && c <= 'Z' ? rule_sym(rule_id(gb, w)) : term_sym(term_id(gb, w)))
