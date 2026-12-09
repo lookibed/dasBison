@@ -3040,9 +3040,9 @@ def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
 }
 
 //! the heap blocks and strings the second of two parses of `src` by `parse` allocates, the first
-//! having warmed the context, with the hook in "check" mode
+//! having warmed the context, with the hook in "takes" mode, which allocates nothing
 def eb_allocs(parse : function<(var p : Parser) : string>; src : string) : tuple<blocks : uint64; strings : uint64; what : string> {
-    lz_mode = "check"
+    lz_mode = "takes"
     var p1 : Parser
     parser_open(p1, src, "calc.txt")
     invoke(parse, p1)
@@ -3055,7 +3055,7 @@ def eb_allocs(parse : function<(var p : Parser) : string>; src : string) : tuple
             what = p.failed ? p.err : v)
 }
 
-[test(description = "end_before = true allocates nothing for a parse it ends before a token once the context is warm: the heap blocks and strings of the parse ended before ')' are those of the same parse ended at the end of input, the actions' own strings, the walk's probe kept in the context")]
+[test(description = "end_before = true allocates nothing for a parse it ends before a token once the context is warm, the hook allocating nothing either: the heap blocks and strings of the parse ended before ')' are those of the same parse ended at the end of input, the actions' own strings, the walk's probe kept in the context")]
 def test_end_before_allocates_nothing(t : T?) {
     for (parse in [@@eb_narrow, @@eb_consistent, @@eb_accepting]) {
         let ended = eb_allocs(parse, "1 + 2 * 3 ) 4")
