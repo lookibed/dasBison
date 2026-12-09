@@ -5015,3 +5015,36 @@ def test_pointer_values_not_finalized(t : T?) {
     let made = length(pv_nodes)
     t |> equal(pv_check_and_free(), made)
 }
+
+//! an answer placed at the symbol below the refused token's neighbour, naming that symbol's file
+[unused_argument(p, expected)]
+def fl_at_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "bad here", line = b.x, col = b.y, file = bison_file_at(r, 1))
+}
+
+//! an answer placed at that symbol that names no file, as a hook written before `file` was
+[unused_argument(p, expected)]
+def fl_at_hook_no_file(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "bad here", line = b.x, col = b.y)
+}
+
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_at_hook, positions = true, default_reduction = "accepting")]
+def fl_placed(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_at_hook_no_file, positions = true, default_reduction = "accepting")]
+def fl_placed_no_file(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+[test(description = "an on_error hook that places its error at an earlier symbol names that symbol's file in the answer, and p.err carries it: x from a.h, y from b.c, refused z from c.h gives a.h at x's position; a hook that names no file keeps the lexer's file, as before the answer had one")]
+def test_hook_answer_file(t : T?) {
+    let lead = repeat("\n", 9) + " x" + repeat("\n", 10) + "  y "
+    t |> equal(fl_run(@@fl_placed, lead + "z"), "a.h:10:2: bad here")
+    t |> equal(fl_run(@@fl_placed_no_file, lead + "z"), "c.h:10:2: bad here")
+}

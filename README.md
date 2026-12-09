@@ -101,7 +101,8 @@ def main() {
   (its symbols' positions too with `positions = true`, or when an action refuses unless
   `positions = false` says the hook reads none - **a hook that reads them under `positions = false`
   still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**;
-  `bison_file_at(r, depth)` names the file of each position)
+  `bison_file_at(r, depth)` names the file of each position, which an answer placed there passes as
+  its `file`; an answer without one prints the lexer's file)
   and the stack now, whether the end of input
   is expected (`r.takes_end`, one walk; false at the reduce bound), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in

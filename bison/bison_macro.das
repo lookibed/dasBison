@@ -1416,7 +1416,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
                                                         $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
                                                         bison`states, bison`low, bison`saved, bison`nsaved)
         }
-        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text)
+        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text, bison`ans.file)
         $b(release)
         return <- bison`none
     }

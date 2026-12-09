@@ -191,15 +191,16 @@ def bison_default_text_at_read(p : auto; names, kind_names : array<string>; term
     return bison_default_text(p, names, kind_names, term, expected)
 }
 
-//! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
-//! lexer's position at the end of input: `p.err` is `file:line:col: text`.
+//! The parse failed with `text` at `line`:`col` in `file` ("" for the lexer's), or with `line` -1 at
+//! the refused token - the lexer's position at the end of input: `p.err` is `file:line:col: text`.
 [cold_path]
-def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string) {
+def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string; file : string = "") {
     p.failed = true
     let at_token = line < 0
     p.line = !at_token ? line : (at_end ? p.lexer.line : p.lexer.tok.line)
     p.col = !at_token ? col : (at_end ? p.lexer.col : p.lexer.tok.col)
-    let place = empty(p.lexer.file) ? "" : "{p.lexer.file}:"
+    let in_file = !at_token && !empty(file) ? file : p.lexer.file
+    let place = empty(in_file) ? "" : "{in_file}:"
     p.err = "{place}{p.line}:{p.col}: {text}"
 }
 
@@ -251,6 +252,7 @@ struct BisonAnswer {
     text : string                   //!< the error's text, "" for the default message's
     line : int = -1                 //!< the error's position, -1 for the default message's
     col : int = -1
+    file : string                   //!< the file `line` and `col` are in - `bison_file_at` of the symbol they name; "" for the lexer's
     kind : int = -1                 //!< a token kind the refused token is taken as, -1 none
     end_input : bool                //!< take the end of input in place of the refused token, which stays unread
 }

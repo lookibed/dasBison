@@ -212,7 +212,9 @@ position of the symbol the state `read_states[i]` was entered on. `bison_positio
 it by depth, 0 the top - the symbol just below the refused token - and answers `int2(-1, -1)` for
 the start state's entry, a depth past the stack, a negative one, or a driver without positions;
 `read_files` lies beside `read_positions`, and `bison_file_at(r, d)` gives the file of the position
-`bison_position_at(r, d)` gives, `""` where that is `int2(-1, -1)`. A
+`bison_position_at(r, d)` gives, `""` where that is `int2(-1, -1)`. A hook that places its error at
+such a position names that file in `BisonAnswer.file`, and `p.err` prints it; an answer with a
+position and no file prints the lexer's current file (`test_hook_answer_file`). A
 kernel item `X ::= a b . c` of the state at depth 0 puts `b` at depth 0 and `a` at depth 1: a
 symbol `j` places before the dot lies at depth `j - 1`. Under `accepting`, and on a cell under
 every mode, the read-time stack still holds the constructs the refused token closed, so a hook
