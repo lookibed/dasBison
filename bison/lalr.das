@@ -748,6 +748,43 @@ def lr_takes_on(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
     return false
 }
 
+//! `lr_takes` over the stack a token was read on - `states[0 .. low)`, then `saved[0 .. nsaved)`
+//! last kept first, as `lr_stack_at_read` lays it out - read where it lies, not copied: a reduce
+//! that cuts into it writes the goto in `probe`, which holds the walk's entries from `fixed` up.
+[arch(at="../ARCHITECTURE_ERRORS.md#end-before")]
+def lr_takes_at_read(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
+                     states : array<int>; low : int; saved : array<int>; nsaved : int;
+                     var probe : array<int>; term : int) : bool {
+    var fixed = low + nsaved
+    var size = fixed
+    for (_ in range(LR_MAX_REDUCES)) {
+        let top = read_stack_entry(states, low, saved, nsaved, probe, fixed, size - 1)
+        let a = action[top * nterms + term]
+        return a > 0 if (a >= 0)
+        let p = reduce_prod(a)
+        let depth = size - len[p]
+        let to = goto_nt[read_stack_entry(states, low, saved, nsaved, probe, fixed, depth - 1) * nrules + lhs[p]]
+        return false if (to < 0)
+        if (depth < fixed) {
+            fixed = depth
+        }
+        let k = depth - fixed
+        if (k >= length(probe)) {
+            probe |> resize(k + 1)
+        }
+        probe[k] = to
+        size = depth + 1
+    }
+    return false
+}
+
+//! entry `i` of `lr_takes_at_read`'s walk: `probe` from `fixed` up, below it the read-time stack
+def private read_stack_entry(states : array<int>; low : int; saved : array<int>; nsaved : int;
+                             probe : array<int>; fixed, i : int) : int {
+    return probe[i - fixed] if (i >= fixed)
+    return i < low ? states[i] : saved[nsaved - 1 - (i - low)]
+}
+
 //! The left-hand side and the length of every production of `t`: the per-production columns
 //! `lr_expected` and a `[bison]` parser's driver read.
 def prod_columns(t : LalrTables) : tuple<lhs : array<int>; len : array<int>> =>

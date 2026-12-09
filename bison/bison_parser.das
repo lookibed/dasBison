@@ -64,11 +64,12 @@ enum BisonCount {
     stack_grows             //!< slot writes past a stack's length, which grow it
     refusals                //!< refusals of the held token
     accepts
+    ends_before             //!< with `end_before = true`, parses ended before a token the end of input stood for
     total
 }
 
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
-typedef BisonCounts = int64[20]
+typedef BisonCounts = int64[21]
 
 //! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
 //! within it, which allocates nothing, else to twice its length at least. The driver writes a

@@ -95,6 +95,11 @@ def main() {
   is warm; a refusal deeper than earlier ones allocates. A token kind the grammar does not know is
   named from names emitted once per kind, so naming it builds no string. A hook copies what it keeps
   past its return.
+- `end_before = true` ends a parse before a token its state cannot take when the end of input can be
+  taken in its place - what a hook answering `end_input` on `r.takes_end` does, decided from the
+  tables with no refusal record and no hook call: a parser that reads one construct out of a longer
+  stream ends each construct without refusing. The token stays in `p.lexer.tok` with `p.pending`
+  set; with `counters` it counts as `ends_before`. Every other refusal is as without it.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver, and it writes them in place under one integer top; `stack_reserve = N` reserves them;
   `func_with(p, make_func_stacks(N))` uses your own. After a panic out of an action, call

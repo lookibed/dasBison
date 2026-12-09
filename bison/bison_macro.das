@@ -50,6 +50,7 @@ struct private BisonSpec {
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
     counters : bool                 //!< `counters = true`: the driver adds up `BisonCount` in its context's `counts`
+    end_before : bool               //!< `end_before = true`: a token the end of input can stand for ends the parse before it
     kind_count : int                //!< one past the largest kind of the token enum
 }
 
@@ -475,6 +476,9 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
     if (!empty(spec.on_error)) {
         out |> push("bison`refusal")
     }
+    if (spec.end_before) {
+        out |> push("bison`probe")
+    }
     for (r, k in count(), vals.rule_action) {
         continue if (k < 0 || vals.stack_of[r] != r)
         out |> push(stack_name(vals, r))
@@ -506,7 +510,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
         return <- qmacro_type(type<array<typedecl($e(mk).lexer.tok) -const -&>>)
     } elif (name == "bison`at" || name == "bison`saved_at") {
         return <- qmacro_type(type<array<int2>>)
-    } elif (name == "bison`states" || name == "bison`saved") {
+    } elif (name == "bison`states" || name == "bison`saved" || name == "bison`probe") {
         return <- qmacro_type(type<array<int>>)
     } elif (name == "bison`refusal") {
         return <- qmacro_type(type<BisonRefusal>)
@@ -1184,6 +1188,48 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     }
 }
 
+//! with `end_before = true`, the end of a parse before the held token its state cannot take: when
+//! the tables take the end of input from the stack the token was read on, the end of input stands
+//! in for it as a hook's `end_input` answer does - no refusal record, no hook, no name; the parse
+//! that then cannot take it fails with the default message. Empty without the argument.
+[arch(at="../ARCHITECTURE_ERRORS.md#end-before")]
+def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array<ExpressionPtr>) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.end_before)
+    let p = spec.param
+    let f = spec.tables
+    let g_action = "{f}`bison`action"
+    let g_goto = "{f}`bison`goto"
+    let g_lhs = "{f}`bison`lhs"
+    let g_len = "{f}`bison`len"
+    let g_defred = "{f}`bison`defred"
+    let g_no_default = "{f}`bison`no_default"
+    let g_names = "{f}`bison`names"
+    let g_kind_names = "{f}`bison`kind_names"
+    var release <- make_release()
+    var ends <- tick(spec, BisonCount.ends_before)
+    return <- qmacro_block_to_array() {
+        if (bison`act == 0 && !bison`subbed && bison`term != $v(t.eof)
+                && lr_takes_at_read($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                    bison`states, bison`low, bison`saved, bison`nsaved, bison`probe, $v(t.eof))) {
+            if (bison_action($i(g_action), $i(g_defred), $i(g_no_default), $v(t.nterms), bison`top, $v(t.eof)) != 0) {
+                $b(ends)
+                bison`subbed = true
+                bison`orig = bison`term
+                bison`orig_kind = $i(p).lexer.tok.kind
+                bison`term = $v(t.eof)
+                continue
+            }
+            $b(refuse)
+            bison_syntax_error($i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof),
+                               bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                              bison`states, bison`low, bison`saved, bison`nsaved))
+            $b(release)
+            return <- bison`none
+        }
+    }
+}
+
 //! the position stack's code, kept only when some action refuses or `positions = true`: the start
 //! state's entry, a shift's write, and the read-time position of a state a reduce removes kept
 struct private PositionCode {
@@ -1216,7 +1262,7 @@ struct private SubstitutionCode {
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
 def private make_substitution(spec : BisonSpec) : SubstitutionCode {
     var none : SubstitutionCode
-    return <- none if (empty(spec.on_error))
+    return <- none if (empty(spec.on_error) && !spec.end_before)
     let p = spec.param
     var shift <- qmacro_block_to_array() {
         bison`subbed = false
@@ -1395,6 +1441,8 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var look <- make_look(spec, t, make_read(spec, lexer, g_kind_terms, t.eof))
     var keep <- make_keep(spec, positions.keep)
     var refused <- make_refused(spec, t, g_names, g_kind_terms)
+    var end_refuse <- tick(spec, BisonCount.refusals)
+    var end_before <- make_end_before(spec, t, end_refuse)
     var head <- qmacro_block_to_array() {
         var bison`none : $t(rtype)
     }
@@ -1430,6 +1478,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 $b(accept)
             }
             if (bison`act == 0 || bison`reduces >= $v(LR_MAX_REDUCES)) {
+                $b(end_before)
                 $b(c.refuse)
                 $b(refused)
             }
@@ -1472,6 +1521,7 @@ struct private BisonArgs {
     positions : bool
     stack_reserve : int
     counters : bool
+    end_before : bool
     expected : int
     expected_rr : int
     default_reduction : DefaultReduction
@@ -1501,6 +1551,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     let counted_arg = find_arg(args, "counted")
     let counters_arg = find_arg(args, "counters")
     ba.counters = counters_arg is tBool && counters_arg as tBool
+    let end_before_arg = find_arg(args, "end_before")
+    ba.end_before = end_before_arg is tBool && end_before_arg as tBool
     if (empty(ba.tokens) || empty(ba.lexer)) {
         ba.err = "[bison] needs tokens = <the token enum> and lexer = <the scan function>"
     } elif (!(expected_arg is nothing) && ba.expected < 0) {
@@ -1519,6 +1571,8 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
         ba.err = "[bison] counted = \"name\" names a second parse function over the same rules that counts its operations"
     } elif (!(counters_arg is nothing) && !(counters_arg is tBool)) {
         ba.err = "[bison] counters = true adds up the driver's operations in its context's counts, a bool"
+    } elif (!(end_before_arg is nothing) && !(end_before_arg is tBool)) {
+        ba.err = "[bison] end_before = true ends the parse before a token the end of input can stand for, a bool"
     } elif (ba.positions && empty(ba.on_error)) {
         ba.err = "[bison] positions = true keeps the stack's positions for the on_error hook, which needs on_error = fn"
     } elif (!(reserve_arg is nothing) && !(reserve_arg is tInt && ba.stack_reserve > 0)) {
@@ -1819,6 +1873,7 @@ class BisonMacro : AstFunctionAnnotation {
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
         spec.positions = spec.refuses || ba.positions
+        spec.end_before = ba.end_before
         spec.kind_count = enum_kind_count(tk.by_name)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]

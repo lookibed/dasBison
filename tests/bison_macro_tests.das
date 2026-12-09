@@ -2646,13 +2646,16 @@ var private lz_log : array<string>
 
 //! the on_error hook of the `lz_*` grammars, by `lz_mode`: the end of input in place of the refused
 //! token when `takes_end` says it is expected - reading the expected set first under "read" - or the
-//! default message, logging whether `takes_end` agrees with the expected set under "check"
+//! default message, logging whether `takes_end` agrees with the expected set under "check"; under
+//! "trace" logging the token's name and `takes_end`
 [unused_argument(p)]
 def lz_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     if (lz_mode == "check") {
         var inscope want <- invoke(expected)
         lz_log |> push("{r.name} {r.takes_end} {find_index(want, r.eof) >= 0}")
         return BisonAnswer()
+    } elif (lz_mode == "trace") {
+        lz_log |> push("{r.name} {r.takes_end}")
     } elif (lz_mode == "read") {
         var inscope want <- invoke(expected)
     }
@@ -2746,6 +2749,100 @@ def test_on_error_takes_end(t : T?) {
     }
 }
 
+// `lz_narrow` ending a parse before a token the end of input can stand for, the hook left for real errors
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true)]
+def eb_narrow(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true, default_reduction = "consistent")]
+def eb_consistent(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+[bison(tokens = CTok, lexer = calc_lex, on_error = lz_hook, end_before = true, default_reduction = "accepting")]
+def eb_accepting(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+// `eb_narrow` with no hook at all, counting its operations
+[bison(tokens = CTok, lexer = calc_lex, end_before = true, counters = true)]
+def eb_counted(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    root("expr")
+}
+
+//! two parses of `src` by `parse` on one parser with the hook in `mode`: each one's value or error,
+//! its pending mark and held token, then the hook's log
+def eb_run(parse : function<(var p : Parser) : string>; mode, src : string) : string {
+    lz_mode = mode
+    lz_log |> clear()
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    var out : array<string>
+    out |> reserve(2)
+    for (_ in range(2)) {
+        let v = invoke(parse, p)
+        out |> push("{p.failed ? p.err : v} {p.pending} {text(p.lexer, p.lexer.tok)}")
+        break if (p.failed)
+    }
+    return "{join(out, " / ")} | {join(lz_log, "; ")}"
+}
+
+[test(description = "end_before = true ends a parse before a token the end of input can stand for as the hook's end_input answer does - the same values, errors, pending token and next parse - without calling the hook there; every other refusal still calls it with the same record, under most, consistent and accepting")]
+def test_end_before_is_end_input(t : T?) {
+    let pairs <- [(@@lz_narrow, @@eb_narrow), (@@lz_consistent, @@eb_consistent), (@@lz_accepting, @@eb_accepting)]
+    for (pair in pairs) {
+        for (src in ["1 + 2 3", "1 + 2 * 3 ) 4", "1 2", "1 + 2 ) 3 + 4", "1 + 2 ) + 3", "1 + * 3", "1 *"]) {
+            let hooked = eb_run(pair._0, "trace", src)
+            let ended = eb_run(pair._1, "trace", src)
+            let cut_h = find(hooked, " | ")
+            let cut_e = find(ended, " | ")
+            t |> equal(slice(ended, 0, cut_e), slice(hooked, 0, cut_h), src)
+            var inscope calls <- [for (c in split(slice(hooked, cut_h + 3), "; ")); c; where !ends_with(c, " true")]
+            t |> equal(slice(ended, cut_e + 3), join(calls, "; "), "the hook calls but the ends '{src}'")
+        }
+    }
+    t |> equal(eb_run(@@eb_narrow, "trace", "1 + 2 ) 3 + 4"),
+               "(1+2) true ) / calc.txt:1:7: unexpected token kind 41, expected one of: NUM false ) | token kind 41 false")
+}
+
+[test(description = "end_before = true: a parse ended before a token counts as ends_before, not as a refusal, and builds no record; a real error is one refusal; a grammar without the argument keeps no probe; without a hook the end before a token still leaves it pending")]
+def test_end_before_counts(t : T?) {
+    var ctx <- make_eb_counted_stacks(0)
+    var p : Parser
+    parser_open(p, "1 + 2 3", "calc.txt")
+    t |> equal(eb_counted_with(p, ctx), "(1+2)")
+    t |> success(p.pending && !p.failed)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 0l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.accepts)], 1l)
+    t |> success(!(typeinfo has_field<bison`refusal>(ctx)), "no refusal record without a hook")
+    t |> success(typeinfo has_field<bison`refusal>(make_lz_narrow_stacks(0)), "a hook's grammar keeps its record")
+    t |> success(typeinfo has_field<bison`probe>(ctx), "end_before keeps its probe in the context")
+    t |> success(!(typeinfo has_field<bison`probe>(make_lz_narrow_stacks(0))), "a grammar without end_before keeps no probe")
+    parser_open(p, "1 + * 3", "calc.txt")
+    t |> equal(eb_counted_with(p, ctx), "")
+    t |> equal(p.err, "calc.txt:1:5: unexpected '*', expected one of: NUM")
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
+    t |> equal(ctx.counts[int(BisonCount.ends_before)], 1l)
+}
+
 //! the heap blocks and strings `calc_lex` allocates scanning `src` to its end
 def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
     var lx : FlexLexer
@@ -2756,6 +2853,35 @@ def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
         pass
     }
     return (blocks = heap_allocation_count() - blocks, strings = string_heap_allocation_count() - strings)
+}
+
+//! the heap blocks and strings the second of two parses of `src` by `parse` allocates, the first
+//! having warmed the context, with the hook in "check" mode
+def eb_allocs(parse : function<(var p : Parser) : string>; src : string) : tuple<blocks : uint64; strings : uint64; what : string> {
+    lz_mode = "check"
+    var p1 : Parser
+    parser_open(p1, src, "calc.txt")
+    invoke(parse, p1)
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let blocks = heap_allocation_count()
+    let strings = string_heap_allocation_count()
+    let v = invoke(parse, p)
+    return (blocks = heap_allocation_count() - blocks, strings = string_heap_allocation_count() - strings,
+            what = p.failed ? p.err : v)
+}
+
+[test(description = "end_before = true allocates nothing for a parse it ends before a token once the context is warm: the heap blocks and strings of the parse ended before ')' are those of the same parse ended at the end of input, the actions' own strings, the walk's probe kept in the context")]
+def test_end_before_allocates_nothing(t : T?) {
+    for (parse in [@@eb_narrow, @@eb_consistent, @@eb_accepting]) {
+        let ended = eb_allocs(parse, "1 + 2 * 3 ) 4")
+        let whole = eb_allocs(parse, "1 + 2 * 3")
+        t |> equal(ended.what, "(1+(2*3))")
+        t |> equal(whole.what, "(1+(2*3))")
+        let lexer = calc_lex_allocs(")")
+        t |> equal(ended.strings, whole.strings + lexer.strings)
+        t |> equal(ended.blocks, whole.blocks + lexer.blocks)
+    }
 }
 
 [test(description = "a refusal names a kind the grammar does not know from the names emitted once per kind: on a warm context a parse whose refusal record names the unknown ')' builds the strings of the same parse without it, the actions' own, and the default message's text reads token kind N")]

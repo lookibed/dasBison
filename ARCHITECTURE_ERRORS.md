@@ -124,6 +124,29 @@ reads the next; a caller that takes the token itself clears `pending` first.
 Without the argument the refusal is the one call of `bison_syntax_error`: the hook adds
 nothing to the driver, and with it nothing outside the refusal's branch.
 
+## A parse that ends before a token {#end-before}
+
+A parser that reads one construct out of a longer stream meets the token after the construct, which
+the construct's last state cannot take. With `[bison(end_before = true)]` the driver ends the parse
+there itself: when the held token's cell is zero - not the reduce bound, no substitution standing
+for an earlier token, the token not the end of input - and the end of input is in the token's
+expected set, the end of input stands in for the token exactly as a hook's `end_input` answer would
+(`#error-hook`): the parse goes on with it, and a parse that accepts sets `p.pending` and leaves the
+token in `p.lexer.tok`, unread past, where the caller finds where the construct stopped. A state
+that then cannot take the end of input fails the parse with the default message at the original
+token, as an `end_input` answer the state does not act on fails it. No refusal record is built, the
+hook is not called and no name is looked up: input that parses refuses nothing. With `counters`
+the end counts as `ends_before`, not as a refusal.
+
+The decision is the tables', by `lr_takes`'s rule - the end of input's reduce chain from the stack
+the token was read on ends in a shift or the accept - and `lr_takes_at_read` walks that stack where
+it lies (`states[0 .. low)` and `saved`), writing the gotos of the reduces that cut into it into the
+context's `probe` array, which keeps its capacity: no copy of the stack, and no allocation once the
+context is warm. `test_takes_at_read_is_lr_takes` holds the walk equal to `lr_takes` on every
+read-time stack of the repo's grammars. A token whose expected set lacks the end of input is a real
+error and is refused as before, with the hook and the identical record; so is every token without
+the argument, whose driver is the one without the feature.
+
 ## Positions of the stack's symbols {#stack-positions}
 
 The driver keeps a position stack - an `int2` (line, col) per state-stack entry, the start state's
