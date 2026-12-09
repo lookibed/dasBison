@@ -4132,3 +4132,17 @@ def test_counts_exclude_nested(t : T?) {
     t |> equal(after[int(BisonCount.shifts)] - before[int(BisonCount.shifts)], 3l)
     t |> equal(after[int(BisonCount.lexer_calls)] - before[int(BisonCount.lexer_calls)], 4l)
 }
+
+[test(description = "every function the generated code calls is public in bison_parser or bison_macro: a grammar using every annotation argument at once - an on_error hook, a refusing action, end_before, positions, reclassify, counters, counted, stack_reserve, state_items, a default-reduction mode - compiles in a module that requires bison_macro alone")]
+def test_generated_calls_are_public(t : T?) {
+    let none : array<VirtualFile>
+    let hooks = "//! a hook that words nothing\n[unused_argument(p, r, expected)]\ndef hot_hook(p : HotParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n    return BisonAnswer()\n\}\n\n//! the held token's kind unchanged\ndef hot_kind(p : HotParser) : int \{\n    return p.lexer.tok.kind\n\}\n\n"
+    let args = "lexer = hot_scan, on_error = hot_hook, end_before = true, positions = true, reclassify = hot_kind, counters = true, counted = \"hot_twin\", stack_reserve = 4, state_items = \"hot_items\", default_reduction = \"consistent\")"
+    let refusing = "rule(\"e\", \"NUM\") <| $(t : HotToken) : int \{\n        bison_refuse(p, \"zero\") if (t.value == 0)\n        return t.value\n    \}"
+    let plain_num = "rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value"
+    var all = replace(replace(replace(replace(HOT_MODULE, "lexer = hot_scan)", args), "[bison(", "{hooks}[bison("),
+                              plain_num, refusing), ", hot_path]", "]")
+    all = replace(all, "[hot_path]\n", "")
+    t |> success(find(all, "hot_twin") >= 0 && find(all, "bison_refuse") >= 0 && find(all, "hot_path") < 0)
+    t |> equal(compile_issues("every_arg.das", all, none), "")
+}
