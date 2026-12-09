@@ -662,6 +662,8 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
     let p = spec.param
     let fname = context_parse_name(spec)
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
+    let g_reduce = reduce_table(spec)
+    let fill = reduce_fill(spec)
     var out <- qmacro_block_to_array() {
         if (bison`s.bison`busy) {
             var bison`fresh : $t(ctype)
@@ -672,6 +674,9 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
             }
         }
         bison`s.bison`busy = true
+        if (empty($i(g_reduce))) {
+            $c(fill)()
+        }
     }
     let own <- [for (name in spec.stacks); name; where !starts_with(name, "bison`v`") || name == root_stack]
     out |> push_from <| stack_refs(own)
@@ -807,6 +812,9 @@ def private reduce_name(spec : BisonSpec; i : int) : string => "{spec.func_name}
 
 //! the global of every table production's reduce function, null for production 0 and a free unit
 def private reduce_table(spec : BisonSpec) : string => "{spec.func_name}`bison`reduce"
+
+//! the name of the cold function that fills the reduce table on a context's first parse
+def private reduce_fill(spec : BisonSpec) : string => "{spec.func_name}`bison`reduce`fill"
 
 //! the global that says per table production whether it has an action, emitted with a `reclassify` hook
 def private acts_table(spec : BisonSpec) : string => "{spec.func_name}`bison`acts"
@@ -947,12 +955,20 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; p
         errors := "can't add the global {g_reduce}"
         return false
     }
-    let fill_name = "{g_reduce}`fill"
+    let fill_name = reduce_fill(spec)
     var fill = qmacro_function(fill_name) $() {
         $i(g_reduce) <- to_array_move($e(fns))
     }
-    fill.flags |= FunctionFlags.init | FunctionFlags.privateFunction | FunctionFlags.generated
-    if (!(compiling_module() |> add_function(fill))) {
+    fill.flags |= FunctionFlags.privateFunction | FunctionFlags.generated
+    fill |> append_annotation("$", "cold_path")
+    let init_name = "{g_reduce}`init"
+    var init = qmacro_function(init_name) $() {
+        if (empty($i(g_reduce))) {
+            $c(fill_name)()
+        }
+    }
+    init.flags |= FunctionFlags.init | FunctionFlags.privateFunction | FunctionFlags.generated
+    if (!(compiling_module() |> add_function(fill)) || !(compiling_module() |> add_function(init))) {
         errors := "can't add {fill_name}"
         return false
     }

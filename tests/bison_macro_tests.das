@@ -3896,3 +3896,17 @@ def test_stacks_in_place(t : T?) {
     t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
     t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
 }
+
+//! a grammar module that parses from a global initializer declared after its `[bison]` function and
+//! from its own `[init]`, each panicking unless the value is right
+let private INIT_GMOD = "options gen2\nmodule init_gmod public\nrequire bison/bison_macro\nrequire strings\n\n//! a hand lexer's token: the fields the driver reads\nstruct InitToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer over a string: one digit or one byte per token, blanks skipped\nstruct InitLexer \{\n    src : string\n    pos : int\n    line : int\n    col : int\n    tok : InitToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct InitParser : ParserStatus \{\n    lexer : InitLexer\n\}\n\nenum InitTok \{\n    NUM = 256\n\}\n\ndef init_scan(var lx : InitLexer) : bool \{\n    while (lx.pos < length(lx.src) && character_at(lx.src, lx.pos) == ' ') \{\n        lx.pos++\n    \}\n    return false if (lx.pos >= length(lx.src))\n    let c = character_at(lx.src, lx.pos)\n    lx.tok = InitToken(kind = is_number(c) ? int(InitTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = InitTok, lexer = init_scan)]\ndef init_calc(var p : InitParser) : int \{\n    prec_left(\"+\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : InitToken) => t.value\n\}\n\n//! `src`'s value, a panic unless it is `want`\ndef parsed(src : string; want : int) : int \{\n    var p : InitParser\n    p.lexer.src = src\n    let v = init_calc(p)\n    if (p.failed || v != want) \{\n        panic(\"\{src\}: \{v\} \{p.err\}\")\n    \}\n    return v\n\}\n\nlet g_own = parsed(\"1 + (2 + 3)\", 6)\nvar g_own_init = 0\n\n[init]\ndef own_init() \{\n    g_own_init = parsed(\"(1 + 2) + 3\", 6)\n\}\n"
+
+//! a module that requires the grammar module and parses from its own global initializer and `[init]`
+let private INIT_USER = "options gen2\nrequire init_gmod\n\nlet g_other = parsed(\"1 + (2 + 3)\", 6)\nvar g_other_init = 0\n\n[init]\ndef other_init() \{\n    g_other_init = parsed(\"2 + 3\", 5)\n\}\n"
+
+[test(description = "the generated globals a parse reads exist before any user code runs: the grammar module parses from a global initializer after its function and from its own [init], and a module that requires it parses from its global initializer and its [init] - none reads an empty reduce table")]
+def test_parse_at_module_start(t : T?) {
+    let none : array<VirtualFile>
+    t |> equal(start_issues("init_gmod.das", INIT_GMOD, none), "")
+    t |> equal(start_issues("init_user.das", INIT_USER, [(name = "init_gmod.das", text = INIT_GMOD)]), "")
+}

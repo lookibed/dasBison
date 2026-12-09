@@ -38,6 +38,32 @@ def compile_issues(name, text : string; others : array<VirtualFile>;
     return out
 }
 
+//! compiles `text` as the virtual file `name` beside the virtual files `others` it may require and
+//! starts it - its globals initialized and its `[init]` functions run, its required modules' too;
+//! "" when both went clean, the compile's or the start's error text otherwise
+def start_issues(name, text : string; others : array<VirtualFile>) : string {
+    var out = ""
+    var inscope access <- make_file_access("")
+    for (f in others) {
+        set_file_source(access, f.name, f.text)
+    }
+    set_file_source(access, name, text)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file(name, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                if (!ok) {
+                    out = string(issues)
+                    return
+                }
+                simulate(program) $(sok; _context; serrors) {
+                    out = sok ? "" : "start failed: {serrors}"
+                }
+            }
+        }
+    }
+    return out
+}
+
 //! `issues` holds `text`; the failure shows every issue
 def has_issue(t : T?; issues, text : string) {
     t |> success(find(issues, text) >= 0, issues)

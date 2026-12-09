@@ -156,9 +156,17 @@ thus finds its work by one indexed read and makes no test of the production's nu
 chain or a search of tests on it would cost a test per step in the interpreter, which runs an if
 chain test by test; daslang has no `switch` for the compiler to turn into a jump. The reduce
 functions are plain functions and the table holds function pointers, not lambdas: nothing is
-captured, and a reduce allocates nothing. The table is filled by an `[init]` function of the
-module rather than by its global's initializer, because an action may start a parse of the same
-grammar, and a global initialized from functions that read it is an initialization loop.
+captured, and a reduce allocates nothing. The table's global starts empty and is filled by a
+`[cold_path]` function, never by its initializer: an action may start a parse of the same grammar,
+and a global initialized from functions that read it is an initialization loop. An `[init]`
+function of the module calls the fill, and a parse's start on a context calls it while the table
+is empty - one length test per parse, none per reduce - since a global initializer or an `[init]`
+of this module or of a module that requires it may parse before that `[init]` runs
+(`test_parse_at_module_start`). Every other global the driver reads - the tables, the names, the
+`kind_names` table, the global context - is initialized by its own initializer from constants and
+the macro's own functions, placed where the `[bison]` function stands in the module: daslang
+initializes a module's globals in declaration order, so a global of the grammar's module declared
+above the `[bison]` function finds them empty and cannot parse, one declared below it can.
 The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
 refusal record and the root's value stack - as local references into the context it works on in
 place (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
