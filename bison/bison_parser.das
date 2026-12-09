@@ -204,6 +204,15 @@ def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string) 
     p.err = "{place}{p.line}:{p.col}: {text}"
 }
 
+//! A symbol's position in the position stack: where its first token starts, and the file that
+//! token came from - the lexer's `file` when the token was shifted.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+struct BisonPos {
+    line : int
+    col : int
+    file : string
+}
+
 //! What the `on_error` hook is handed about the token the driver refused.
 struct BisonRefusal {
     term : int                      //!< the refused terminal: `eof` at the end of input, -2 for a kind the grammar does not know
@@ -216,6 +225,7 @@ struct BisonRefusal {
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
     read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty unless the hook's grammar keeps read-time positions - `positions = true`, or an action refuses, and never with `positions = false`
+    read_files : array<string>      //!< beside `read_positions`, the file each entry's position is in
     takes_end : bool                //!< the end of input is in the expected set: a reduce chain from `read_states` accepts it
 }
 
@@ -227,6 +237,13 @@ struct BisonRefusal {
 def bison_position_at(r : BisonRefusal; depth : int) : int2 {
     let i = length(r.read_positions) - 1 - depth
     return i >= 1 && depth >= 0 ? r.read_positions[i] : int2(-1, -1)
+}
+
+//! The file of the position `bison_position_at(r, depth)` answers; "" where that answers `int2(-1, -1)`.
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def bison_file_at(r : BisonRefusal; depth : int) : string {
+    let i = length(r.read_files) - 1 - depth
+    return i >= 1 && depth >= 0 ? r.read_files[i] : ""
 }
 
 //! The `on_error` hook's answer: the error's text and position, or a terminal the refused token is
@@ -277,19 +294,24 @@ def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<stri
         r.names := names
     }
     r.read_positions |> clear()
+    r.read_files |> clear()
 }
 
 //! With the position stack, the refusal's `read_positions`, written in place: the position stack as
 //! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
 //! removed, kept in `saved[0 .. nsaved)` last removed first.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions"), cold_path]
-def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>; nsaved : int) {
+def bison_refusal_at(var r : BisonRefusal; at : array<BisonPos>; low : int; saved : array<BisonPos>; nsaved : int) {
     r.read_positions |> reserve(low + nsaved)
+    r.read_files |> reserve(low + nsaved)
     for (i in range(low)) {
-        r.read_positions |> push(at[i])
+        r.read_positions |> push(int2(at[i].line, at[i].col))
+        r.read_files |> push(at[i].file)
     }
     for (k in range(nsaved)) {
-        r.read_positions |> push(saved[nsaved - 1 - k])
+        let j = nsaved - 1 - k
+        r.read_positions |> push(int2(saved[j].line, saved[j].col))
+        r.read_files |> push(saved[j].file)
     }
 }
 
@@ -351,20 +373,23 @@ def bison_failed_at_accept(var p : auto) {
 //! The position of right-hand-side symbol `k` of a reduce whose right-hand side starts at `depth`
 //! of the position stack `at`; for `k` 0 or past it the production's position: its first symbol's,
 //! with no symbol the held token's (`held`), else the lexer's.
-def bison_rhs_at(at : array<int2>; depth, nrhs, k : int; p : auto; held : bool) : int2 {
+def bison_rhs_at(at : array<BisonPos>; depth, nrhs, k : int; p : auto; held : bool) : BisonPos {
     return at[depth + k - 1] if (k >= 1 && k <= nrhs)
     return at[depth] if (nrhs > 0)
-    return held ? int2(p.lexer.tok.line, p.lexer.tok.col) : int2(p.lexer.line, p.lexer.col)
+    return BisonPos(line = held ? p.lexer.tok.line : p.lexer.line, col = held ? p.lexer.tok.col : p.lexer.col,
+                    file = p.lexer.file)
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
-def bison_refused(var p : auto; at : array<int2>; depth, nrhs : int; held : bool) {
+def bison_refused(var p : auto; at : array<BisonPos>; depth, nrhs : int; held : bool) {
+    var file = p.lexer.file
     if (p.line < 0) {
         let pos = bison_rhs_at(at, depth, nrhs, p.col, p, held)
-        p.line = pos.x
-        p.col = pos.y
+        p.line = pos.line
+        p.col = pos.col
+        file = pos.file
     }
-    let place = empty(p.lexer.file) ? "" : "{p.lexer.file}:"
+    let place = empty(file) ? "" : "{file}:"
     p.err = "{place}{p.line}:{p.col}: {p.err}"
 }

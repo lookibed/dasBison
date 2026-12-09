@@ -4620,3 +4620,121 @@ def test_left_values_heap_flat(t : T?) {
         }
     }
 }
+
+enum FlTok {
+    X = 256
+    Y
+    Z
+}
+
+// a lexer whose tokens come from three files, as a preprocessed C lexer's do: `x` from a.h, `y`
+// from b.c, `z` from c.h; the lexer's `file` is the last token's
+[flex]
+def fl_lex(var lx : FlexLexer) : bool {
+    rule("x") {
+        lx.file = "a.h"
+        lx |> emit(FlTok.X)
+    }
+    rule("y") {
+        lx.file = "b.c"
+        lx |> emit(FlTok.Y)
+    }
+    rule("z") {
+        lx.file = "c.h"
+        lx |> emit(FlTok.Z)
+    }
+    rule("[\\-+*/(]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule("[ \\t\\r\\n]+") {
+    }
+}
+
+// refusals at a symbol of another file than the lexer's last token: `+` at symbol 1, `-` at
+// symbol 2, `(` at an empty rule, whose position is the held token's
+[bison(tokens = FlTok, lexer = fl_lex)]
+def fl_calc(var p : Parser) : int {
+    rule("s", "X Y '+'") <| $() : int {
+        bison_refuse(p, "bad first symbol", 1)
+        return 1
+    }
+    rule("s", "X Y '-'") <| $() : int {
+        bison_refuse(p, "bad second symbol", 2)
+        return 2
+    }
+    rule("s", "X Y '*'") <| $() : int {
+        bison_refuse(p, "bad production")
+        return 3
+    }
+    rule("s", "'(' e Y") <| $() => 4
+    rule("e", "") <| $() : int {
+        bison_refuse(p, "bad empty")
+        return 0
+    }
+    root("s")
+}
+
+// an empty rule reduced on a held token: every reduce reads its lookahead
+[bison(tokens = FlTok, lexer = fl_lex, default_reduction = "accepting")]
+def fl_held(var p : Parser) : int {
+    rule("s", "'(' e Y") <| $() => 4
+    rule("e", "") <| $() : int {
+        bison_refuse(p, "bad empty")
+        return 0
+    }
+    root("s")
+}
+
+//! the hook's record: the file and position of the two symbols below the refused token
+[unused_argument(p, expected)]
+def fl_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let a = bison_position_at(r, 0)
+    let b = bison_position_at(r, 1)
+    return BisonAnswer(text = "{bison_file_at(r, 1)}:{b.x}:{b.y} {bison_file_at(r, 0)}:{a.x}:{a.y}")
+}
+
+// `fl_calc`'s symbols with an `on_error` hook that names their files, every reduce reading its
+// lookahead so the refused token is read above both
+[bison(tokens = FlTok, lexer = fl_lex, on_error = fl_hook, positions = true, default_reduction = "accepting")]
+def fl_hooked(var p : Parser) : int {
+    rule("s", "X Y") <| $() => 1
+    root("s")
+}
+
+//! the value or error of `parse` over `src`, read as `start.c`
+def fl_run(parse : function<(var p : Parser) : int>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "start.c")
+    let v = invoke(parse, p)
+    let out = p.failed ? p.err : "{v}"
+    unsafe {
+        delete p
+    }
+    return out
+}
+
+[test(description = "a refusal's file:line:col names the file of the symbol it is at, not the lexer's last file: x at a.h:10:2 and y at b.c:20:3, refused at symbol 1 gives a.h:10:2 and at symbol 2 b.c:20:3, the production's own position a.h:10:2; an empty rule takes the held token's file and position, or with no token held the lexer's; a default message names the refused token's file; the on_error hook's record carries each read-time position's file; a warm parse with positions on allocates no heap block and no string, the file a pointer copied per shift")]
+def test_refusal_file_of_symbol(t : T?) {
+    let lead = repeat("\n", 9) + " x" + repeat("\n", 10) + "  y "
+    t |> equal(fl_run(@@fl_calc, lead + "+"), "a.h:10:2: bad first symbol")
+    t |> equal(fl_run(@@fl_calc, lead + "-"), "b.c:20:3: bad second symbol")
+    t |> equal(fl_run(@@fl_calc, lead + "*"), "a.h:10:2: bad production")
+    t |> equal(fl_run(@@fl_calc, "(" + repeat("\n", 4) + "   y"), "start.c:1:2: bad empty")
+    t |> equal(fl_run(@@fl_held, "(" + repeat("\n", 4) + "   y"), "b.c:5:4: bad empty")
+    t |> equal(fl_run(@@fl_calc, lead + "z"), "c.h:20:5: unexpected token kind 258, expected one of: '+', '-', '*'")
+    t |> equal(fl_run(@@fl_hooked, lead + "z"), "c.h:20:5: a.h:10:2 b.c:20:3")
+    var p : Parser
+    parser_open(p, lead, "start.c")
+    t |> equal(fl_hooked(p), 1)
+    for (_ in range(2)) {
+        parser_open(p, lead, "start.c")
+        let blocks = heap_allocation_count()
+        let strings = string_heap_allocation_count()
+        t |> equal(fl_hooked(p), 1)
+        t |> equal(heap_allocation_count() - blocks, 0ul)
+        t |> equal(string_heap_allocation_count() - strings, 0ul)
+    }
+    unsafe {
+        delete p
+    }
+}

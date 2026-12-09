@@ -670,7 +670,7 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
         mk.makeStructFlags.alwaysUseInitializer = true
         return <- qmacro_type(type<array<typedecl($e(mk).lexer.tok) -const -&>>)
     } elif (name == "bison`at" || name == "bison`saved_at") {
-        return <- qmacro_type(type<array<int2>>)
+        return <- qmacro_type(type<array<BisonPos>>)
     } elif (name == "bison`states" || name == "bison`saved" || name == "bison`probe") {
         return <- qmacro_type(type<array<int>>)
     } elif (name == "bison`refusal") {
@@ -1487,9 +1487,9 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
     return <- none if (!spec.positions)
     let p = spec.param
-    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(int2(0, 0)), false)
+    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(BisonPos()), false)
     var shift <- qmacro_block_to_array() {
-        let bison`pos = int2($i(p).lexer.tok.line, $i(p).lexer.tok.col)
+        let bison`pos = BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
     }
     shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
     return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))

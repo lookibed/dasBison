@@ -181,10 +181,16 @@ argument's.
 
 ## Positions of the stack's symbols {#stack-positions}
 
-The driver keeps a position stack - an `int2` (line, col) per state-stack entry, the start state's
-`(0, 0)` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
+The driver keeps a position stack - a `BisonPos` (line, col and file) per state-stack entry, the start
+state's `(0, 0, "")` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
 either it keeps none and its driver is the one without the feature. A shift writes the token's
-position in its slot; a reduce replaces the right-hand side's positions with the production's (its first
+position in its slot, with the lexer's `file` at that shift - the file of the token just read, which
+is the one shifted, since the driver holds one token - so a position names the file it is in, and a
+refusal at a symbol prints that symbol's file, not the lexer's latest (`test_refusal_file_of_symbol`).
+The file is a string pointer copied into the slot: the shift stays one store of one entry and
+allocates nothing. A position the action passes explicitly, `bison_refuse(p, text, line, col)`, and
+the default message at the refused token or the end of input name the lexer's current file, which is
+the refused token's. A reduce replaces the right-hand side's positions with the production's (its first
 symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
 the left-hand side takes, so only an empty right-hand side writes one
 (`ARCHITECTURE_STACKS.md#stack-tops`). An action's refusal reads this stack as it stands.
@@ -204,7 +210,9 @@ and with read-time positions a store per kept state.
 `BisonRefusal.read_positions` (`bison_refusal_at`) lies beside `read_states`: entry `i` is the
 position of the symbol the state `read_states[i]` was entered on. `bison_position_at(r, d)` reads
 it by depth, 0 the top - the symbol just below the refused token - and answers `int2(-1, -1)` for
-the start state's entry, a depth past the stack, a negative one, or a driver without positions. A
+the start state's entry, a depth past the stack, a negative one, or a driver without positions;
+`read_files` lies beside `read_positions`, and `bison_file_at(r, d)` gives the file of the position
+`bison_position_at(r, d)` gives, `""` where that is `int2(-1, -1)`. A
 kernel item `X ::= a b . c` of the state at depth 0 puts `b` at depth 0 and `a` at depth 1: a
 symbol `j` places before the dot lies at depth `j - 1`. Under `accepting`, and on a cell under
 every mode, the read-time stack still holds the constructs the refused token closed, so a hook

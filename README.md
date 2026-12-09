@@ -83,7 +83,7 @@ def main() {
   value. Walk-through: `tutorials/01_calculator.das`.
 - An action refuses the parse with `bison_refuse(p, "text")` - bison's `YYERROR`, with no error
   recovery: the action ends at the call, no statement after it runs, its value is not kept, and
-  the parse stops; `p.err` is `file:line:col: text`, at the
+  the parse stops; `p.err` is `file:line:col: text`, the file the one the symbol's token came from, at the
   production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
   `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action - in a helper,
   or in a block, lambda, generator or match arm inside the action - fails the compile, and so
@@ -94,7 +94,8 @@ def main() {
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`, or when an action refuses unless
   `positions = false` says the hook reads none - **a hook that reads them under `positions = false`
-  still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**)
+  still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**;
+  `bison_file_at(r, depth)` names the file of each position)
   and the stack now, whether the end of input
   is expected (`r.takes_end`, one walk; false at the reduce bound), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
