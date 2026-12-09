@@ -4552,10 +4552,20 @@ def ow_calc(var p : Parser) : int {
     root("s")
 }
 
-// a list returned by moving, for a nested parse whose result cannot be copied
+// a list returned by moving: `(` parses `p.err` again from inside its action, a nested parse whose
+// result cannot be copied
 [bison(tokens = CTok, lexer = calc_lex, end_before = true, on_error = lz_hook)]
 def ow_list(var p : Parser) : array<int> {
     rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "'('") <| $() : array<int> {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var inscope v <- ow_list(q)
+        unsafe {
+            delete q
+        }
+        return <- [length(v)]
+    }
     rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
         l |> push(n.kind)
         return <- l
@@ -4584,6 +4594,18 @@ def ow_bytes(parse : function<(var p : Parser) : int>; src, nested : string; n :
 def ow_list_len(var p : Parser) : int {
     var inscope l <- ow_list(p)
     return length(l)
+}
+
+[test(description = "a parse started inside an action runs on a fresh context that is freed when it returns: after a warm-up, the live heap after 20 outer parses with a nested parse is the heap after 10 - a copied result, a moved result, a nested parse that fails - and both are 0")]
+def test_nested_parse_heap_flat(t : T?) {
+    let cases <- [(@@ow_calc, "( )", "1 2 +"), (@@ow_list_len, "( 1", "1 2 3"), (@@ow_calc, "( )", "1 2 2"),
+                  (@@ow_list_len, "(", "1 +")]
+    for (c in cases) {
+        ow_bytes(c._0, c._1, c._2, 3)
+        let b10 = ow_bytes(c._0, c._1, c._2, 10)
+        t |> equal(ow_bytes(c._0, c._1, c._2, 20), b10, c._2)
+        t |> equal(b10, 0ul, c._2)
+    }
 }
 
 [test(description = "owning values a parse leaves are finalized: after a warm-up, the live heap after 20 parses equals the heap after 10, and both are 0 - an accepted parse, a parse refused at the end of input and at a token the grammar does not take with lists on the stacks, a parse an action refuses (its built value not stored), a reduce whose action reads a list without moving it and one that names none - for the annotated function, its counted twin, and an end_before parser")]

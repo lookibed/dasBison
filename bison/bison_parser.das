@@ -81,6 +81,27 @@ def bison_grow(var stack : array<auto>; i : int) {
     stack |> resize(i < cap ? cap : (i < twice ? twice : i + 1))
 }
 
+//! A context's stack freed when the context is dropped: the values of a type that cannot be copied
+//! - the stack their one holder - finalized with it; the elements of a copyable type, a raw pointer
+//! among them, are not owned by the stack and only the buffer goes.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
+def bison_free_stack(var stack : array<auto(T)>) {
+    static_if (!typeinfo can_copy(type<T>)) {
+        delete stack
+    } else {
+        stack |> clear()
+        unsafe {
+            delete stack
+        }
+    }
+}
+
+//! A context's refusal record freed when the context is dropped.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
+def bison_free_refusal(var r : BisonRefusal) {
+    delete r
+}
+
 //! The terminal of token kind `kind` through the kind map, -2 for a kind the grammar does not know.
 def bison_terminal(kind_terms : array<int>; kind : int) : int =>
     kind >= 0 && kind < length(kind_terms) ? kind_terms[kind] : -2

@@ -121,8 +121,12 @@ holds its own context reserves it when it makes it, and pays the memory only whe
 A parse marks its context in use at its start and releases the mark before every return (accept, a
 refused token, a lexer error, an action's refusal; `make_release`). A parse started inside an action
 of a running parse over the same context finds the mark set, leaves the context alone and runs on a
-fresh context of its own, a local of its `<func>_with` call, which it grows on every call and drops
-when it returns; the outer parse's stacks are untouched, and they are the ones the context keeps
+fresh context of its own, a local of its `<func>_with` call, which it grows on every call and frees
+when the nested parse returns, accepted or refused, its result copied or moved out first: a stack of
+a type that cannot be copied is deleted with the values left in it (`#value-drops`), any other
+stack loses its buffer only (`bison_free_stack`), and the refusal record is deleted
+(`test_nested_parse_heap_flat`). A panic out of the nested parse's action skips the free, as it
+skips every release (below), and the fresh context's memory stays allocated. The outer parse's stacks are untouched, and they are the ones the context keeps
 (`test_reentrant_parse`). A nested parse over a context of its own allocates nothing after its
 warm-up. A parse that panics out of an action leaves the mark set: daslang runs neither a
 `finally` nor a scope's end on a panic, and a `recover` in the driver cannot raise the caught panic

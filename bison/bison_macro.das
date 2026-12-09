@@ -821,13 +821,29 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
     let g_reduce = reduce_table(spec)
     let fill = reduce_fill(spec)
+    var frees : array<ExpressionPtr>
+    for (name in spec.stacks) {
+        if (name == "bison`refusal") {
+            frees |> push <| qmacro_expr() {
+                bison_free_refusal(bison`fresh.$f(name))
+            }
+        } else {
+            frees |> push <| qmacro_expr() {
+                bison_free_stack(bison`fresh.$f(name))
+            }
+        }
+    }
     var out <- qmacro_block_to_array() {
         if (bison`s.bison`busy) {
             var bison`fresh : $t(ctype)
             static_if (typeinfo can_copy($c(fname)($i(p), bison`fresh))) {
-                return $c(fname)($i(p), bison`fresh)
+                var bison`nested = $c(fname)($i(p), bison`fresh)
+                $b(frees)
+                return bison`nested
             } else {
-                return <- $c(fname)($i(p), bison`fresh)
+                var bison`nested <- $c(fname)($i(p), bison`fresh)
+                $b(frees)
+                return <- bison`nested
             }
         }
         bison`s.bison`busy = true
