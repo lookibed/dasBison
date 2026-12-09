@@ -48,23 +48,31 @@ stack's element type is known only after inference (`#macro-stacks`).
 
 ## Values a parse leaves {#value-drops}
 
-A value of a type that cannot be copied - an array, a table, a struct or tuple holding one - has
-one holder, its slot or the local a reduce moved it into, so the driver finalizes it where that
-holder lets it go: a value slot's write deletes what the slot held before it moves the new value in
-(`slot_write`, on the branch that does not grow the stack, whose new slots hold defaults); a reduce
-deletes each value it moved out for its action once the action returns, so a value the action
-read without moving it on is finalized and one it moved on leaves an empty local; a refused
-action's result, which is never stored (`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted
-before the reduce returns. A value a failed parse - a refused token, the end of input, an action's
-refusal, a panic - leaves on a stack is finalized by the next write over its slot, so a context
-holds at most one parse's leftovers and the heap stays flat across failed parses
-(`test_left_values_heap_flat`, `test_unit_reduce_heap_values`); `release_<func>_stacks` clears only
-the mark, and the leftovers of a panicked parse go the same way. The deletes are `static_if (!typeinfo can_copy(...))`
-statements: for a copyable value type - an integer handle, a vector, a token, a string, a raw
-pointer, a lambda - none survives inference, so a grammar whose values are copyable runs the driver it
-had, and the per-token counts and the hot-path lint do not change. A copyable value is not
-finalized: a raw pointer may be shared, a lambda's copies share one capture frame, and a string
-lives on the string heap, so the driver cannot know it holds the only reference.
+A value of a type that cannot be copied and whose `delete` frees only memory the value owns - an
+array, a table, an iterator, a struct, tuple or variant of such members, the class daslang's
+`typeinfo is_safe_to_delete` answers true for - has one holder, its slot or the local a reduce moved
+it into, so the driver finalizes it where that holder lets it go: a value slot's write deletes what
+the slot held before it moves the new value in (`slot_write`, on the branch that does not grow the
+stack, whose new slots hold defaults); a reduce deletes each value it moved out for its action once
+the action returns, so a value the action read without moving it on is finalized and one it moved
+on leaves an empty local; a refused action's result, which is never stored
+(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. A value a failed
+parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
+finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
+heap stays flat across failed parses (`test_left_values_heap_flat`, `test_unit_reduce_heap_values`);
+`release_<func>_stacks` clears only the mark, and the leftovers of a panicked parse go the same way.
+
+Every other value is not finalized: a copyable one - an integer handle, a vector, a token, a string,
+a raw pointer, a lambda - and a non-copyable one whose `delete` would reach memory the value does
+not own - a container, struct, tuple or variant holding a raw pointer, a class pointer or a lambda.
+Its delete would free the pointees, and an action that copies a list (`:=`) instead of moving it
+shares every pointee with its result, so the driver cannot know it holds the only reference; such a
+value is dropped as `clear` drops an element, and its pointees stay the actions' to free
+(`test_pointer_values_not_finalized`, `test_pointer_values_compile`). The deletes are
+`static_if (!typeinfo can_copy(...) && typeinfo is_safe_to_delete(...))` statements, decided per
+value stack at compile time: for a value type outside the class none survives inference, so a
+grammar whose values are copyable runs the driver it had, and the per-token counts and the hot-path
+lint do not change. A smart pointer cannot be a value: moving one into a slot is unsafe in daslang.
 
 ## Unit reductions {#unit-reduce}
 
@@ -123,7 +131,7 @@ refused token, a lexer error, an action's refusal; `make_release`). A parse star
 of a running parse over the same context finds the mark set, leaves the context alone and runs on a
 fresh context of its own, a local of its `<func>_with` call, which it grows on every call and frees
 when the nested parse returns, accepted or refused, its result copied or moved out first: a stack of
-a type that cannot be copied is deleted with the values left in it (`#value-drops`), any other
+a type the driver finalizes is deleted with the values left in it (`#value-drops`), any other
 stack loses its buffer only (`bison_free_stack`), and the refusal record is deleted
 (`test_nested_parse_heap_flat`). A panic out of the nested parse's action skips the free, as it
 skips every release (below), and the fresh context's memory stays allocated. The outer parse's stacks are untouched, and they are the ones the context keeps

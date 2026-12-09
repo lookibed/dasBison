@@ -4750,3 +4750,265 @@ def test_refusal_file_of_symbol(t : T?) {
         delete p
     }
 }
+
+struct PvNode {
+    v : int
+}
+
+struct PvHolder {
+    kids : array<int>
+    n : PvNode?
+}
+
+struct PvCb {
+    xs : array<int>
+    f : lambda<() : int>
+}
+
+variant PvVar {
+    list : array<int>
+    node : PvNode?
+}
+
+variant PvPlain {
+    list : array<int>
+    name : string
+}
+
+class PvCls {
+    v : int
+}
+
+// every node the pointer-valued grammars make, with the value each was made with
+var pv_nodes : array<PvNode?>
+var pv_want : array<int>
+
+//! a node the test owns: registered, freed only by `pv_check_and_free`
+def pv_node(v : int) : PvNode? {
+    var n = new PvNode(v = v)
+    pv_nodes |> push(n)
+    pv_want |> push(v)
+    return n
+}
+
+//! the count of registered nodes whose value is still the one they were made with; then every node
+//! freed by the test - a node the driver had freed is a second free here
+def pv_check_and_free() : int {
+    var intact = 0
+    for (n, w in pv_nodes, pv_want) {
+        intact += n.v == w ? 1 : 0
+    }
+    unsafe {
+        delete pv_nodes
+    }
+    pv_want |> clear()
+    return intact
+}
+
+// a list of nodes the test owns: the left-recursive action copies the list (`:=`) and does not
+// move it, so the list it read and the one it returns share every node; `'-' bad` refuses with
+// lists on the stack, `'+'` reads the list
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_list(var p : Parser) : int {
+    rule("s", "list '+'") <| $(l : array<PvNode?>) : int {
+        var t = 0
+        for (n in l) {
+            t += n.v
+        }
+        return t
+    }
+    rule("s", "list '-' bad") <| $() => 30
+    rule("bad", "NUM") <| $() : array<PvNode?> {
+        bison_refuse(p, "bad", 1)
+        return <- [pv_node(9)]
+    }
+    rule("list", "NUM") <| $() : array<PvNode?> {
+        return <- [pv_node(1)]
+    }
+    rule("list", "list NUM") <| $(l : array<PvNode?>; n : FlexToken) : array<PvNode?> {
+        var out := l
+        out |> push(pv_node(length(l) + 1))
+        return <- out
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_table(var p : Parser) : int {
+    rule("s", "l") <| $(l : table<int; PvNode?>) => length(l)
+    rule("l", "NUM") <| $() : table<int; PvNode?> {
+        return <- {1 => pv_node(1)}
+    }
+    rule("l", "l NUM") <| $(var l : table<int; PvNode?>; n : FlexToken) : table<int; PvNode?> {
+        l[length(l) + 1] = pv_node(2)
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_tuple(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<array<int>; PvNode?>) => length(l._0) * 10 + l._1.v
+    rule("l", "NUM") <| $() : tuple<array<int>; PvNode?> {
+        return <- (array<int>(1), pv_node(1))
+    }
+    rule("l", "l NUM") <| $(var l : tuple<array<int>; PvNode?>; n : FlexToken) : tuple<array<int>; PvNode?> {
+        l._0 |> push(2)
+        l._1 = pv_node(length(l._0))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_nested(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<tuple<array<int>; PvNode?>; int>) => length(l._0._0) * 10 + l._0._1.v + l._1
+    rule("l", "NUM") <| $() : tuple<tuple<array<int>; PvNode?>; int> {
+        return <- ((array<int>(1), pv_node(1)), 100)
+    }
+    rule("l", "l NUM") <| $(var l : tuple<tuple<array<int>; PvNode?>; int>; n : FlexToken) : tuple<tuple<array<int>; PvNode?>; int> {
+        l._0._0 |> push(2)
+        l._0._1 = pv_node(length(l._0._0))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_holder(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvHolder) => length(l.kids) * 10 + l.n.v
+    rule("l", "NUM") <| $() : PvHolder {
+        return <- PvHolder(n = pv_node(1))
+    }
+    rule("l", "l NUM") <| $(var l : PvHolder; n : FlexToken) : PvHolder {
+        l.kids |> push(2)
+        l.n = pv_node(length(l.kids))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_lambda(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvCb) => length(l.xs) * 10 + invoke(l.f)
+    rule("l", "NUM") <| $() : PvCb {
+        return <- PvCb(f <- @() => 1)
+    }
+    rule("l", "l NUM") <| $(var l : PvCb; n : FlexToken) : PvCb {
+        l.xs |> push(2)
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_variant(var p : Parser) : int {
+    rule("s", "l") <| $(l : PvVar) => l is node ? (l as node).v : length(l as list)
+    rule("l", "NUM") <| $() : PvVar {
+        return <- PvVar(list = array<int>(1))
+    }
+    rule("l", "l NUM") <| $(var l : PvVar; n : FlexToken) : PvVar {
+        return <- PvVar(node = pv_node(l is list ? 5 : (l as node).v + 1))
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_class(var p : Parser) : int {
+    rule("s", "l") <| $(l : array<PvCls?>) : int {
+        var t = 0
+        for (c in l) {
+            t += c.v
+        }
+        return t
+    }
+    rule("l", "NUM") <| $() : array<PvCls?> {
+        return <- [new PvCls(v = 1)]
+    }
+    rule("l", "l NUM") <| $(var l : array<PvCls?>; n : FlexToken) : array<PvCls?> {
+        l |> push(new PvCls(v = 2))
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_iter(var p : Parser) : int {
+    rule("s", "l") <| $(var l : iterator<int>) : int {
+        var t = 0
+        for (x in l) {
+            t += x
+        }
+        return t
+    }
+    rule("l", "NUM") <| $() : iterator<int> {
+        return <- generator<int>() <| $() {    // nolint:STYLE002 - the generator body does not parse as a trailing block
+            yield 1
+            yield 2
+            return false
+        }
+    }
+    rule("l", "l NUM") <| $(var l : iterator<int>; n : FlexToken) : iterator<int> {
+        return <- l
+    }
+    root("s")
+}
+
+[bison(tokens = CTok, lexer = calc_lex)]
+def pv_plain(var p : Parser) : int {
+    rule("s", "l") <| $(l : tuple<PvPlain; array<string>>) => (l._0 is list ? length(l._0 as list) : 50) + length(l._1)
+    rule("l", "NUM") <| $() : tuple<PvPlain; array<string>> {
+        return <- (PvPlain(list = array<int>(1, 2)), array<string>("a"))
+    }
+    rule("l", "l NUM") <| $(var l : tuple<PvPlain; array<string>>; n : FlexToken) : tuple<PvPlain; array<string>> {
+        l._1 |> push("b")
+        return <- l
+    }
+    root("s")
+}
+
+//! the value or error of `parse` over `src`
+def pv_run(parse : function<(var p : Parser) : int>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let v = invoke(parse, p)
+    let out = p.failed ? p.err : "{v}"
+    unsafe {
+        delete p
+    }
+    return out
+}
+
+[test(description = "a grammar whose value type holds a raw pointer, a lambda or a class pointer compiles and parses - an array, a table, a tuple and a nested tuple of node pointers, a struct with an array and a node pointer, a struct with a lambda, a variant with a pointer, an array of class pointers - as do the finalized kinds: an iterator and a plain-data variant in a tuple")]
+def test_pointer_values_compile(t : T?) {
+    t |> equal(pv_run(@@pv_list, "1 2 3 +"), "6")
+    t |> equal(pv_run(@@pv_table, "1 2 3"), "3")
+    t |> equal(pv_run(@@pv_tuple, "1 2 3"), "33")
+    t |> equal(pv_run(@@pv_nested, "1 2 3"), "133")
+    t |> equal(pv_run(@@pv_holder, "1 2 3"), "22")
+    t |> equal(pv_run(@@pv_lambda, "1 2 3"), "21")
+    t |> equal(pv_run(@@pv_variant, "1 2 3"), "6")
+    t |> equal(pv_run(@@pv_variant, "1"), "1")
+    t |> equal(pv_run(@@pv_class, "1 2 3"), "5")
+    t |> equal(pv_run(@@pv_iter, "1 2 3"), "3")
+    t |> equal(pv_run(@@pv_plain, "1 2 3"), "5")
+    t |> equal(pv_check_and_free(), 17)
+}
+
+[test(description = "the driver does not finalize a value that holds a raw pointer: after accepted parses whose action copies the list (:=) rather than moving it, parses refused at the end of input and by an action with lists on the stacks, an overwrite of those leftovers by the next parse, and pv_list_release(), every node keeps its value and the test frees each once")]
+def test_pointer_values_not_finalized(t : T?) {
+    t |> equal(pv_check_and_free(), 0)
+    t |> equal(pv_run(@@pv_list, "1 2 3 +"), "6")
+    t |> equal(pv_run(@@pv_list, "1 2 3"), "calc.txt:1:6: unexpected end of input, expected one of: '+', '-', NUM")
+    t |> equal(pv_run(@@pv_list, "1 2 - 4"), "calc.txt:1:7: bad")
+    t |> equal(pv_run(@@pv_list, "4 +"), "1")
+    t |> equal(pv_run(@@pv_list, "1 2 3 4"), "calc.txt:1:8: unexpected end of input, expected one of: '+', '-', NUM")
+    pv_list_release()
+    t |> equal(pv_run(@@pv_list, "1 2 +"), "3")
+    for (parse in [@@pv_table, @@pv_tuple, @@pv_nested, @@pv_holder, @@pv_variant]) {
+        pv_run(parse, "1 2 3 +")
+        pv_run(parse, "1 2")
+    }
+    let made = length(pv_nodes)
+    t |> equal(pv_check_and_free(), made)
+}

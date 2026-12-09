@@ -61,6 +61,12 @@ def main() {
   and named tokens as their token, a `FlexToken` (`text(p.lexer, t)` is its text) - or none at
   all. A rule's type is what its actions return; a rule with no action passes its one value on; a
   rule whose actions return nothing yields no value. The root's value is the function's result.
+- A value the driver lets go - left on a stack by a failed parse, overwritten by the next parse,
+  read by an action without being moved on - is deleted only when its type cannot be copied and
+  its `delete` frees only what it owns (`typeinfo is_safe_to_delete`): arrays, tables, strings in
+  containers, iterators, and structs, tuples and variants of them. A value that holds a raw
+  pointer, a lambda or a class pointer, or is copyable, is never deleted by the driver; its pointees
+  stay the actions' to free.
 - A conflict precedence leaves to yacc's default is a compile warning in `bison -v` words - a style
   warning in a module that requires `daslib/style_lint`, a log line otherwise.
   `[bison(expected = N)]` is yacc's `%expect`: the grammar must have exactly `N` shift/reduce

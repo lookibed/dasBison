@@ -81,12 +81,11 @@ def bison_grow(var stack : array<auto>; i : int) {
     stack |> resize(i < cap ? cap : (i < twice ? twice : i + 1))
 }
 
-//! A context's stack freed when the context is dropped: the values of a type that cannot be copied
-//! - the stack their one holder - finalized with it; the elements of a copyable type, a raw pointer
-//! among them, are not owned by the stack and only the buffer goes.
+//! A context's stack freed when the context is dropped: the values the driver finalizes go with it;
+//! of any other element type only the buffer goes.
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
 def bison_free_stack(var stack : array<auto(T)>) {
-    static_if (!typeinfo can_copy(type<T>)) {
+    static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
         delete stack
     } else {
         stack |> clear()

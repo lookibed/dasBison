@@ -96,13 +96,12 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
     }
 }
 
-//! the finalization of the value `value` names, for a type that cannot be copied - an array, a
-//! table, a struct or tuple holding one - whose one holder is the slot or local; no statement
-//! survives inference for a copyable type
+//! the finalization of the value `value` names, for a type that cannot be copied and whose delete
+//! frees only what the value owns; no statement survives inference for any other type
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def private drop_value(value : ExpressionPtr) : ExpressionPtr {
     return <- qmacro_expr() {
-        static_if (!typeinfo can_copy($e(value))) {
+        static_if (!typeinfo can_copy($e(value)) && typeinfo is_safe_to_delete($e(value))) {
             delete $e(value)
         }
     }
