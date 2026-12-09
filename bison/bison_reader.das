@@ -438,7 +438,8 @@ def private header(var s : RScan; var decls : RDecls) {
     let rest = slice(line, colon + 1)
     let ty = type_text(rest)
     decls.result = trim(ty)
-    for (part in split(slice(rest, length(ty) + 1), ",")) {
+    var inscope parts <- split(slice(rest, length(ty) + 1), ",")
+    for (part in parts) {
         continue if (empty(trim(part)))
         var inscope kv <- split(part, "=")
         let key = length(kv) == 2 ? trim(kv[0]) : ""
@@ -482,7 +483,8 @@ def private type_line(var s : RScan; var decls : RDecls; line : string) {
     var any = false
     let names = close > open ? slice(line, close + 1) : ""
     let ty = close > open ? trim(slice(line, open + 1, close)) : ""
-    for (n in split_by_chars(names, " \t")) {
+    var inscope words <- split_by_chars(names, " \t")
+    for (n in words) {
         if (!empty(n)) {
             decls.types[n] = ty
             decls.type_lines[n] = s.line
@@ -542,7 +544,8 @@ def private count_word(word : string) : int {
 //! `%define lr.default-reduction`, `%start`, `%type`
 def private declaration(var s : RScan; var decls : RDecls; line : string) {
     var inscope items : array<string>
-    for (word in split_by_chars(line, " \t")) {
+    var inscope words <- split_by_chars(line, " \t")
+    for (word in words) {
         if (!empty(word)) {
             items |> push(word)
         }

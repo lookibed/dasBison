@@ -1,5 +1,9 @@
 options gen2
 options indenting = 4
+// live-heap tests run on the persistent heap: under dastest the default heap gives a freed block's
+// bytes back to heap_bytes_allocated only when it is the block allocated last, so a grown array's old
+// buffers, a rehashed table's and any block freed out of order stay counted
+options persistent_heap = true
 
 require dastest/testing_boost public
 require daslib/strings_boost
@@ -9,6 +13,7 @@ require flex/flex_macro
 require bison/bison_macro
 require _compile_issues
 require _bison_run
+require _lalr_fixtures
 
 enum RTok {
     NUM = 256
@@ -386,12 +391,12 @@ struct private ReaderError {
     line : int
 }
 
-[test(description = "every reader error names its cause and the line of the text it is on: quoted characters, unterminated strings, comments and actions, $$ without =, $0, directives in a rule, symbols after an action, a rule's name and colon, the header, every declaration and the rules section")]
-def test_reader_errors(t : T?) {
+//! every reader error case of `test_reader_errors`
+def private reader_errors() : array<ReaderError> {
     let h = " e : int, tokens = T, lexer = lx\n%rules\n"
     let usage = "the header is `%bison~ name : Type, tokens = TokenEnum, lexer = scan`"
     let dollars = "$$ is written as `$$ = value`, which returns the value"
-    let cases <- [
+    return <- [
         ReaderError(text = h + "e : '' ;\n",
                     err = "a quoted character is one character between single quotes", line = 2),
         ReaderError(text = h + "e : ''' ;\n",
@@ -441,10 +446,26 @@ def test_reader_errors(t : T?) {
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%type <int> f\n%rules\ne : N ;\n",
                     err = "%type names 'f', which is no rule", line = 1)
     ]
+}
+
+[test(description = "every reader error names its cause and the line of the text it is on: quoted characters, unterminated strings, comments and actions, $$ without =, $0, directives in a rule, symbols after an action, a rule's name and colon, the header, every declaration and the rules section")]
+def test_reader_errors(t : T?) {
+    let cases <- reader_errors()
     for (c in cases) {
         let out = bison_reader_source(c.text)
         t |> equal(out.err, c.err, c.text)
         t |> equal(out.line, c.line, c.text)
         t |> equal(out.source, "", c.text)
+    }
+}
+
+[test(description = "the reader frees its working storage on every path: after a warm-up, 10 and then 20 translations of a grammar with precedence and actions, and of every text of test_reader_errors, leave the live heap where it was")]
+def test_reader_heap_flat(t : T?) {
+    var inscope texts <- [for (c in reader_errors()); c.text]
+    texts |> push(" e : int, tokens = T, lexer = lx\n%left '+'\n%rules\ne : e '+' e \{ $$ = $1 + $3 \}\n  | N \{ $$ = 1 \} ;\n")
+    for (i, text in count(), texts) {
+        expect_heap_flat(t, "reader text {i}: {text}") {
+            bison_reader_source(text)
+        }
     }
 }

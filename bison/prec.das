@@ -151,7 +151,8 @@ def private resolve_cell(var t : LalrTables; gb : LalrBuilder; cell : int; var r
         } elif (pp.x < tp.x || tp.y == int(PrecAssoc.right)) {
             c.removed |> push(reduce_action(p))
         } else {
-            c.removed |> push_from([shift, reduce_action(p)])
+            c.removed |> push(shift)    // nolint:STYLE012 - appends to the removals of earlier reduces
+            c.removed |> push(reduce_action(p))
             shift = 0
             nonassoc = true
         }
@@ -160,6 +161,7 @@ def private resolve_cell(var t : LalrTables; gb : LalrBuilder; cell : int; var r
     if (shift != 0) {
         survivors |> push(shift, 0)
     }
+    var inscope old <- t.alt[cell]
     t.alt |> erase(cell)
     if (nonassoc) {
         t.no_default |> insert(cell)
@@ -184,8 +186,11 @@ def private resolve_cell(var t : LalrTables; gb : LalrBuilder; cell : int; var r
     }
     t.action[cell] = c.chosen
     c.token = t.term_names[c.term]
+    c.words |> reserve(1 + length(c.kept))
     c.words |> push(bison_action(t, c.chosen))
-    c.words |> push_from([for (a in c.kept); bison_action(t, a)])
+    for (a in c.kept) {
+        c.words |> push(bison_action(t, a))
+    }
     rep.cells |> emplace(c)
 }
 

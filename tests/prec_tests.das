@@ -1,9 +1,14 @@
 options gen2
 options indenting = 4
+// live-heap tests run on the persistent heap: under dastest the default heap gives a freed block's
+// bytes back to heap_bytes_allocated only when it is the block allocated last, so a grown array's old
+// buffers, a rehashed table's and any block freed out of order stay counted
+options persistent_heap = true
 
 require dastest/testing_boost public
 require bison/lalr
 require bison/prec
+require bison/grammar_text
 require daslib/strings_boost
 require _lalr_fixtures
 
@@ -447,4 +452,84 @@ def test_nonassoc_keeps_error_under_most(t : T?) {
     t |> equal(length(r.reductions), 2)
     t |> equal(describe_prod(res.tables, res.tables.defred[r.state]), "E ::= E < E")
     t |> success(!res.tables.defaulted[r.state], "the error cell keeps the state reading")
+}
+
+//! `E ::= E op E` for `+ - ^ <` and `num`, with `+` and `-` left, `^` right, `<` nonassoc: every
+//! kind of conflict precedence resolves, and with `*` undeclared a conflict left to the default
+def private assoc_grammar() : LalrBuilder {
+    var inscope ops <- ["+", "-", "^", "<", "*"]
+    var gb <- arith(ops)
+    var inscope lt <- [term_id(gb, "<")]
+    var inscope sum <- [term_id(gb, "+"), term_id(gb, "-")]
+    var inscope pow <- [term_id(gb, "^")]
+    prec_nonassoc(gb, lt)
+    prec_left(gb, sum)
+    prec_right(gb, pow)
+    return <- gb
+}
+
+[test(description = "precedence resolution and the grammar-text reader free what they do not return, on the success path and on each error path: after a warm-up, 10 and then 20 calls leave the live heap where it was - the prec_* declarations, resolve_precedence on a grammar whose conflicts left, right, nonassoc and the default resolve, format_report, conflict_warning, conflict_mismatch, parse_rhs on a good right-hand side and on each kind it rejects, grammar_from_text on a good grammar with precedence lines and on every kind of error")]
+def test_prec_and_text_heap_flat(t : T?) {
+    var inscope gb <- assoc_grammar()
+    var inscope tb <- build_lalr(gb, rule_id(gb, "E"))
+    t |> success(!empty(tb.alt), "the grammar has conflicts")
+    var inscope res <- resolve_precedence(tb, gb)
+    t |> success(res.report.by_precedence > 0 && res.report.nonassoc_errors > 0 && res.report.by_default > 0)
+    expect_heap_flat(t, "prec declarations") {
+        var inscope ops <- ["+", "*"]
+        var inscope g2 <- arith(ops)
+        var inscope ids <- [term_id(g2, "+")]
+        prec_left(g2, ids)
+        prec_right(g2, ids)
+        prec_nonassoc(g2, ids)
+        prec_of_production(g2, 0, term_id(g2, "*"))
+    }
+    expect_heap_flat(t, "resolve_precedence") {
+        var inscope r <- resolve_precedence(tb, gb)
+    }
+    expect_heap_flat(t, "reports") {
+        let a = format_report(res.report)
+        let b = conflict_warning("e", res.report)
+        let c = conflict_mismatch("e", res.report, 0, 0)
+        let d = conflict_mismatch("e", res.report, -1)
+    }
+    expect_heap_flat(t, "name and quote helpers") {
+        var inscope q <- [uint8('\''), uint8('x'), uint8('\'')]
+        let _a = quoted_char(q, 0)
+        let _b = is_name_start('a') && is_name_char('1')
+    }
+    for (text in ["a 'b' %prec c", "a %prec c d", "a ''", "a 'b' %prec 'c' 'd'", "a @", "a %prec"]) {
+        expect_heap_flat(t, text) {
+            var inscope r <- parse_rhs(text)
+        }
+    }
+    var inscope tokens <- {"N" => 256, "M" => 256}
+    for (kind in range(7)) {
+        expect_heap_flat(t, "grammar_from_text kind {kind}") {
+            var inscope rules : array<TextRule>
+            var inscope precs : array<TextPrec>
+            var root = ""
+            if (kind == 0) {
+                rules |> push(TextRule(lhs = "e", rhs = "e '+' e"))
+                rules |> push(TextRule(lhs = "e", rhs = "e '-' e %prec UMINUS"))
+                rules |> push(TextRule(lhs = "e", rhs = "N"))
+                var inscope pr = TextPrec(assoc = PrecAssoc.left, names <- ["'+'", "-", "N"])
+                precs |> emplace(pr)
+            } elif (kind == 1) {
+                rules |> push(TextRule(lhs = "e", rhs = "e UNDECLARED"))
+            } elif (kind == 2) {
+                rules |> push(TextRule(lhs = "e", rhs = "N"))
+                var inscope pr = TextPrec(assoc = PrecAssoc.right, names <- ["'ab'"])
+                precs |> emplace(pr)
+            } elif (kind == 3) {
+                rules |> push(TextRule(lhs = "e", rhs = "N"))
+                root = "nope"
+            } elif (kind == 4) {
+                rules |> push(TextRule(lhs = "e", rhs = "N @"))
+            } elif (kind == 5) {
+                rules |> push(TextRule(lhs = "e", rhs = "N M"))
+            }
+            var inscope g <- grammar_from_text(rules, precs, root, tokens)
+        }
+    }
 }
