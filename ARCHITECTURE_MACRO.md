@@ -136,7 +136,8 @@ it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'
 with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
 terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
-`lr_action`'s rule; a kind the grammar does not know, terminal -2, has no cell and takes the
+`lr_action`'s rule, the lookup emitted only for a grammar with a `%nonassoc` error cell
+(`test_no_nonassoc_lookup`); a kind the grammar does not know, terminal -2, has no cell and takes the
 default reduce alone, and is a held token to those reduces as any other. Both rules are written into the loop rather than called: the loop runs them on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for

@@ -4298,6 +4298,18 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
+[test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
+def test_no_nonassoc_lookup(t : T?) {
+    let got = walk_driver(2, "uf_with")
+    t |> equal(got.issues, "")
+    t |> success(find(got.text, "bison`act = uf`bison`action[") >= 0, got.text)
+    t |> equal(count(got.text, "no_default"), 0, got.text)
+    t |> equal(count(got.text, "key_exists"), 0, got.text)
+    for (parse in [@@assoc, @@assoc_consistent, @@assoc_accepting]) {
+        t |> equal(run_parser(parse, "1<2<3"), "0 calc.txt:1:4: unexpected '<', expected one of: '+', '^', end of input")
+    }
+}
+
 [test(description = "an action-less unit production has no reduce function - its reduce is the goto - while a production with an action has one that reads its values out of their slots at the reduce's depth and writes the result in a slot of its stack")]
 def test_unit_reduce_has_no_function(t : T?) {
     let unit = walk_driver(2, "uf`bison`red`2")

@@ -1611,7 +1611,8 @@ def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
 //! the loop head after the top state and its default reduce are read: with no token held in a
 //! defaulted state below the bound its reduce (`lr_no_read_action`'s rule), else `read` and the
 //! cell's action or the default reduce (`lr_action`'s rule) - for a kind the grammar does not know,
-//! which has no cell, the default reduce
+//! which has no cell, the default reduce; the `%nonassoc` error cells are looked up only in a grammar
+//! that has one
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
     let f = spec.tables
@@ -1620,6 +1621,10 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
     let g_no_default = "{f}`bison`no_default"
     var counted <- tick_defaulted(spec)
     var cells <- tick(spec, BisonCount.action_reads)
+    var may_default = qmacro(bison`act == 0 && bison`def >= 0)
+    if (!empty(t.no_default)) {
+        may_default = qmacro($e(may_default) && !($i(g_no_default) |> key_exists(bison`cell)))
+    }
     return <- qmacro_block_to_array() {
         $b(counted)
         if (bison`term == -1 && $i(g_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
@@ -1630,7 +1635,7 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
                 $b(cells)
                 let bison`cell = bison`top * $v(t.nterms) + bison`term
                 bison`act = $i(g_action)[bison`cell]
-                if (bison`act == 0 && bison`def >= 0 && !($i(g_no_default) |> key_exists(bison`cell))) {
+                if ($e(may_default)) {
                     bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
                 }
             } elif (bison`def >= 0) {
