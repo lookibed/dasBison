@@ -13,13 +13,15 @@ share one top, `sp`: slot `k` of each is about the symbol in slot `k` of the sta
 (`#value-slots`). A shift writes slot `sp` of the state, token and position stacks and steps `sp`; a
 reduce of `n` symbols writes the goto state, its value and, for an empty right-hand side, its
 position in slot `sp - n` and sets `sp` to the slot above it. The read-time states (`saved`, with
-positions `saved_at`) run under their own count, `nsaved`, which a read sets to 0 and a reduce below
+the hook's read-time positions `saved_at`) run under their own count, `nsaved`, which a read sets to 0 and a reduce below
 the read-time top steps once per state it keeps. A write is a store; a slot past the stack's length
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
 same context grows none. The helpers the driver calls only when a parse fails - the default error,
-its expected set, the error texts, an action's or the lexer's failure - are `[cold_path]` too, so a
+its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
+are `[cold_path]` too (a parse that ends before a token builds no record,
+`ARCHITECTURE_ERRORS.md#end-before`), so a
 `hot_path` annotation on a `[bison]` function holds the lint to the per-token path, which writes and
 reads slots and allocates nothing. The entries above a top are stale and never read: every reader
 - the reduce's goto and values, the read-time stack (`states[0 .. low)`, `low` never above `sp`, and

@@ -212,7 +212,7 @@ struct BisonAnswer {
 //! (`action`, `goto_nt`, the left-hand side and length per production, the table sizes): the state
 //! stack now is `states[0 .. top)`; of the expected set it holds only whether the end of input is in
 //! it, false at a refusal of the reduce bound, which takes no substitution. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
-[arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
+[arch(at="../ARCHITECTURE_ERRORS.md#error-hook"), cold_path]
 def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<string>; term, eof : int; bound : bool;
                   states : array<int>; top, low : int; saved : array<int>; nsaved : int;
                   action, goto_nt, lhs, len : array<int>; nterms, nrules : int) {
@@ -251,7 +251,7 @@ def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<stri
 //! With the position stack, the refusal's `read_positions`, written in place: the position stack as
 //! it stood when the token was read - `at[0 .. low)`, then the positions the reduces since the read
 //! removed, kept in `saved[0 .. nsaved)` last removed first.
-[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions"), cold_path]
 def bison_refusal_at(var r : BisonRefusal; at : array<int2>; low : int; saved : array<int2>; nsaved : int) {
     r.read_positions |> reserve(low + nsaved)
     for (i in range(low)) {
