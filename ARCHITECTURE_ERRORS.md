@@ -50,10 +50,12 @@ Actions read positions through the tokens they take as arguments (a named token'
 a rule's value or a quoted character carries none, which is what `k` reaches. `k` reads the position
 stack (`#stack-positions`), which the driver keeps whenever some action of the grammar calls
 `bison_refuse`: the macro finds the call in the
-action's body before inference (`block_refuses`), by its name, in nested blocks too. The check
-after the action - `p.failed`, then `bison_refused` - goes only in the arms of the actions that
-call it. A grammar no action of which calls it gets neither the stack nor a check, so its driver
-is the one without the feature. The macro renames each call it found to `bison`refuse`, the
+action's body before inference (`block_refuses`), by its name, in nested blocks too. Once some
+action calls it, every reduce function answers whether its action refused - `p.failed` for a
+refusing action's, `false` for every other - and the driver follows each call of a reduce-table
+entry with one `if (invoke(...))` test of that answer, whose branch is `bison_refused`. A grammar
+no action of which calls it gets neither the stack nor a test, so its driver is the one without
+the feature. The macro renames each call it found to `bison`refuse`, the
 function that refuses; `bison_refuse` itself is a `concept_assert`, so a call anywhere else - a
 helper the action calls - fails the compile at that call, and a refusal the check would not see
 cannot be written. A helper that finds the reason returns it, and the action refuses. A negative
@@ -61,7 +63,7 @@ cannot be written. A helper that finds the reason returns it, and the action ref
 it: the parse goes on, and at the accept - one test per parse - a parse with `failed` set returns
 the default value with `p.err` `file:line:col: text` at the end of input, `text` the one written
 or `an action marked the parse failed`. With the feature, the hot loop gains the position stack's
-work and each refusing arm one `p.failed` test.
+work, and each reduce that calls a reduce function one test of its answer.
 
 ## The `on_error` hook {#error-hook}
 
@@ -134,9 +136,18 @@ expected set, the end of input stands in for the token exactly as a hook's `end_
 (`#error-hook`): the parse goes on with it, and a parse that accepts sets `p.pending` and leaves the
 token in `p.lexer.tok`, unread past, where the caller finds where the construct stopped. A state
 that then cannot take the end of input fails the parse with the default message at the original
-token, as an `end_input` answer the state does not act on fails it. No refusal record is built, the
-hook is not called and no name is looked up: input that parses refuses nothing. With `counters`
-the end counts as `ends_before`, not as a refusal.
+token - its kind restored, its position, the expected set of the stack it was read on - with a hook
+and without one, as an `end_input` answer the state does not act on fails it
+(`test_end_before_refused_after_end`). The same message ends a parse whose read-time stack takes
+the end of input but whose current top, reached by the default reductions the token triggered,
+does not (`test_end_before_refused_at_top`). No refusal record is built, the hook is not called
+and no name is looked up: input that parses refuses nothing. With `counters`, `ends_before` counts
+the parses that accept after the end of input stood in for a token; a parse that refuses after
+the substitution counts one refusal and no end.
+
+After the substitution no token is held - the held terminal is the end of input - so an empty rule
+reduced, or an action refusing, on the substituted end takes the lexer's position, past the held
+token, as after a hook's `end_input` answer (`#stack-positions`, `test_end_before_empty_rule_at`).
 
 The decision is the tables', by `lr_takes`'s rule - the end of input's reduce chain from the stack
 the token was read on ends in a shift or the accept - and `lr_takes_at_read` walks that stack where
@@ -145,7 +156,10 @@ context's `probe` array, which keeps its capacity: no copy of the stack, and no 
 context is warm. `test_takes_at_read_is_lr_takes` holds the walk equal to `lr_takes` on every
 read-time stack of the repo's grammars. A token whose expected set lacks the end of input is a real
 error and is refused as before, with the hook and the identical record; so is every token without
-the argument, whose driver is the one without the feature.
+the argument. A driver without the argument has no `probe`, no walk and no end mark; the
+`kind_names` table its refusals pass, and the absence of `saved_at` in a grammar without a hook
+that reads positions, are every driver's (`#macro-errors`, `#stack-positions`), not this
+argument's.
 
 ## Positions of the stack's symbols {#stack-positions}
 
@@ -164,7 +178,9 @@ top are then kept (`saved_at`), and dropped when a new token is held, so the sta
 read on is whole at a refusal under every default-reduction mode: under `most` a construct's opener
 reduced away by the defaults the token triggered still has its position. A grammar without a hook,
 or whose hook reads none, keeps no read-time position and writes none per reduce; its hook gets an
-empty `read_positions` (`test_positions_only_where_read`). The hot loop gains a store per shift,
+empty `read_positions` (`test_positions_only_where_read`). The macro does not read the hook's
+body, so `positions = false` on a hook that does read positions compiles: such a hook gets
+`int2(-1, -1)` from `bison_position_at` at every depth (`test_positions_only_where_read`). The hot loop gains a store per shift,
 and with read-time positions a store per kept state.
 
 `BisonRefusal.read_positions` (`bison_refusal_at`) lies beside `read_states`: entry `i` is the

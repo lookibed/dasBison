@@ -88,7 +88,9 @@ def main() {
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`, or when an action refuses unless
-  `positions = false` says the hook reads none) and the stack now, whether the end of input
+  `positions = false` says the hook reads none - **a hook that reads them under `positions = false`
+  still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**)
+  and the stack now, whether the end of input
   is expected (`r.takes_end`, one walk; false at the reduce bound), and the expected set when it asks; it answers a text and a position, or the
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
@@ -100,7 +102,9 @@ def main() {
   taken in its place - what a hook answering `end_input` on `r.takes_end` does, decided from the
   tables with no refusal record and no hook call: a parser that reads one construct out of a longer
   stream ends each construct without refusing. The token stays in `p.lexer.tok` with `p.pending`
-  set; with `counters` it counts as `ends_before`. Every other refusal is as without it.
+  set; with `counters` a parse that accepts so counts as `ends_before`. A state that then cannot take
+  the end of input fails the parse at the original token with the default message, hook or no hook.
+  Every other refusal is as without it.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver, and it writes them in place under one integer top; `stack_reserve = N` reserves them;
   `func_with(p, make_func_stacks(N))` uses your own. After a panic out of an action, call

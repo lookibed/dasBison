@@ -57,7 +57,7 @@ struct private BisonSpec {
 
 //! with `counters = true`, the statement that adds one to counter `c` of the parse context; none
 //! otherwise, so the driver of a grammar without counters is the one it would be without the option
-[arch(at="../ARCHITECTURE_MACRO.md#op-counters")]
+[arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private tick(spec : BisonSpec; c : BisonCount) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!spec.counters)
@@ -600,7 +600,7 @@ def private add_release(spec : BisonSpec; sttype : TypeDeclPtr; at : LineInfo; v
 
 //! with `counters = true`, the public `<func>_counts()`: the counts of the global context the
 //! one-argument parse uses
-[arch(at="../ARCHITECTURE_MACRO.md#op-counters")]
+[arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private add_counts_reader(spec : BisonSpec; at : LineInfo; var errors : das_string) : bool {
     return true if (!spec.counters)
     let reader = "{spec.func_name}_counts"
@@ -1907,7 +1907,7 @@ def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : 
 //! its own reduce functions, context and driver over the annotated function's tables and action
 //! functions, so a test pins the counts of the grammar it ships;
 //! called before the annotated function's body is rewritten, while the rules' action blocks live
-[arch(at="../ARCHITECTURE_MACRO.md#op-counters")]
+[arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t : LalrTables; vals : BisonValues;
                         lexer : string; func : FunctionPtr; var errors : das_string) : bool {
     return true if (empty(name))

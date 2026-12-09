@@ -197,27 +197,6 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
-## Operation counters {#op-counters}
-
-`[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
-`int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
-loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
-unit ones and action calls apart), tests of the production number on a reduce's way to its work,
-state writes, token writes and the token reads of actions, value reads and writes, read-time
-states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
-(`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
-every counting statement is absent - `tick` returns no statement - and the driver is the one the
-grammar has without the option. Counters are for counting, not for timing: a counted driver runs
-an extra statement per operation.
-
-`[bison(counted = "name")]` emits a second public parse function, `name`, over the same rules with
-counters on - `name(p)`, `name_with(p, ctx)`, `make_name_stacks`, `name_counts()` - so a program
-pins the counts of the grammar it ships without a second copy of its rules, and the annotated
-function stays the uncounted one (`test_counted_twin`). The twin has a driver, reduce functions and a
-context of its own and reads the annotated function's table globals and calls its action functions
-(the `tables` prefix of the spec); it carries no type checks, which the annotated function's driver
-makes over the same actions, so it adds little to the module's compile beside its reduce functions.
-
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides
@@ -227,14 +206,16 @@ rule's action after the token past `{` was read. The held token is `p.lexer.tok`
 left it: its kind, text and position. The hook reads them and whatever scope state the parser and
 its lexer keep, without scanning; it takes the parser, not the lexer, because the scopes may live
 in either. It changes nothing: its one effect is the kind it returns, and the call allocates
-nothing. The driver's own state - the state stack, the value stacks, the held terminal - is locals
-of the emitted function during a parse (`ARCHITECTURE_STACKS.md#macro-stacks`), not fields of `P`, so a hook cannot reach it. The macro calls `fn(p)` with
+nothing. The driver's own state - the state stack and the value stacks, fields of the parse
+context the driver works on (`ARCHITECTURE_STACKS.md#macro-stacks`), and the held terminal, a local
+of the driver - is not in `P`, so a hook cannot reach it. The macro calls `fn(p)` with
 the function's `var` parameter, so a `var` parameter compiles too; a hook that writes through it -
 the tests' hooks log their calls - must leave the lexer's position and `p.lexer.tok` alone.
 
-The call's moment is in the reduce arm (`make_retag`): after the action function returns and the
-goto state is pushed, before the arm's `continue`, in the arm of every production that has an
-action, when a token other than the end of input is held. With no token held there is nothing to
+The call's moment is in the reduce step (`make_retag`): after the reduce function returns and the
+goto state is written in its slot, before the step's `continue`, for every production that has an
+action - `acts[prod]`, an emitted table of one flag per table production, read once per reduce -
+when a token other than the end of input is held. With no token held there is nothing to
 re-decide - the action ran before the scan, so the lexer reads the next token with the action's
 effect in place - and a shift or a production with no action changes nothing a kind depends on;
 at the end of input there is no token. The hook's kind becomes `p.lexer.tok.kind` and, through the
@@ -258,10 +239,12 @@ token is refused - the tree a lexer that read ELSE there would give. The C11 exa
 `most`: its scopes close in default reductions before the next token is read; under `accepting`,
 which reads that token first, the typedef-scope cases f6, f9 and f16 are refused.
 
-Without the argument `make_retag` emits nothing: the arms are the ones above, with no call and no
-branch. With it, each arm of an action production gains two comparisons of the held terminal
-(`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison of the returned
-kind with the token's; a changed kind costs the kind map's lookup and the error-state reset.
+Without the argument `make_retag` emits nothing and no `acts` table exists: the reduce step is the
+one above, with no read, no call and no branch. With it, every reduce gains the read of
+`acts[prod]` and its test; the reduce of an action production then gains two comparisons of the
+held terminal (`term >= 0`, `term != eof`) and, when a token is held, the call and one comparison
+of the returned kind with the token's; a changed kind costs the kind map's lookup and the
+error-state reset.
 
 ## Two front ends, one back end {#reader}
 

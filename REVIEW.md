@@ -87,7 +87,7 @@ such tests - is a defect** - a reduce reads its reduce-table entry at the produc
 that at zero (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 **A diff that makes the generated driver pass an action's arguments as calls in the argument list,
-rather than as locals popped last symbol first, is a defect** - argument evaluation order is not
+rather than as locals moved out of their slots last symbol first, is a defect** - argument evaluation order is not
 defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 **A diff that makes the generated driver, or a helper it calls, name `FlexLexer` or `FlexToken`,
@@ -110,8 +110,10 @@ that parses refuses nothing, and a refusal's names are emitted once per grammar
 (`ARCHITECTURE_ERRORS.md#end-before`, `ARCHITECTURE_ERRORS.md#macro-errors`;
 `test_end_before_counts`, `test_end_before_allocates_nothing`, `test_refusal_builds_no_name`).
 
-**A diff that makes the generated driver write a position nothing reads - the read-time positions
-(`saved_at`) without an `on_error` hook that reads them, or with `positions = false` - is a defect**
+**A diff that makes the generated driver write read-time positions (`saved_at`) without an
+`on_error` hook that reads them, or with `positions = false`, is a defect** - the position stack
+itself is kept for every grammar an action of which refuses, whatever position its refusals name
+(`FOLLOWUP_LEDGER.md`, "no position stack for explicit-position refusals")
 (`ARCHITECTURE_ERRORS.md#stack-positions`, `test_positions_only_where_read`).
 
 **A diff that makes a global the generated driver reads hold its value only after an `[init]`

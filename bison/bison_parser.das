@@ -185,13 +185,14 @@ struct BisonRefusal {
     read_states : array<int>        //!< the state stack the token was read on
     states : array<int>             //!< the state stack now, past the reduces taken on the token
     names : array<string>           //!< every terminal's name, indexed by terminal
-    read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty without the position stack
+    read_positions : array<int2>    //!< beside `read_states`, each entry's symbol's (line, col); empty unless the hook's grammar keeps read-time positions - `positions = true`, or an action refuses, and never with `positions = false`
     takes_end : bool                //!< the end of input is in the expected set: a reduce chain from `read_states` accepts it
 }
 
 //! The position (line, col) of the symbol at `depth` of the read-time stack, 0 the top - the symbol
 //! the top of `read_states` was entered on, just below the refused token; `int2(-1, -1)` past the
-//! stack's symbols or without the position stack.
+//! stack's symbols, and at every depth when the grammar keeps no read-time positions - no position
+//! stack, or `positions = false`, which a hook that calls this still compiles under.
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def bison_position_at(r : BisonRefusal; depth : int) : int2 {
     let i = length(r.read_positions) - 1 - depth
