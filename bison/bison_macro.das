@@ -76,10 +76,13 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
     let first = index is ExprConstInt && (index as ExprConstInt).value == 0
     var past = first ? qmacro(empty($i(stack))) : qmacro($e(index) >= length($i(stack)))
     if (move) {
+        var drop = drop_value(qmacro($i(stack)[$e(index)]))
         return <- qmacro_block_to_array() {
             if ($e(past)) {
                 $b(grows)
                 bison_grow($i(stack), $e(index))
+            } else {
+                $e(drop)
             }
             $i(stack)[$e(index)] <- $e(value)
         }
@@ -90,6 +93,18 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
             bison_grow($i(stack), $e(index))
         }
         $i(stack)[$e(index)] = $e(value)
+    }
+}
+
+//! the finalization of the value `value` names, for a type that cannot be copied - an array, a
+//! table, a struct or tuple holding one - whose one holder is the slot or local; no statement
+//! survives inference for a copyable type
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def private drop_value(value : ExpressionPtr) : ExpressionPtr {
+    return <- qmacro_expr() {
+        static_if (!typeinfo can_copy($e(value))) {
+            delete $e(value)
+        }
     }
 }
 
@@ -906,8 +921,11 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
     let rl & = unsafe(spec.rules[i])
     let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
+    var drops <- [for (a in args); drop_value(qmacro($i(a)))]
     if (rl.action == null) {
-        if (vals.rule_yields[lhs]) {
+        if (!vals.rule_yields[lhs]) {
+            reduce |> push_from(drops)
+        } else {
             let a = args[0]
             reduce |> push_from <| tick(spec, BisonCount.value_writes)
             reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro($i(a)), true)
@@ -919,8 +937,11 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         reduce |> push <| qmacro_expr() {
             var bison`r = $e(call)
         }
+        var drop_r = drop_value(qmacro(bison`r))
+        reduce |> push_from(drops)
         reduce |> push <| qmacro_expr() {
             if ($i(p).failed) {
+                $e(drop_r)
                 return true
             }
         }
@@ -933,11 +954,13 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         reduce |> push <| qmacro_expr() {
             var bison`r = $e(call)
         }
+        reduce |> push_from(drops)
         reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
     } else {
         var call = action_call(spec, i, args, false, at, null)
         reduce |> push_from <| tick(spec, BisonCount.action_calls)
         reduce |> push(call)
+        reduce |> push_from(drops)
     }
     return <- reduce
 }

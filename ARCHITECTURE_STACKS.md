@@ -41,12 +41,30 @@ stack after the action returns, the right-hand side's reads all done. A symbol n
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
 replaces what it held: a stale slot holds a moved-out default, or a symbol no action took, or what
-a failed parse left below its top. The replaced value is dropped, as `clear` drops an array's
-elements: an element owning heap data - a string, an array - is not finalized, and memory it owns
-is the context heap's to reclaim, so no value is freed twice and a value an action handed out is
-never deleted behind its owner's back. Two rules writing one stack never meet in a slot, since a
+a failed parse left below its top. What the write replaces is finalized by the rule of
+`#value-drops`. Two rules writing one stack never meet in a slot, since a
 slot holds one symbol at a time; the classes of `#unit-reduce` stay the unit of sharing because a
 stack's element type is known only after inference (`#macro-stacks`).
+
+## Values a parse leaves {#value-drops}
+
+A value of a type that cannot be copied - an array, a table, a struct or tuple holding one - has
+one holder, its slot or the local a reduce moved it into, so the driver finalizes it where that
+holder lets it go: a value slot's write deletes what the slot held before it moves the new value in
+(`slot_write`, on the branch that does not grow the stack, whose new slots hold defaults); a reduce
+deletes each value it moved out for its action once the action returns, so a value the action
+read without moving it on is finalized and one it moved on leaves an empty local; a refused
+action's result, which is never stored (`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted
+before the reduce returns. A value a failed parse - a refused token, the end of input, an action's
+refusal, a panic - leaves on a stack is finalized by the next write over its slot, so a context
+holds at most one parse's leftovers and the heap stays flat across failed parses
+(`test_left_values_heap_flat`, `test_unit_reduce_heap_values`); `release_<func>_stacks` clears only
+the mark, and the leftovers of a panicked parse go the same way. The deletes are `static_if (!typeinfo can_copy(...))`
+statements: for a copyable value type - an integer handle, a vector, a token, a string, a raw
+pointer, a lambda - none survives inference, so a grammar whose values are copyable runs the driver it
+had, and the per-token counts and the hot-path lint do not change. A copyable value is not
+finalized: a raw pointer may be shared, a lambda's copies share one capture frame, and a string
+lives on the string heap, so the driver cannot know it holds the only reference.
 
 ## Unit reductions {#unit-reduce}
 

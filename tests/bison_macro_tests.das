@@ -1,5 +1,6 @@
 options gen2
 options indenting = 4
+options persistent_heap = true
 
 require dastest/testing_boost public
 require bison/bison_macro
@@ -3665,15 +3666,19 @@ def uh_run(parse : function<(var p : Parser) : int>; src : string) : string {
     return out
 }
 
-//! the heap bytes one round of `uh_run` over `inputs` adds, and its answers
+//! the live heap bytes one round of `uh_run` over `inputs` leaves, and its answers
 def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) : tuple<bytes : uint64; got : string> {
+    var inscope answers : array<string>
+    answers |> resize(length(inputs))
     let before = heap_bytes_allocated()
-    var inscope answers <- [for (src in inputs); uh_run(parse, src)]
-    let got = join(answers, "; ")
-    return (bytes = heap_bytes_allocated() - before, got = got)
+    for (i, src in count(), inputs) {
+        answers[i] = uh_run(parse, src)
+    }
+    let bytes = heap_bytes_allocated() - before
+    return (bytes = bytes, got = join(answers, "; "))
 }
 
-[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context allocates the same bytes, so what failed parses leave in slots below their tops does not pile up")]
+[test(description = "unit reductions with no action over values that own heap data: the lists reach the root whole, and parses that accept, fail on a token, and fail in an action with lists left in their slots hold the heap as the same grammar does with a moving action on the unit rule - nothing leaked, nothing freed twice - and after the first round every round over the reused context leaves the live heap where it was (0 bytes), so what failed parses leave in slots is finalized, not piled up")]
 def test_unit_reduce_heap_values(t : T?) {
     let inputs <- ["1 + 2 + 3", "((4 + 5))", "1 + 2 + 3 + 0", "1 + + 2", "((1 + 2 + 3 + 0))", "(((7"]
     let want = "303; 399; calc.txt:1:1: empty; calc.txt:1:5: unexpected '+', expected one of: NUM; calc.txt:1:1: empty; calc.txt:1:5: unexpected end of input, expected one of: ')', '+'"
@@ -3685,6 +3690,8 @@ def test_unit_reduce_heap_values(t : T?) {
         t |> equal(moved.got, want)
         t |> equal(free.bytes, moved.bytes) if (round > 0)
         t |> equal(free.bytes, last) if (round > 1)
+        t |> equal(free.bytes, 0ul) if (round > 0)
+        t |> equal(moved.bytes, 0ul) if (round > 0)
         last = free.bytes
     }
 }
@@ -4500,4 +4507,94 @@ def test_generated_calls_are_public(t : T?) {
     all = replace(all, "[hot_path]\n", "")
     t |> success(find(all, "hot_twin") >= 0 && find(all, "bison_refuse") >= 0 && find(all, "hot_path") < 0)
     t |> equal(compile_issues("every_arg.das", all, none), "")
+}
+
+// values that own heap data on every path a parse leaves them: `own` takes its list and frees it,
+// `peek` reads it without moving it, `drop` names none, `bad` builds one and refuses, `nest` parses
+// `p.err` again from inside its action
+[bison(tokens = CTok, lexer = calc_lex, counted = "ow_counted")]
+def ow_calc(var p : Parser) : int {
+    rule("s", "list '+'") <| $(var l : array<int>) : int {
+        let v = length(l)
+        delete l
+        return v
+    }
+    rule("s", "list '*'") <| $(l : array<int>) => length(l) + 10
+    rule("s", "list '/'") <| $() => 20
+    rule("s", "list '-' bad") <| $() => 30
+    rule("s", "'(' ')'") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        let v = ow_calc(q)
+        unsafe {
+            delete q
+        }
+        return v + 100
+    }
+    rule("s", "'(' '(' ')'") <| $() : int {
+        var q : Parser
+        parser_open(q, p.err, "calc.txt")
+        var inscope v <- ow_list(q)
+        unsafe {
+            delete q
+        }
+        return length(v) + 200
+    }
+    rule("bad", "NUM") <| $() : array<int> {
+        bison_refuse(p, "bad", 1)
+        return <- [7, 8, 9]
+    }
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("s")
+}
+
+// a list returned by moving, for a nested parse whose result cannot be copied
+[bison(tokens = CTok, lexer = calc_lex, end_before = true, on_error = lz_hook)]
+def ow_list(var p : Parser) : array<int> {
+    rule("list", "NUM") <| $() => [1, 2, 3, 4]
+    rule("list", "list NUM") <| $(var l : array<int>; n : FlexToken) : array<int> {
+        l |> push(n.kind)
+        return <- l
+    }
+    root("list")
+}
+
+//! the live heap bytes `n` parses of `src` by `parse` leave, `nested` the source an action parses
+//! again; each parser deleted after its parse
+def ow_bytes(parse : function<(var p : Parser) : int>; src, nested : string; n : int) : uint64 {
+    lz_mode = "takes"
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var q : Parser
+        parser_open(q, src, "calc.txt")
+        q.err = nested
+        invoke(parse, q)
+        unsafe {
+            delete q
+        }
+    }
+    return heap_bytes_allocated() - before
+}
+
+//! `ow_list` over `src` as an int: its length
+def ow_list_len(var p : Parser) : int {
+    var inscope l <- ow_list(p)
+    return length(l)
+}
+
+[test(description = "owning values a parse leaves are finalized: after a warm-up, the live heap after 20 parses equals the heap after 10, and both are 0 - an accepted parse, a parse refused at the end of input and at a token the grammar does not take with lists on the stacks, a parse an action refuses (its built value not stored), a reduce whose action reads a list without moving it and one that names none - for the annotated function, its counted twin, and an end_before parser")]
+def test_left_values_heap_flat(t : T?) {
+    let inputs <- ["1 2 +", "1 2", "1 2 3 )", "1 - 4", "1 2 *", "1 /"]
+    for (parse in [@@ow_calc, @@ow_counted, @@ow_list_len]) {
+        for (src in inputs) {
+            ow_bytes(parse, src, "", 3)
+            let b10 = ow_bytes(parse, src, "", 10)
+            t |> equal(ow_bytes(parse, src, "", 20), b10, src)
+            t |> equal(b10, 0ul, src)
+        }
+    }
 }
