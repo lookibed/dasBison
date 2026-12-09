@@ -3669,6 +3669,18 @@ def test_counted_twin(t : T?) {
     t |> success(!(typeinfo has_field<counts>(make_al_reserved_stacks(0))), "the annotated function's context has no counts")
 }
 
+//! a module of a grammar whose function carries `hot_path`, over a hand lexer that allocates
+//! nothing, with an allocating `hot_path` control beside it
+let private HOT_MODULE = "options gen2\nrequire bison/bison_macro\nrequire strings\nrequire daslib/perf_lint\n\n//! a hand lexer's token: the fields the driver reads\nstruct HotToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer that allocates nothing per token\nstruct HotLexer \{\n    src : array<int>\n    pos : int\n    line : int\n    col : int\n    tok : HotToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct HotParser : ParserStatus \{\n    lexer : HotLexer\n\}\n\nenum HotTok \{\n    NUM = 256\n\}\n\n//! one token per call: a digit, or a byte of its own kind\ndef hot_scan(var lx : HotLexer) : bool \{\n    return false if (lx.pos >= length(lx.src))\n    let c = lx.src[lx.pos]\n    lx.tok = HotToken(kind = is_number(c) ? int(HotTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = HotTok, lexer = hot_scan), hot_path]\ndef hot_calc(var p : HotParser) : int \{\n    prec_left(\"+\")\n    prec_left(\"*\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"e '*' e\") <| $(a, b : int) => a * b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value\n\}\n\n//! the control: an allocation the lint must report\n[hot_path]\ndef hot_control(var a : array<int>) \{\n    a |> push(1)\n\}\n"
+
+[test(description = "the driver passes the hot-path lint: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
+def test_driver_hot_path_lint(t : T?) {
+    let none : array<VirtualFile>
+    let issues = compile_issues("hot_driver.das", HOT_MODULE, none, true)
+    t |> has_issue(issues, "hot_control")
+    t |> equal(count(issues, "31208"), 1, issues)
+}
+
 [test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
 def test_stacks_in_place(t : T?) {
     let driver = walk_driver(2, "uf_with")

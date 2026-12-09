@@ -116,6 +116,13 @@ start costs a fixed number of stores whatever the number of stacks, and a shift 
 and reads; `test_operation_counts` pins the slot counts and a warm parse's zero `stack_grows`
 (`ARCHITECTURE_STACKS.md#stack-tops`, `ARCHITECTURE_STACKS.md#value-slots`).
 
+**A diff that makes the perf lint report a finding in the generated driver of a `hot_path` grammar
+over a lexer and actions that allocate nothing is a defect, and a helper the driver calls on the
+per-token path must not carry `[cold_path]`** - the driver's per-token path allocates nothing and
+the lint is what says so, `[cold_path]` being only for the helpers a failing parse calls;
+`test_driver_hot_path_lint` holds the driver at zero findings beside a reported control
+(`ARCHITECTURE_STACKS.md#stack-tops`).
+
 **A reduce must move each value or token its action takes out of its slot and write its value in
 slot `depth` only after every read** - the left-hand side's slot is the right-hand side's first, so
 a write before the reads overwrites the first argument (`ARCHITECTURE_STACKS.md#value-slots`).

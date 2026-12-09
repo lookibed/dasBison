@@ -87,7 +87,7 @@ def bison_terminal(kind_terms : array<int>; kind : int) : int =>
 //! The expected terminals of a refused token, from the stack it was read on (`states[0 .. low)`
 //! and `saved[0 .. nsaved)`) and the emitted tables: `action`, `goto_nt`, the left-hand side and length per
 //! production, the table sizes.
-[arch(at="../ARCHITECTURE.md#driver")]
+[arch(at="../ARCHITECTURE.md#driver"), cold_path]
 def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
                    states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
     var inscope at_read : array<int>
@@ -117,6 +117,7 @@ def bison_cell_set(cells : array<int>) : table<int> {
 }
 
 //! The lexer refused its input: its error is the parser's.
+[cold_path]
 def bison_lexer_failed(var p : auto) {
     p.failed = true
     p.err = p.lexer.err
@@ -130,12 +131,14 @@ def bison_term_name(p : auto; names : array<string>; term : int) : string =>
 
 //! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
 //! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
+[cold_path]
 def bison_syntax_error(var p : auto; names : array<string>; term, eof : int;
                        expected : array<int>) {
     bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, term, expected))
 }
 
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
+[cold_path]
 def bison_default_text(p : auto; names : array<string>; term : int; expected : array<int>) : string {
     let want = join([for (x in expected); names[x]], ", ")
     return "unexpected {bison_term_name(p, names, term)}, expected one of: {want}"
@@ -143,6 +146,7 @@ def bison_default_text(p : auto; names : array<string>; term : int; expected : a
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
 //! lexer's position at the end of input: `p.err` is `file:line:col: text`.
+[cold_path]
 def bison_error_at(var p : auto; at_end : bool; line, col : int; text : string) {
     p.failed = true
     let at_token = line < 0
@@ -288,7 +292,7 @@ def bison`refuse(var p : auto; text : string; line, col : int) {
 
 //! A parse that reached its accept with `failed` set - written by hand, not by `bison_refuse` -
 //! fails at the end of input: the text written, else `an action marked the parse failed`.
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
 def bison_failed_at_accept(var p : auto) {
     let text = empty(p.err) ? "an action marked the parse failed" : p.err
     bison_error_at(p, true, -1, -1, text)
@@ -304,7 +308,7 @@ def bison_rhs_at(at : array<int2>; depth, nrhs, k : int; p : auto; held : bool) 
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.
-[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
 def bison_refused(var p : auto; at : array<int2>; depth, nrhs : int; held : bool) {
     if (p.line < 0) {
         let pos = bison_rhs_at(at, depth, nrhs, p.col, p, held)

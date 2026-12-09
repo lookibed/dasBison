@@ -18,7 +18,10 @@ the read-time top steps once per state it keeps. A write is a store; a slot past
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The entries above a top are stale and never read: every reader
+same context grows none. The helpers the driver calls only when a parse fails - the default error,
+its expected set, the error texts, an action's or the lexer's failure - are `[cold_path]` too, so a
+`hot_path` annotation on a `[bison]` function holds the lint to the per-token path, which writes and
+reads slots and allocates nothing. The entries above a top are stale and never read: every reader
 - the reduce's goto and values, the read-time stack (`states[0 .. low)`, `low` never above `sp`, and
 `saved[0 .. nsaved)`), the refusal's stack now (`states[0 .. sp)`) - stays below its top. The
 position of a reduced symbol is its right-hand side's first, already in the slot the reduce keeps,
