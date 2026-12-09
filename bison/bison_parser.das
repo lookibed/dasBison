@@ -91,7 +91,13 @@ def bison_terminal(kind_terms : array<int>; kind : int) : int =>
 [arch(at="../ARCHITECTURE.md#driver"), cold_path]
 def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
                    states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
-    var inscope at_read : array<int>
+    var inscope at_read <- bison_read_stack(states, low, saved, nsaved)
+    return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+}
+
+//! The state stack a token was read on: `states[0 .. low)`, then `saved[0 .. nsaved)` last kept first.
+def bison_read_stack(states : array<int>; low : int; saved : array<int>; nsaved : int) : array<int> {
+    var at_read : array<int>
     at_read |> reserve(low + nsaved)
     for (i in range(low)) {
         at_read |> push(states[i])
@@ -99,7 +105,7 @@ def bison_expected(action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
     for (k in range(nsaved)) {
         at_read |> push(saved[nsaved - 1 - k])
     }
-    return <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+    return <- at_read
 }
 
 //! The action of `state` on terminal `term` through the emitted tables: `lr_action`, the cell's
@@ -147,19 +153,22 @@ def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : s
 [cold_path]
 def bison_kind_name(kind : int) : string => "token kind {kind}"
 
-//! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
-//! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
-[cold_path]
-def bison_syntax_error(var p : auto; names, kind_names : array<string>; term, eof : int;
-                       expected : array<int>) {
-    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, kind_names, term, expected))
-}
-
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
 def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string {
-    let want = join([for (x in expected); names[x]], ", ")
-    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {want}"
+    var inscope wanted <- [for (x in expected); names[x]]
+    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {join(wanted, ", ")}"
+}
+
+//! The default message's text for `term`, its expected set read from the stack the token was read
+//! on (`bison_expected`) and freed here.
+[cold_path]
+def bison_default_text_at_read(p : auto; names, kind_names : array<string>; term : int;
+                               action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
+                               states : array<int>; low : int; saved : array<int>; nsaved : int) : string {
+    var inscope at_read <- bison_read_stack(states, low, saved, nsaved)
+    var inscope expected <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
+    return bison_default_text(p, names, kind_names, term, expected)
 }
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the

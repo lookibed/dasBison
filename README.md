@@ -103,7 +103,10 @@ def main() {
   tables with no refusal record and no hook call: a parser that reads one construct out of a longer
   stream ends each construct without refusing. The token stays in `p.lexer.tok` with `p.pending`
   set; with `counters` a parse that accepts so counts as `ends_before`. A state that then cannot take
-  the end of input fails the parse at the original token with the default message, hook or no hook.
+  the end of input fails the parse at the original token with the default message, hook or no hook:
+  `end_before` is a hook that answers `end_input` on `r.takes_end`, so a refusal after the
+  substitution is worded by the driver's default text at the original token and the hook is not
+  called; a hook that wants to word that refusal does not use `end_before`.
   Every other refusal is as without it.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver, and it writes them in place under one integer top; `stack_reserve = N` reserves them;

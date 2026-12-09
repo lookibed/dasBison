@@ -3041,6 +3041,38 @@ def ebe_old(var p : Parser) : string {
     root("S")
 }
 
+[test(description = "end_before = true: an empty rule reduced on the end of input that stands for a held token takes the lexer's position, past the held token, as after the hook's end_input answer")]
+def test_end_before_empty_rule_at(t : T?) {
+    t |> equal(eb_run(@@ebe_plain, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
+    t |> equal(eb_run(@@ebe_old, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
+}
+
+//! the heap bytes ten parses of `src` by `parse` leave behind, each parser deleted after its parse
+def leak_bytes(parse : function<(var p : Parser) : string>; src : string) : uint64 {
+    lz_mode = "takes"
+    let before = heap_bytes_allocated()
+    for (_ in range(10)) {
+        var q : Parser
+        parser_open(q, src, "calc.txt")
+        invoke(parse, q)
+        unsafe {
+            delete q
+        }
+    }
+    return heap_bytes_allocated() - before
+}
+
+[test(description = "a refusal worded by the default message frees its expected set: ten refused parses - without a hook, on the hook path, after end_before took the end of input, and at a top the read-time stack's end does not reach - leave the heap as ten accepted parses of the same grammar do, the lexer's share alone")]
+def test_refusal_frees_expected(t : T?) {
+    let cases <- [(@@eb_counted, "1 + * 3", "1 + 2"), (@@lz_narrow, "1 + * 3", "1 + 2"), (@@ebm_plain, "a c w", "a c b"),
+                  (@@ebr_plain, "a y", "a x")]
+    for (c in cases) {
+        leak_bytes(c._0, c._1)
+        leak_bytes(c._0, c._2)
+        t |> equal(leak_bytes(c._0, c._1), leak_bytes(c._0, c._2), c._1)
+    }
+}
+
 //! the heap blocks and strings `calc_lex` allocates scanning `src` to its end
 def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
     var lx : FlexLexer
@@ -3260,7 +3292,9 @@ def test_unit_reduce_free(t : T?) {
 def uh_free(var p : Parser) : int {
     rule("top", "wrap") <| $(var l : array<int>) : int {
         bison_refuse(p, "empty", 1) if (length(l) > 3 && l[3] == 0)
-        return length(l) * 100 + l[length(l) - 1]
+        let v = length(l) * 100 + l[length(l) - 1]
+        delete l
+        return v
     }
     rule("wrap", "list")
     rule("wrap", "'(' wrap ')'") <| $(var l : array<int>) : array<int> {
@@ -3280,7 +3314,9 @@ def uh_free(var p : Parser) : int {
 def uh_moved(var p : Parser) : int {
     rule("top", "wrap") <| $(var l : array<int>) : int {
         bison_refuse(p, "empty", 1) if (length(l) > 3 && l[3] == 0)
-        return length(l) * 100 + l[length(l) - 1]
+        let v = length(l) * 100 + l[length(l) - 1]
+        delete l
+        return v
     }
     rule("wrap", "list") <| $(var l : array<int>) : array<int> {
         return <- l
@@ -3302,13 +3338,18 @@ def uh_run(parse : function<(var p : Parser) : int>; src : string) : string {
     var p : Parser
     parser_open(p, src, "calc.txt")
     let v = invoke(parse, p)
-    return p.failed ? p.err : "{v}"
+    let out = p.failed ? p.err : "{v}"
+    unsafe {
+        delete p
+    }
+    return out
 }
 
 //! the heap bytes one round of `uh_run` over `inputs` adds, and its answers
 def uh_round(parse : function<(var p : Parser) : int>; inputs : array<string>) : tuple<bytes : uint64; got : string> {
     let before = heap_bytes_allocated()
-    let got = join([for (src in inputs); uh_run(parse, src)], "; ")
+    var inscope answers <- [for (src in inputs); uh_run(parse, src)]
+    let got = join(answers, "; ")
     return (bytes = heap_bytes_allocated() - before, got = got)
 }
 
@@ -4092,12 +4133,6 @@ def test_parse_at_module_start(t : T?) {
     let none : array<VirtualFile>
     t |> equal(start_issues("init_gmod.das", INIT_GMOD, none), "")
     t |> equal(start_issues("init_user.das", INIT_USER, [(name = "init_gmod.das", text = INIT_GMOD)]), "")
-}
-
-[test(description = "end_before = true: an empty rule reduced on the end of input that stands for a held token takes the lexer's position, past the held token, as after the hook's end_input answer")]
-def test_end_before_empty_rule_at(t : T?) {
-    t |> equal(eb_run(@@ebe_plain, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
-    t |> equal(eb_run(@@ebe_old, "takes", "a  b"), "calc.txt:1:5: empty false b | ")
 }
 
 var private cn_inner : AlParser

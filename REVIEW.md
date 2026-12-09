@@ -122,6 +122,10 @@ module that requires it may parse before any `[init]` runs; a generated global i
 own initializer, or, when its initializer would be an initialization loop (the reduce table), filled
 at a parse's start while empty (`ARCHITECTURE_MACRO.md#macro-driver`, `test_parse_at_module_start`).
 
+**A diff that makes the generated driver, or a helper it calls, pass an array a call returns
+straight into another call's argument list is a defect** - daslang frees no such temporary, so
+every refusal would leak it (`ARCHITECTURE_ERRORS.md#macro-errors`, `test_refusal_frees_expected`).
+
 **A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
 same function over the same context - a parse started inside an action over its outer parse's
 context, which runs on a fresh context of its own, excepted - or lets a parse read a slot an

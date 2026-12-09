@@ -19,7 +19,10 @@ reads `token kind N`, a name the macro emits once per kind of the token enum (`b
 naming a refused token builds no string. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
 chain from the state stack the refused token was read on ends in a shift or accept for - the
 driver keeps the read-time states its reduces remove - computed by `bison_expected` from the
-emitted tables, so it is exact and in terminal order. An `on_error` hook (`#error-hook`) words the
+emitted tables, so it is exact and in terminal order. daslang frees no array a call returns into
+another call's argument list, so the default message's helper, `bison_default_text_at_read`,
+holds the read-time stack and the expected set in `inscope` locals of its own, and a refused parse
+leaves the heap as an accepted one does (`test_refusal_frees_expected`). An `on_error` hook (`#error-hook`) words the
 refusal instead, and may move it. A lexer error is the parser's
 error as the lexer worded it. A grammar error - an unknown name, a bad right-hand side, an action
 whose arguments do not match its values - fails the compile at the rule's line; a grammar that
@@ -123,7 +126,7 @@ so most, consistent and accepting agree. An end-of-input substitution that reach
 instead of calling the lexer, which is how a parser reading one construct out of a longer stream
 reads the next; a caller that takes the token itself clears `pending` first.
 
-Without the argument the refusal is the one call of `bison_syntax_error`: the hook adds
+Without the argument the refusal is the one call of `bison_error_at` with `bison_default_text_at_read`: the hook adds
 nothing to the driver, and with it nothing outside the refusal's branch.
 
 ## A parse that ends before a token {#end-before}
@@ -138,7 +141,10 @@ token in `p.lexer.tok`, unread past, where the caller finds where the construct 
 that then cannot take the end of input fails the parse with the default message at the original
 token - its kind restored, its position, the expected set of the stack it was read on - with a hook
 and without one, as an `end_input` answer the state does not act on fails it
-(`test_end_before_refused_after_end`). The same message ends a parse whose read-time stack takes
+(`test_end_before_refused_after_end`). `end_before` is a hook that answers `end_input` on
+`takes_end`: a refusal after the substitution is worded by the driver's default text at the
+original token and the hook is not called; a hook that wants to word that refusal does not use
+`end_before`. The same message ends a parse whose read-time stack takes
 the end of input but whose current top, reached by the default reductions the token triggered,
 does not (`test_end_before_refused_at_top`). No refusal record is built, the hook is not called
 and no name is looked up: input that parses refuses nothing. With `counters`, `ends_before` counts

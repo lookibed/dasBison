@@ -51,7 +51,7 @@ and fails the compile at the function when a field of the token does not copy or
 inference unchecked, which reports the builtin error at the driver.
 The `%bison~` reader writes `var p : Parser` (`#reader`), so another lexer drives a grammar
 through `[bison]` only. The two helpers that read the
-parser, `bison_lexer_failed` and `bison_syntax_error`, are generic in it. There is no interface
+parser, `bison_lexer_failed`, `bison_error_at` and `bison_default_text_at_read`, are generic in it. There is no interface
 class: one would put a virtual call per token on the driver's path and a conversion of every token
 into the interface's type. For `Parser` the driver compiles to the interpreter nodes the
 `FlexLexer`-typed driver did - the same node per statement, the two error helpers called as their

@@ -1157,10 +1157,9 @@ def private make_restore(spec : BisonSpec; t : LalrTables; g_names : string) : a
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
             bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
-                           bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`orig,
-                                              bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                             $v(t.nterms), $v(t.nrules),
-                                                             bison`states, bison`low, bison`saved, bison`nsaved)))
+                           bison_default_text_at_read($i(p), $i(g_names), $i(g_kind_names), bison`orig,
+                                                      $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                                      bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
             return <- bison`none
         }
@@ -1185,10 +1184,10 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     if (empty(spec.on_error)) {
         return <- qmacro_block_to_array() {
             $b(restore)
-            bison_syntax_error($i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof),
-                               bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                              $v(t.nterms), $v(t.nrules),
-                                              bison`states, bison`low, bison`saved, bison`nsaved))
+            bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
+                           bison_default_text_at_read($i(p), $i(g_names), $i(g_kind_names), bison`term,
+                                                      $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                                      bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
             return <- bison`none
         }
@@ -1219,10 +1218,9 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
             continue
         }
         if (empty(bison`ans.text)) {
-            bison`ans.text = bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`term,
-                                                bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
-                                                               $v(t.nterms), $v(t.nrules),
-                                                               bison`states, bison`low, bison`saved, bison`nsaved))
+            bison`ans.text = bison_default_text_at_read($i(p), $i(g_names), $i(g_kind_names), bison`term,
+                                                        $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                                        bison`states, bison`low, bison`saved, bison`nsaved)
         }
         bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text)
         $b(release)
@@ -1263,9 +1261,10 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
                 continue
             }
             $b(refuse)
-            bison_syntax_error($i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof),
-                               bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
-                                              bison`states, bison`low, bison`saved, bison`nsaved))
+            bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
+                           bison_default_text_at_read($i(p), $i(g_names), $i(g_kind_names), bison`term,
+                                                      $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules),
+                                                      bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
             return <- bison`none
         }
