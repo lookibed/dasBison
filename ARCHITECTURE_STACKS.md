@@ -15,9 +15,10 @@ reduce of `n` symbols writes the goto state, its value and, for an empty right-h
 position in slot `sp - n` and sets `sp` to the slot above it. The read-time states (`saved`, with
 positions `saved_at`) run under their own count, `nsaved`, which a read sets to 0 and a reduce below
 the read-time top steps once per state it keeps. A write is a store; a slot past the stack's length
-grows the stack first through `bison_grow`, the one `[cold_path]` call - to twice its length, so a
-deeper parse grows each stack a logarithmic number of times and a parse no deeper than an earlier
-one over the same context grows none. The entries above a top are stale and never read: every reader
+grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
+slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
+for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
+same context grows none. The entries above a top are stale and never read: every reader
 - the reduce's goto and values, the read-time stack (`states[0 .. low)`, `low` never above `sp`, and
 `saved[0 .. nsaved)`), the refusal's stack now (`states[0 .. sp)`) - stays below its top. The
 position of a reduced symbol is its right-hand side's first, already in the slot the reduce keeps,
@@ -72,9 +73,11 @@ called on `default<P>`, so each field has the type the action returns, with no b
 runs before inference, so it cannot tell two classes of one type apart and gives each its own field.
 The macro emits `<func>_with(var p : P; var bison`s : <func>`Stacks)`, the driver, and makes the
 annotated `<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays
-one function. `make_<func>_stacks(n)` makes a context with every stack sized to `n` slots. With an
-`on_error` hook the context also holds the refusal record the hook is handed (`bison`refusal`,
-`ARCHITECTURE_ERRORS.md#error-hook`), never sized: each refusal rewrites every field.
+one function. `make_<func>_stacks(n)` makes a context with every stack reserved to `n` entries: the
+length stays 0, and the first writes grow each stack to its capacity without allocating
+(`#stack-tops`). With an `on_error` hook the context also holds the refusal record the hook is
+handed (`bison`refusal`, `ARCHITECTURE_ERRORS.md#error-hook`), never reserved: each refusal
+rewrites every field.
 
 The driver works on the context where it is: it takes it by reference, names the stacks it uses as
 local references to its fields (`make_stacks`), and starts a parse by writing the start state in
@@ -87,9 +90,9 @@ allocates 0 heap blocks; a deeper input grows the stacks once, then 0 again; a f
 by a good one gives the good one's value and 0 blocks.
 
 `[bison(stack_reserve = N)]` initializes the global context with `make_<func>_stacks(N)`, so the
-sizing happens when the program's context starts and the FIRST one-argument parse no deeper than
-`N` allocates nothing in the driver either; without it the global starts empty. A caller that holds
-its own context sizes it when it makes it, and pays the memory only where it holds one
+reservation happens when the program's context starts and the FIRST one-argument parse no deeper
+than `N` allocates nothing in the driver either; without it the global starts empty. A caller that
+holds its own context reserves it when it makes it, and pays the memory only where it holds one
 (`test_parse_context`).
 
 A parse marks its context in use at its start and releases the mark before every return (accept, a
@@ -98,9 +101,11 @@ of a running parse over the same context finds the mark set, leaves the context 
 fresh context of its own, a local of its `<func>_with` call, which it grows on every call and drops
 when it returns; the outer parse's stacks are untouched, and they are the ones the context keeps
 (`test_reentrant_parse`). A nested parse over a context of its own allocates nothing after its
-warm-up. A parse that panics out of an action leaves the mark set, so every later parse over that
-context runs on a fresh one; a program that recovers from such a panic and parses again makes a new
-context. The global context is the program context's, so two contexts never share it. Actions are
+warm-up. A parse that panics out of an action leaves the mark set: daslang runs neither a
+`finally` nor a scope's end on a panic, and a `recover` in the driver cannot raise the caught panic
+again with its text. Every later parse over that context is then right but runs on a fresh one; a
+caller that recovers from the panic calls `release_<func>_stacks(ctx)` - `<func>_release()` for the
+global context - and the next parse reuses the stacks (`test_panic_in_action`). The global context is the program context's, so two contexts never share it. Actions are
 not handed it; the `on_error` hook is handed its refusal record, the context's own, which the next
 refusal over the context rewrites, so a hook copies what it keeps past its return
 (`ARCHITECTURE_ERRORS.md#error-hook`).

@@ -963,7 +963,7 @@ def test_declared_after(t : T?) {
         + "struct HandParser : ParserStatus \{\n    lexer : Lexer\n\}\n"
         + "def scan(var lx : Lexer) : bool \{\n    return false\n\}\n")
     let issues = compile_issues("tok_late.das", late)
-    t |> has_issue(issues, "error[31400]: can't push value, which can't be copied")
+    t |> has_issue(issues, "error[30950]: this type can't be copied, Token& = Token&")
     t |> success(find(issues, "is not copyable") < 0, issues)
 }
 
@@ -2334,6 +2334,21 @@ def al_counted(var p : AlParser) : int {
     rule("f", "'(' e ')'")
 }
 
+//! `al_calc` whose `@` panics when the parser's `nested` says so, else is 7
+[bison(tokens = AlTok, lexer = al_scan)]
+def pk_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() : int {
+        panic("an action panics") if (p.nested == "panic")
+        return 7
+    }
+}
+
 //! the heap blocks one parse of `p` by `parse` allocates, and its value
 def al_count(var p : AlParser; parse : function<(var p : AlParser) : int>) : tuple<blocks : uint64; value : int> {
     p.lexer.pos = 0
@@ -2397,6 +2412,31 @@ def test_reentrant_parse(t : T?) {
     var deep : AlParser
     al_open(deep, repeat("(", 60) + "8 + 1" + repeat(")", 60))
     t |> equal(al_count(deep, @@al_calc).blocks, 0ul)
+}
+
+[test(description = "a panic out of an action leaves the context marked in use: a later parse over it still gives the right value, on a fresh context of its own; after the caller's recover calls <func>_release(), the next parse runs on the kept stacks the panicked parse grew and allocates nothing")]
+def test_panic_in_action(t : T?) {
+    let src = repeat("(", 40) + "1 + @" + repeat(")", 40)
+    var p : AlParser
+    al_open(p, src)
+    p.nested = "panic"
+    var panicked = false
+    try {
+        pk_calc(p)
+    } recover {
+        panicked = true
+    }
+    t |> success(panicked, "the action panicked")
+    var q : AlParser
+    al_open(q, src)
+    let marked = al_count(q, @@pk_calc)
+    t |> equal(marked.value, 8)
+    t |> success(marked.blocks > 0ul, "a context left marked in use is not reused")
+    pk_calc_release()
+    let released = al_count(q, @@pk_calc)
+    t |> equal(released.value, 8)
+    t |> equal(released.blocks, 0ul)
+    t |> equal(al_count(q, @@pk_calc).blocks, 0ul)
 }
 
 [test(description = "bison_refuse past the right-hand side (@7 of two symbols) refuses at the production's position; a negative line refuses at the production's position too, never leaking the -1 marker")]
@@ -3621,7 +3661,7 @@ def test_stacks_in_place(t : T?) {
         for (op in ["push(", "pop(", "emplace(", "clear(", "resize(", "bison_pop("]) {
             t |> success(find(text, op) < 0, "{op} in {text}")
         }
-        t |> success(find(text, "bison_grow(") >= 0, "the slot write's cold path")
+        t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
     }
     t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
     t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")

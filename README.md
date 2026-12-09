@@ -95,8 +95,9 @@ def main() {
   is warm; a refusal deeper than earlier ones, or of a token kind the grammar does not know (its name
   is built), allocates. A hook copies what it keeps past its return.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
-  the driver, and it writes them in place under one integer top; `stack_reserve = N` sizes them;
-  `func_with(p, make_func_stacks(N))` uses your own.
+  the driver, and it writes them in place under one integer top; `stack_reserve = N` reserves them;
+  `func_with(p, make_func_stacks(N))` uses your own. After a panic out of an action, call
+  `func_release()` (or `release_func_stacks(ctx)`) in your `recover` so the next parse reuses them.
 - `counters = true` counts the driver's operations - loop turns, table reads, shifts, reductions,
   stack slot reads and writes, stack growth, refusals - into `ctx.counts[int(BisonCount.<name>)]` of the parse context,
   for a test that pins the work per token; without it the driver has no counting code.

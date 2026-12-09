@@ -47,7 +47,7 @@ struct private BisonSpec {
     refuses : bool                  //!< some action calls `bison_refuse`
     positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
-    stack_reserve : int             //!< the length every stack is sized to when the context is made, 0 when not asked
+    stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
     counters : bool                 //!< `counters = true`: the driver adds up `BisonCount` in its context's `counts`
 }
 
@@ -65,12 +65,15 @@ def private tick(spec : BisonSpec; c : BisonCount) : array<ExpressionPtr> {
 
 //! the write of `value` into slot `index` of the kept stack `stack`, in place; a slot past the
 //! stack's length grows it first, the cold path (`bison_grow`). With `move` the value is moved in.
+//! Slot 0, a parse's start, is past the length only of an empty stack.
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private slot_write(spec : BisonSpec; stack : string; index, value : ExpressionPtr; move : bool) : array<ExpressionPtr> {
     var grows <- tick(spec, BisonCount.stack_grows)
+    let first = index is ExprConstInt && (index as ExprConstInt).value == 0
+    var past = first ? qmacro(empty($i(stack))) : qmacro($e(index) >= length($i(stack)))
     if (move) {
         return <- qmacro_block_to_array() {
-            if ($e(index) >= length($i(stack))) {
+            if ($e(past)) {
                 $b(grows)
                 bison_grow($i(stack), $e(index))
             }
@@ -78,7 +81,7 @@ def private slot_write(spec : BisonSpec; stack : string; index, value : Expressi
         }
     }
     return <- qmacro_block_to_array() {
-        if ($e(index) >= length($i(stack))) {
+        if ($e(past)) {
             $b(grows)
             bison_grow($i(stack), $e(index))
         }
@@ -515,8 +518,9 @@ def private stack_type(spec : BisonSpec; vals : BisonValues; parser_type : TypeD
 }
 
 //! the parse context: the public struct `<func>`Stacks` with a field per kept stack and the in-use
-//! mark, `make_<func>_stacks(reserve)` that sizes each stack, and the private global the one-argument
-//! parse uses, sized to `stack_reserve` when the context starts
+//! mark, `make_<func>_stacks(reserve)` that reserves each stack, `release_<func>_stacks(ctx)` and
+//! `<func>_release()` that clear the mark a panic out of an action left set, and the private global
+//! the one-argument parse uses, reserved to `stack_reserve` when the context starts
 [arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
 def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type : TypeDeclPtr; at : LineInfo;
                               var errors : das_string) : bool {
@@ -535,7 +539,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
     for (name in spec.stacks) {
         continue if (name == "bison`refusal")
         reserves |> push <| qmacro_expr() {
-            bison`s.$f(name) |> resize(bison`reserve)
+            bison`s.$f(name) |> reserve(bison`reserve)
         }
     }
     let maker = "make_{spec.func_name}_stacks"
@@ -556,7 +560,32 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
         errors := "can't add the global {context_global(spec)}"
         return false
     }
-    return add_counts_reader(spec, at, errors)
+    return add_release(spec, sttype, at, errors) && add_counts_reader(spec, at, errors)
+}
+
+//! `release_<func>_stacks(ctx)` and `<func>_release()`: the in-use mark of a context, or of the
+//! global one, cleared - what a caller that recovers from a panic out of an action calls before it
+//! parses over that context again
+[arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
+def private add_release(spec : BisonSpec; sttype : TypeDeclPtr; at : LineInfo; var errors : das_string) : bool {
+    let releaser = "release_{spec.func_name}_stacks"
+    var fn = qmacro_function(releaser) $(var bison`ctx : $t(sttype)) {
+        bison`ctx.bison`busy = false
+    }
+    let global_releaser = "{spec.func_name}_release"
+    let g = context_global(spec)
+    var gfn = qmacro_function(global_releaser) $() {
+        $i(g).bison`busy = false
+    }
+    fn.flags.generated = true
+    fn.body |> force_at(at)
+    gfn.flags.generated = true
+    gfn.body |> force_at(at)
+    if (!(compiling_module() |> add_function(fn)) || !(compiling_module() |> add_function(gfn))) {
+        errors := "can't add {releaser} or {global_releaser}"
+        return false
+    }
+    return true
 }
 
 //! with `counters = true`, the public `<func>_counts()`: the counts of the global context the

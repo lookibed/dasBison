@@ -70,12 +70,14 @@ enum BisonCount {
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
 typedef BisonCounts = int64[20]
 
-//! A slot write's cold path: `stack` grown so slot `i` exists, to twice its length at least. The
-//! driver writes a stack's slot in place and calls this only when the slot is past the length.
+//! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
+//! within it, which allocates nothing, else to twice its length at least. The driver writes a
+//! stack's slot in place and calls this only when the slot is past the length.
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops"), cold_path]
 def bison_grow(var stack : array<auto>; i : int) {
+    let cap = capacity(stack)
     let twice = 2 * length(stack)
-    stack |> resize(i < twice ? twice : i + 1)
+    stack |> resize(i < cap ? cap : (i < twice ? twice : i + 1))
 }
 
 //! The terminal of token kind `kind` through the kind map, -2 for a kind the grammar does not know.
