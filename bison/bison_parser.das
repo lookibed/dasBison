@@ -125,23 +125,33 @@ def bison_lexer_failed(var p : auto) {
     p.col = p.lexer.col
 }
 
-//! The grammar's name of terminal `term`: `token kind N` for -2, a kind the grammar does not know.
-def bison_term_name(p : auto; names : array<string>; term : int) : string =>
-    term >= 0 ? names[term] : "token kind {p.lexer.tok.kind}"
+//! The grammar's name of terminal `term`: `token kind N` for -2, a kind the grammar does not know -
+//! read from `kind_names`, the names the macro emits once per kind, so a refusal builds no string;
+//! built only for a kind past them.
+[arch(at="../ARCHITECTURE_ERRORS.md#macro-errors")]
+def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : string {
+    return names[term] if (term >= 0)
+    let kind = p.lexer.tok.kind
+    return kind >= 0 && kind < length(kind_names) ? kind_names[kind] : bison_kind_name(kind)
+}
+
+//! The name of a token kind the grammar does not know: `token kind N`.
+[cold_path]
+def bison_kind_name(kind : int) : string => "token kind {kind}"
 
 //! The parser refused terminal `term` (`eof` at the end of input, -2 for a kind the grammar does
 //! not know): `file:line:col: unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
-def bison_syntax_error(var p : auto; names : array<string>; term, eof : int;
+def bison_syntax_error(var p : auto; names, kind_names : array<string>; term, eof : int;
                        expected : array<int>) {
-    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, term, expected))
+    bison_error_at(p, term == eof, -1, -1, bison_default_text(p, names, kind_names, term, expected))
 }
 
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
-def bison_default_text(p : auto; names : array<string>; term : int; expected : array<int>) : string {
+def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string {
     let want = join([for (x in expected); names[x]], ", ")
-    return "unexpected {bison_term_name(p, names, term)}, expected one of: {want}"
+    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {want}"
 }
 
 //! The parse failed with `text` at `line`:`col`, or with `line` -1 at the refused token - the
@@ -195,13 +205,13 @@ struct BisonAnswer {
 //! stack now is `states[0 .. top)`; of the expected set it holds only whether the end of input is in
 //! it, false at a refusal of the reduce bound, which takes no substitution. Its arrays keep their capacity from one refusal to the next and `names` is copied once.
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
-def bison_refusal(var r : BisonRefusal; p : auto; names : array<string>; term, eof : int; bound : bool;
+def bison_refusal(var r : BisonRefusal; p : auto; names, kind_names : array<string>; term, eof : int; bound : bool;
                   states : array<int>; top, low : int; saved : array<int>; nsaved : int;
                   action, goto_nt, lhs, len : array<int>; nterms, nrules : int) {
     let at_end = term == eof
     r.term = term
     r.eof = eof
-    r.name = bison_term_name(p, names, term)
+    r.name = bison_term_name(p, names, kind_names, term)
     r.line = at_end ? p.lexer.line : p.lexer.tok.line
     r.col = at_end ? p.lexer.col : p.lexer.tok.col
     r.bound = bound

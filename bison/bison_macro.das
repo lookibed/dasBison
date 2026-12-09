@@ -50,6 +50,7 @@ struct private BisonSpec {
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
     counters : bool                 //!< `counters = true`: the driver adds up `BisonCount` in its context's `counts`
+    kind_count : int                //!< one past the largest kind of the token enum
 }
 
 //! with `counters = true`, the statement that adds one to counter `c` of the parse context; none
@@ -1125,10 +1126,11 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
     let g_len = "{f}`bison`len"
     let g_defred = "{f}`bison`defred"
     let g_no_default = "{f}`bison`no_default"
+    let g_kind_names = "{f}`bison`kind_names"
     var release <- make_release()
     if (empty(spec.on_error)) {
         return <- qmacro_block_to_array() {
-            bison_syntax_error($i(p), $i(g_names), bison`term, $v(t.eof),
+            bison_syntax_error($i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof),
                                bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
                                               $v(t.nterms), $v(t.nrules),
                                               bison`states, bison`low, bison`saved, bison`nsaved))
@@ -1142,7 +1144,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
             bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
-                           bison_default_text($i(p), $i(g_names), bison`orig,
+                           bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`orig,
                                               bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
                                                              $v(t.nterms), $v(t.nrules),
                                                              bison`states, bison`low, bison`saved, bison`nsaved)))
@@ -1150,7 +1152,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
             return <- bison`none
         }
         let bison`bound = bison`act != 0
-        bison_refusal(bison`refusal, $i(p), $i(g_names), bison`term, $v(t.eof), bison`bound,
+        bison_refusal(bison`refusal, $i(p), $i(g_names), $i(g_kind_names), bison`term, $v(t.eof), bison`bound,
                       bison`states, bison`sp, bison`low, bison`saved, bison`nsaved,
                       $i(g_action), $i(g_goto), $i(g_lhs), $i(g_len), $v(t.nterms), $v(t.nrules))
         $b(read_at)
@@ -1171,7 +1173,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
             continue
         }
         if (empty(bison`ans.text)) {
-            bison`ans.text = bison_default_text($i(p), $i(g_names), bison`term,
+            bison`ans.text = bison_default_text($i(p), $i(g_names), $i(g_kind_names), bison`term,
                                                 bison_expected($i(g_action), $i(g_goto), $i(g_lhs), $i(g_len),
                                                                $v(t.nterms), $v(t.nrules),
                                                                bison`states, bison`low, bison`saved, bison`nsaved))
@@ -1668,6 +1670,15 @@ def private check_conflicts(name : string; report : PrecReport; expected, expect
 //! the largest token kind a grammar may use: the kind map is an array indexed by kind
 let private BISON_MAX_KIND = 65535
 
+//! one past the largest kind of the token enum the kind names cover, at most `BISON_MAX_KIND` + 1
+def private enum_kind_count(by_name : table<string; int>) : int {
+    var count = 0
+    for (v in values(by_name)) {
+        count = v < count || v > BISON_MAX_KIND ? count : v + 1
+    }
+    return count
+}
+
 //! the private globals the driver reads: the tables, the kind map, the terminal names, and the
 //! left-hand side and length of every table production
 def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : LineInfo;
@@ -1697,6 +1708,8 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     }
     var names := t.term_names
     names[t.eof] = "end of input"
+    let nkinds = spec.kind_count > max_kind ? spec.kind_count : max_kind + 1
+    var kind_names <- [for (k in range(nkinds)); "token kind {k}"]
     let cols <- prod_columns(t)
     let no_default <- [for (c in keys(t.no_default)); c]
     return false if (!add_state_items(spec, t, at, errors))
@@ -1704,6 +1717,7 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
         && table_global("{f}`bison`goto", t.goto_nt, at, errors)
         && table_global("{f}`bison`kind_terms", kind_terms, at, errors)
         && table_global("{f}`bison`names", names, at, errors)
+        && table_global("{f}`bison`kind_names", kind_names, at, errors)
         && table_global("{f}`bison`lhs", cols.lhs, at, errors)
         && table_global("{f}`bison`len", cols.len, at, errors)
         && table_global("{f}`bison`defred", t.defred, at, errors)
@@ -1805,6 +1819,7 @@ class BisonMacro : AstFunctionAnnotation {
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
         spec.positions = spec.refuses || ba.positions
+        spec.kind_count = enum_kind_count(tk.by_name)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
         var inscope text_rules <- [for (r in spec.rules); TextRule(lhs = r.lhs, rhs = r.rhs)]
         var g <- grammar_from_text(text_rules, spec.precs, spec.root, tk.by_name)

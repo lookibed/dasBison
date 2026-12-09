@@ -92,8 +92,9 @@ def main() {
   end of input in place of the token - the parse then accepts what it read and leaves the token in
   `p.lexer.tok`, `p.pending` for the next parse - or another kind for it. Not called for a lexer error or an action's refusal.
   `r` is the parse context's record, rewritten at each refusal - without allocating once the context
-  is warm; a refusal deeper than earlier ones, or of a token kind the grammar does not know (its name
-  is built), allocates. A hook copies what it keeps past its return.
+  is warm; a refusal deeper than earlier ones allocates. A token kind the grammar does not know is
+  named from names emitted once per kind, so naming it builds no string. A hook copies what it keeps
+  past its return.
 - The driver's stacks outlive a parse, so a parse no deeper than one before allocates nothing in
   the driver, and it writes them in place under one integer top; `stack_reserve = N` reserves them;
   `func_with(p, make_func_stacks(N))` uses your own. After a panic out of an action, call

@@ -2746,6 +2746,44 @@ def test_on_error_takes_end(t : T?) {
     }
 }
 
+//! the heap blocks and strings `calc_lex` allocates scanning `src` to its end
+def calc_lex_allocs(src : string) : tuple<blocks : uint64; strings : uint64> {
+    var lx : FlexLexer
+    flex_open(lx, src, "calc.txt")
+    let blocks = heap_allocation_count()
+    let strings = string_heap_allocation_count()
+    while (calc_lex(lx)) {
+        pass
+    }
+    return (blocks = heap_allocation_count() - blocks, strings = string_heap_allocation_count() - strings)
+}
+
+[test(description = "a refusal names a kind the grammar does not know from the names emitted once per kind: on a warm context a parse whose refusal record names the unknown ')' builds the strings of the same parse without it, the actions' own, and the default message's text reads token kind N")]
+def test_refusal_builds_no_name(t : T?) {
+    lz_mode = "takes"
+    let refused = lz_blocks_strings(@@lz_narrow, "1 + 2 ) 3")
+    let whole = lz_blocks_strings(@@lz_narrow, "1 + 2")
+    t |> equal(refused.what, "(1+2)")
+    t |> equal(refused.strings, whole.strings + calc_lex_allocs(")").strings)
+    lz_mode = "check"
+    var q : Parser
+    parser_open(q, "1 ) 3", "calc.txt")
+    lz_narrow(q)
+    t |> equal(q.err, "calc.txt:1:3: unexpected token kind 41, expected one of: '+', '*', end of input")
+}
+
+//! the strings the second of two parses of `src` by `parse` allocates, with the hook in its current mode
+def lz_blocks_strings(parse : function<(var p : Parser) : string>; src : string) : tuple<strings : uint64; what : string> {
+    var p1 : Parser
+    parser_open(p1, src, "calc.txt")
+    invoke(parse, p1)
+    var p : Parser
+    parser_open(p, src, "calc.txt")
+    let strings = string_heap_allocation_count()
+    let v = invoke(parse, p)
+    return (strings = string_heap_allocation_count() - strings, what = p.failed ? p.err : v)
+}
+
 [test(description = "on_error: the driver builds the expected set only when the hook asks for it - a parse ended by an end-of-input substitution allocates as many heap blocks with 52 more terminals as without them when the hook reads only takes_end, while a hook that reads the set allocates more with them, a stack copy per terminal")]
 def test_on_error_expected_lazy(t : T?) {
     let narrow = lz_blocks(@@lz_narrow, "takes", "1 + 2 ) 3")

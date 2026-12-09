@@ -15,7 +15,8 @@ input), the function returns a default-initialized value of its result type, and
 
 with `file:` left out when the lexer has no file name. `TOKEN` and the expected names are the
 grammar's: an enum member's name, a quoted character as written, `end of input`; an unknown kind
-reads `token kind N`. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
+reads `token kind N`, a name the macro emits once per kind of the token enum (`bison`kind_names`), so
+naming a refused token builds no string. The expected set is `lr_parse`'s (`ARCHITECTURE.md#driver`): every terminal some reduce
 chain from the state stack the refused token was read on ends in a shift or accept for - the
 driver keeps the read-time states its reduces remove - computed by `bison_expected` from the
 emitted tables, so it is exact and in terminal order. An `on_error` hook (`#error-hook`) words the

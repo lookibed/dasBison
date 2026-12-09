@@ -103,6 +103,10 @@ of one without `on_error` or `positions = true`, emit code for the feature it la
 each costs nothing where unused (`ARCHITECTURE_ERRORS.md#action-refusal`,
 `ARCHITECTURE_ERRORS.md#error-hook`, `ARCHITECTURE_ERRORS.md#stack-positions`).
 
+**A diff that makes a refusal build a string the hook did not ask for - a token's name included - is
+a defect**: a refusal's names are emitted once per grammar (`ARCHITECTURE_ERRORS.md#macro-errors`,
+`test_refusal_builds_no_name`).
+
 **A diff that makes the `[bison]` driver allocate on a parse no deeper than an earlier parse of the
 same function over the same context - a parse started inside an action over its outer parse's
 context, which runs on a fresh context of its own, excepted - or lets a parse read a slot an
