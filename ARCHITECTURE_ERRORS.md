@@ -155,11 +155,17 @@ either it keeps none and its driver is the one without the feature. A shift writ
 position in its slot; a reduce replaces the right-hand side's positions with the production's (its first
 symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is already in the slot
 the left-hand side takes, so only an empty right-hand side writes one
-(`ARCHITECTURE_STACKS.md#stack-tops`). Like the states, the positions the
-reduces after a read remove below the read-time top are kept, and dropped
-when a new token is held, so the stack the token was read on is whole at a refusal under every
-default-reduction mode: under `most` a construct's opener reduced away by the defaults the token
-triggered still has its position. The hot loop gains a store per shift, and per reduce the keep's comparison.
+(`ARCHITECTURE_STACKS.md#stack-tops`). An action's refusal reads this stack as it stands.
+
+The read-time positions are the hook's alone, so the driver keeps them only for an `on_error` hook
+that reads them: with the position stack and a hook, unless `positions = false` says the hook reads
+no position. Like the states, the positions the reduces after a read remove below the read-time
+top are then kept (`saved_at`), and dropped when a new token is held, so the stack the token was
+read on is whole at a refusal under every default-reduction mode: under `most` a construct's opener
+reduced away by the defaults the token triggered still has its position. A grammar without a hook,
+or whose hook reads none, keeps no read-time position and writes none per reduce; its hook gets an
+empty `read_positions` (`test_positions_only_where_read`). The hot loop gains a store per shift,
+and with read-time positions a store per kept state.
 
 `BisonRefusal.read_positions` (`bison_refusal_at`) lies beside `read_states`: entry `i` is the
 position of the symbol the state `read_states[i]` was entered on. `bison_position_at(r, d)` reads

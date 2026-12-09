@@ -1914,7 +1914,7 @@ var private oe_takes_end = false
 
 //! the on_error hook of the `oe_*` grammars, by `oe_mode`: the end of input or `+` in place of the
 //! refused token, the stacks it was handed, the expected set by name, a position of its own, the
-//! default message, a substitution of the end of input forever
+//! read-time positions, the default message, a substitution of the end of input forever
 [unused_argument(p)]
 def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
     oe_calls++
@@ -1931,6 +1931,8 @@ def oe_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : B
         return BisonAnswer(text = "unexpected {r.name}, expected one of: {want}")
     } elif (oe_mode == "at") {
         return BisonAnswer(text = "{r.name} at {r.line}:{r.col}", line = 9, col = 8)
+    } elif (oe_mode == "positions") {
+        return BisonAnswer(text = "{r.name} positions {r.read_positions} top {bison_position_at(r, 0)}")
     }
     return BisonAnswer()
 }
@@ -1947,6 +1949,35 @@ def oe_most(var p : Parser) : string {
         return text(p.lexer, n)
     }
     root("expr")
+}
+
+// `oe_most` whose hook reads no position: `positions = false`
+[bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, positions = false)]
+def oe_quiet(var p : Parser) : string {
+    rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
+    rule("expr", "term") <| $(a : string) => a
+    rule("term", "term '*' NUM") <| $(a : string; n : FlexToken) => "({a}*{text(p.lexer, n)})"
+    rule("term", "NUM") <| $(n : FlexToken) => text(p.lexer, n)
+    rule("term", "'(' NUM ')'") <| $(n : FlexToken) : string {
+        bison_refuse(p, "zero in parentheses") if (text(p.lexer, n) == "0")
+        return text(p.lexer, n)
+    }
+    root("expr")
+}
+
+[test(description = "positions = false: a hook that reads no position gets none - the driver keeps the position stack its refusing action reads but no read-time positions, and the action's refusal, the values, the hook's other facts and the substitutions are those of the grammar without the argument")]
+def test_positions_only_where_read(t : T?) {
+    for (mode in ["", "end", "plus", "stacks", "expected", "at"]) {
+        for (src in ["1 + 2", "1 + ) 3", "1 2", "1 ) 2", "(0) 1", "1 + (0)", "(3) * 2 + (0"]) {
+            t |> equal(oe_run(@@oe_quiet, mode, src), oe_run(@@oe_most, mode, src), "{mode} '{src}'")
+        }
+    }
+    t |> equal(oe_run(@@oe_most, "positions", "(1 2"), "calc.txt:1:4: NUM positions [ 0,0, 1,1, 1,2] top 1,2 | 1 | 3 | 2")
+    t |> equal(oe_run(@@oe_quiet, "positions", "(1 2"), "calc.txt:1:4: NUM positions [] top -1,-1 | 1 | 3 | 2")
+    t |> success(typeinfo has_field<bison`at>(make_oe_quiet_stacks(0)), "the refusing action's positions")
+    t |> success(!(typeinfo has_field<bison`saved_at>(make_oe_quiet_stacks(0))), "no read-time positions")
+    t |> success(typeinfo has_field<bison`saved_at>(make_oe_most_stacks(0)), "the hook's read-time positions")
+    t |> success(!(typeinfo has_field<bison`saved_at>(make_rf_most_stacks(0))), "no hook, no read-time positions")
 }
 
 [bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, default_reduction = "consistent")]

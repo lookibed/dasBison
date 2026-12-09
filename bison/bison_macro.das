@@ -47,6 +47,7 @@ struct private BisonSpec {
     state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
     positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
+    hook_positions : bool           //!< the refusal record carries the read-time positions: the position stack and an `on_error` hook, unless `positions = false`
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
     counters : bool                 //!< `counters = true`: the driver adds up `BisonCount` in its context's `counts`
@@ -471,7 +472,10 @@ def private action_call(spec : BisonSpec; i : int; args : array<string>; for_typ
 def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> {
     var out <- ["bison`states", "bison`toks", "bison`saved"]
     if (spec.positions) {
-        out |> push_from(["bison`at", "bison`saved_at"])
+        out |> push("bison`at")
+    }
+    if (spec.hook_positions) {
+        out |> push("bison`saved_at")
     }
     if (!empty(spec.on_error)) {
         out |> push("bison`refusal")
@@ -1143,7 +1147,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; g_names, g_kind_terms
         }
     }
     let hook = spec.on_error
-    var read_at <- make_refusal_at(spec.positions)
+    var read_at <- make_refusal_at(spec.hook_positions)
     return <- qmacro_block_to_array() {
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
@@ -1238,6 +1242,14 @@ struct private PositionCode {
     keep : array<ExpressionPtr>
 }
 
+//! with read-time positions for the hook, the kept position of a state a reduce removes; none otherwise
+[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
+def private make_keep_at(spec : BisonSpec) : array<ExpressionPtr> {
+    var none : array<ExpressionPtr>
+    return <- none if (!spec.hook_positions)
+    return <- slot_write(spec, "bison`saved_at", qmacro(bison`nsaved), qmacro(bison`at[bison`low]), false)
+}
+
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
 def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
@@ -1248,8 +1260,7 @@ def private make_positions(spec : BisonSpec) : PositionCode {
         let bison`pos = int2($i(p).lexer.tok.line, $i(p).lexer.tok.col)
     }
     shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
-    var keep <- slot_write(spec, "bison`saved_at", qmacro(bison`nsaved), qmacro(bison`at[bison`low]), false)
-    return <- PositionCode(init <- init, shift <- shift, keep <- keep)
+    return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))
 }
 
 //! with an `on_error` hook, a substitution's code: a shift ends it, an end-of-input one that reaches
@@ -1519,6 +1530,7 @@ struct private BisonArgs {
     state_items : string
     counted : string
     positions : bool
+    no_hook_positions : bool
     stack_reserve : int
     counters : bool
     end_before : bool
@@ -1548,6 +1560,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     let reserve_arg = find_arg(args, "stack_reserve")
     ba.stack_reserve = reserve_arg is tInt ? reserve_arg as tInt : 0
     ba.positions = positions_arg is tBool && positions_arg as tBool
+    ba.no_hook_positions = positions_arg is tBool && !(positions_arg as tBool)
     let counted_arg = find_arg(args, "counted")
     let counters_arg = find_arg(args, "counters")
     ba.counters = counters_arg is tBool && counters_arg as tBool
@@ -1566,7 +1579,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     } elif (!(items_arg is nothing) && empty(ba.state_items)) {
         ba.err = "[bison] state_items = \"name\" names the global the state -> kernel items table is emitted as"
     } elif (!(positions_arg is nothing) && !(positions_arg is tBool)) {
-        ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook"
+        ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook, positions = false keeps none for it: a bool"
     } elif (!(counted_arg is nothing) && empty(ba.counted)) {
         ba.err = "[bison] counted = \"name\" names a second parse function over the same rules that counts its operations"
     } elif (!(counters_arg is nothing) && !(counters_arg is tBool)) {
@@ -1873,6 +1886,7 @@ class BisonMacro : AstFunctionAnnotation {
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
         spec.positions = spec.refuses || ba.positions
+        spec.hook_positions = spec.positions && !empty(ba.on_error) && !ba.no_hook_positions
         spec.end_before = ba.end_before
         spec.kind_count = enum_kind_count(tk.by_name)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))
