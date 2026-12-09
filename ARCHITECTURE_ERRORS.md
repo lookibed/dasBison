@@ -59,8 +59,12 @@ a return after each call (`action_leave`): bare in an action without a value, el
 default-initialized value of the action's result type - the declared one, or, when the action
 declares none, the type of a never-called copy of the action without those returns, so the
 action's own type is not read while it is inferred. The return leaves only the function it is in, so
-a call in a block or lambda nested in the action, or a call that is not a statement of its own,
-fails the compile at the macro. A refusing action's reduce tests `p.failed` after the call and
+a call in a block, lambda, generator or match arm nested in the action, or a call that is not a
+statement in a block's list of the action - an argument, a returned value, a call in a `finally` -
+fails the compile at the call. A call with named arguments is found and renamed as a positional
+one. A statement after an unconditional call in an action without a value never runs, and the lint
+reports it as `LINT001` unreachable code; in an action with a value the return sits in a block of
+its own, which the lint does not look past. A refusing action's reduce tests `p.failed` after the call and
 answers before the write of the result (`make_reduce`), so its value is never written. Once some
 action calls it, every reduce function answers whether its action refused - `p.failed` for a
 refusing action's, `false` for every other - and the driver follows each call of a reduce-table

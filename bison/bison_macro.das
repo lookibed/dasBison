@@ -138,20 +138,26 @@ def private block_yields(var blk : ExprBlock?) : bool {
     return yields
 }
 
-//! whether `e` is a call of `bison_refuse`, or of the `bison`refuse` it is renamed to
+//! whether `e` is a call of `bison_refuse`, positional or named, or of the `bison`refuse` it is
+//! renamed to - the spelling `RefuseRename` meets when it leaves a block whose calls it renamed
 def private is_refusal(e : Expression const?) : bool {
-    return false if (!(e is ExprCall))
-    let name = string((e as ExprCall).name)
+    var name = ""
+    if (e is ExprCall) {
+        name = string((e as ExprCall).name)
+    } elif (e is ExprNamedCall) {
+        name = string((e as ExprNamedCall).name)
+    }
     return name == "bison_refuse" || ends_with(name, "::bison_refuse") || ends_with(name, "bison`refuse")
 }
 
-//! the calls of `bison_refuse` in an action: every one, the ones in a block or lambda nested in it,
-//! the ones that are statements of a block of the action itself
+//! the calls of `bison_refuse` in an action: their number, the first in a block or lambda nested in
+//! it, the first of the action itself that is not a statement in a block's list
 class private RefuseScan : AstVisitor {
     depth : int
     found : int
     nested : Expression const?
-    statements : int
+    loose : Expression const?
+    statements : array<Expression const?>
     def override preVisitExprMakeBlock(expr : ExprMakeBlock?) {
         depth++
     }
@@ -160,16 +166,29 @@ class private RefuseScan : AstVisitor {
         return expr
     }
     def override preVisitExprCall(expr : ExprCall?) {
+        take_call(expr)
+    }
+    def override preVisitExprNamedCall(expr : ExprNamedCall?) {
+        take_call(expr)
+    }
+    def take_call(expr : Expression const?) {
         return if (!is_refusal(expr))
         found++
-        if (depth > 0 && nested == null) {
-            nested = expr
+        if (depth > 0) {
+            if (nested == null) {
+                nested = expr
+            }
+        } elif (loose == null && find_index(statements, expr) < 0) {
+            loose = expr
         }
     }
     def override preVisitExprBlock(blk : ExprBlock?) {
         return if (depth > 0)
-        for (s in blk.list) {
-            statements += is_refusal(s) ? 1 : 0
+        take_statements(blk.list)
+    }
+    def take_statements(list : dasvector`ptr`Expression) {
+        for (s in list) {
+            statements |> push(s) if (is_refusal(s))
         }
     }
 }
@@ -179,6 +198,12 @@ class private RefuseScan : AstVisitor {
 class private RefuseRename : AstVisitor {
     leave : ExpressionPtr
     def override visitExprCall(var expr : ExprCall?) : ExpressionPtr {
+        if (is_refusal(expr)) {
+            expr.name := "bison_parser::bison`refuse"
+        }
+        return expr
+    }
+    def override visitExprNamedCall(var expr : ExprNamedCall?) : ExpressionPtr {
         if (is_refusal(expr)) {
             expr.name := "bison_parser::bison`refuse"
         }
@@ -227,23 +252,25 @@ def private rename_refusals(var blk : ExprBlock?; var leave : ExpressionPtr) {
 }
 
 //! whether an action can refuse the parse: it calls `bison_refuse` itself. A call in a block or
-//! lambda nested in the action, or one that is not a statement of its own, fails the compile: the
-//! return that leaves the action at the call would leave only the nested block
+//! lambda nested in the action, or one that is not a statement in a block's list (an argument, a
+//! returned value, a call in a `finally`), fails the compile at the call: the return that leaves
+//! the action at the call would leave only the nested block, or has no place to stand
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
 def private block_refuses(var spec : BisonSpec; var blk : ExprBlock?) : bool {
     var scan = new RefuseScan()
+    scan->take_statements(blk.list)
     make_visitor(*scan) $(adapter) {
         for (s in blk.list) {
             visit_expression(s, adapter)
         }
-    }
-    for (s in blk.list) {
-        scan.statements += is_refusal(s) ? 1 : 0
+        for (s in blk.finalList) {
+            visit_expression(s, adapter)
+        }
     }
     if (scan.nested != null) {
-        fail_at(spec, "bison_refuse is called directly in a rule's action, not in a block or lambda inside it: it leaves the action at once", scan.nested)
-    } elif (scan.statements != scan.found) {
-        fail_at(spec, "bison_refuse is a statement of its own in a rule's action: it leaves the action at once", blk)
+        fail_at(spec, "bison_refuse must be called in the rule's action itself, not in a block, lambda, generator or match arm inside it: it leaves the action at once", scan.nested)
+    } elif (scan.loose != null) {
+        fail_at(spec, "bison_refuse must be a statement of its own in the rule's action, outside a finally block: it leaves the action at once", scan.loose)
     }
     let refuses = scan.found > 0
     unsafe {

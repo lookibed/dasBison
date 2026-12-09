@@ -2667,8 +2667,9 @@ var private ra_after = 0
 
 // actions with statements after their refusal, each counting in `ra_after`: `^` refuses as its first
 // statement, `*` inside a nested `if`, `/` inside a loop on its second turn; `<` declares no result
-// type; `-` is a rule without a value, its action void, refusing whenever a token is read
-[bison(tokens = CTok, lexer = calc_lex)]
+// type; `-` is a rule without a value, its action void, refusing whenever a token is read; `+` refuses
+// through a call with named arguments
+[bison(tokens = CTok, lexer = calc_lex, counted = "ra_counted")]
 def ra_calc(var p : Parser) : int {
     rule("list", "item") <| $(a : int) => a
     rule("list", "list item") <| $(a, b : int) => a + b
@@ -2704,6 +2705,14 @@ def ra_calc(var p : Parser) : int {
         return 3
     }
     rule("item", "mark NUM") <| $(t : FlexToken) => 4
+    rule("item", "'+' NUM") <| $(t : FlexToken) : int {
+        if (text(p.lexer, t) == "0") {
+            bison_refuse([p = p, text = "named", line = t.line, col = t.col])
+            ra_after++
+        }
+        ra_after += 10
+        return 5
+    }
     rule("mark", "'-'") <| $() {
         bison_refuse(p, "minus") if (p.lexer.tok.line > 0)
         ra_after++
@@ -2720,7 +2729,7 @@ def private ra_run(src : string) : string {
     return p.failed ? "{p.err} | {ra_after}" : "{v} | {ra_after}"
 }
 
-[test(description = "bison_refuse leaves its action at once, as bison's YYERROR: no statement after it runs - as the first statement, in a nested if, in a loop, in an action without a declared result type, in a void action of a rule without a value - and the parse stops with the refusal's text")]
+[test(description = "bison_refuse leaves its action at once, as bison's YYERROR: no statement after it runs - as the first statement, in a nested if, in a loop, in an action without a declared result type, in a void action of a rule without a value, called with named arguments - and the parse stops with the refusal's text")]
 def test_refusal_leaves_action(t : T?) {
     t |> equal(ra_run("1 *3 /4 <2"), "9 | 124")
     t |> equal(ra_run("1 ^ 2"), "calc.txt:1:3: caret | 0")
@@ -2728,6 +2737,30 @@ def test_refusal_leaves_action(t : T?) {
     t |> equal(ra_run("/0"), "calc.txt:1:1: turn | 2")
     t |> equal(ra_run("<0 1"), "calc.txt:1:1: lt | 0")
     t |> equal(ra_run("1 - 4"), "calc.txt:1:3: minus | 0")
+    t |> equal(ra_run("+1 +0"), "calc.txt:1:5: named | 10")
+}
+
+//! `ra_counted` over `src` on a fresh context: whether it failed, its action calls and value writes
+def private ra_counts(src : string) : tuple<failed : bool; calls : int64; writes : int64> {
+    var ctx <- make_ra_counted_stacks(0)
+    var p : Parser
+    parser_open(p, src, "")
+    ra_counted_with(p, ctx)
+    return (failed = p.failed, calls = ctx.counts[int(BisonCount.action_calls)],
+            writes = ctx.counts[int(BisonCount.value_writes)])
+}
+
+[test(description = "the counted twin counts a refusing action's call and no write of its value: the refused action adds one action call and no value write to the counts of the parse before it")]
+def test_counted_refusal(t : T?) {
+    let alone = ra_counts("^")
+    t |> success(alone.failed)
+    t |> equal(alone.calls, 1l)
+    t |> equal(alone.writes, 0l)
+    let good = ra_counts("1")
+    let refused = ra_counts("1 ^")
+    t |> success(!good.failed && refused.failed)
+    t |> equal(refused.calls - good.calls, 1l)
+    t |> equal(refused.writes - good.writes, 0l)
 }
 
 [test(description = "a refusing action's result is not written: on a fresh context the value stack its rule's value would be written to stays empty")]
@@ -2743,17 +2776,64 @@ def test_refusal_writes_no_value(t : T?) {
     t |> success(length(ctx.bison`v`1) > 1, "the same stack takes a value written")
 }
 
-[test(description = "bison_refuse in a block or lambda inside an action fails the compile at the call, a return there would leave the block, not the action; so does a bison_refuse that is not a statement of its own")]
+//! the compile issues of a grammar whose action is `action`, under `require daslib/match` and beside
+//! `each_one`, which invokes the block it is given; the action's first statement is line 20
+def private refuse_issues(name, action : string) : string {
+    let body = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n{action}        return 1\n    \}\n"
+    let src = replace(replace(grammar_module(body), "[bison(", "def each_one(blk : block<() : void>) \{\n    invoke(blk)\n\}\n[bison("),
+                      "require bison/bison_macro\n", "require bison/bison_macro\nrequire daslib/match\n")
+    return compile_issues(name, src)
+}
+
+[test(description = "bison_refuse in a block, lambda, generator or match arm inside an action fails the compile at the call, a return there would leave the block, not the action; so does a bison_refuse that is not a statement of its own - an argument, a returned value, a branch of ?:, a call in a finally block of the action or of a block in it; a named-argument call is a refusal too")]
 def test_refuse_in_block(t : T?) {
-    let body = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        each_one() $() \{\n            bison_refuse(p, \"no\")\n        \}\n        return 1\n    \}\n"
-    let src = replace(grammar_module(body), "[bison(",
-                      "def each_one(blk : block<() : void>) \{\n    invoke(blk)\n\}\n[bison(")
-    let issues = compile_issues("refuse_block.das", src)
-    t |> has_issue(issues, "bison_refuse is called directly in a rule's action, not in a block or lambda inside it")
-    t |> has_issue(issues, "refuse_block.das:20:")
-    let arg = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        debug(bison_refuse(p, \"no\"))\n        return 1\n    \}\n"
-    t |> has_issue(compile_issues("refuse_arg.das", grammar_module(arg)),
-                   "bison_refuse is a statement of its own in a rule's action")
+    let nested = "bison_refuse must be called in the rule's action itself, not in a block, lambda, generator or match arm inside it: it leaves the action at once"
+    let loose = "bison_refuse must be a statement of its own in the rule's action, outside a finally block: it leaves the action at once"
+    let forms <- [
+        ("refuse_block.das", "        each_one() $() \{\n            bison_refuse(p, \"no\")\n        \}\n", nested, 21),
+        ("refuse_lambda.das", "        var l = @() \{\n            bison_refuse(p, \"no\")\n        \}\n        l()\n", nested, 21),
+        ("refuse_gen.das", "        var g <- generator<int>() <| $() \{\n            bison_refuse(p, \"no\")\n            return false\n        \}\n", nested, 21),
+        ("refuse_match.das", "        match (n.line) \{\n            0 => \{\n                bison_refuse(p, \"no\")\n            \}\n            _ => \{\n            \}\n        \}\n", nested, 22),
+        ("refuse_arg.das", "        debug(bison_refuse(p, \"no\"))\n", loose, 20),
+        ("refuse_named_arg.das", "        debug(bison_refuse([p = p, text = \"no\"]))\n", loose, 20),
+        ("refuse_ret.das", "        if (n.line < 0) \{\n            return bison_refuse(p, \"no\")\n        \}\n", loose, 21),
+        ("refuse_ternary.das", "        n.line < 0 ? bison_refuse(p, \"a\") : bison_refuse(p, \"b\")\n", loose, 20),
+        ("refuse_finally.das", "        \{\n            debug(n.line)\n        \} finally \{\n            bison_refuse(p, \"no\")\n        \}\n", loose, 23)
+    ]
+    for (f in forms) {
+        let issues = refuse_issues(f._0, f._1)
+        t |> has_issue(issues, f._2)
+        t |> has_issue(issues, "{f._0}:{f._3}:")
+    }
+    let own = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        return 1\n    \} finally \{\n        bison_refuse(p, \"no\")\n    \}\n"
+    let own_issues = compile_issues("refuse_own_finally.das", grammar_module(own))
+    t |> has_issue(own_issues, loose)
+    t |> has_issue(own_issues, "refuse_own_finally.das:18:")
+}
+
+//! a void action whose `stmts` follow the line `t` is read in, in a module that requires
+//! `daslib/lint`: its compile issues; the action's first statement is line 18
+def private lint_refuse_issues(name, stmts : string) : string {
+    let body = "    rule(\"e\", \"NUM m\") <| $(n : FlexToken) => 1\n    rule(\"m\", \"NUM\") <| $(t : FlexToken) \{\n{stmts}    \}\n"
+    let src = replace(grammar_module(body), "require bison/bison_macro\n", "require bison/bison_macro\nrequire daslib/lint\n")
+    return compile_issues(name, src)
+}
+
+[test(description = "a statement after an unconditional bison_refuse in a void action never runs, and the lint reports it as LINT001 unreachable code at that statement; a refusal as the last statement, in both arms of an if, in one arm with code after the if, or in a loop leaves no finding")]
+def test_refusal_unreachable_lint(t : T?) {
+    let dead = lint_refuse_issues("refuse_dead.das", "        bison_refuse(p, \"no\")\n        debug(t.line)\n")
+    t |> has_issue(dead, "LINT001: unreachable code")
+    t |> has_issue(dead, "refuse_dead.das:19:")
+    t |> equal(count(dead, "LINT0"), 1, dead)
+    let clean <- [
+        "        debug(t.line)\n        bison_refuse(p, \"no\")\n",
+        "        if (t.line == 0) \{\n            bison_refuse(p, \"a\")\n        \} else \{\n            bison_refuse(p, \"b\")\n        \}\n",
+        "        if (t.line == 0) \{\n            debug(t.col)\n            bison_refuse(p, \"a\")\n        \}\n        debug(t.line)\n",
+        "        for (i in range(2)) \{\n            debug(t.col + i)\n            bison_refuse(p, \"a\") if (i == 1)\n        \}\n"
+    ]
+    for (stmts in clean) {
+        t |> equal(lint_refuse_issues("refuse_clean.das", stmts), "", stmts)
+    }
 }
 
 [test(description = "positions = true without an on_error hook fails the compile: only the hook reads the position stack")]
