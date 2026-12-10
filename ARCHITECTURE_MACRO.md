@@ -223,10 +223,11 @@ the macro builds, since a template cannot spell `$::`) and `builtin::reserve`, `
 `builtin::to_array_move`, so each reaches the package's or the builtin's function whatever the module
 defines; a call inside a helper resolves in `bison_parser`, and the types the macro names
 (`BisonRefusal`, `BisonCounts`) are resolved where the macro is compiled
-(`test_helpers_resolve_to_bison`). Two spellings stay the language's: a `delete` of a value calls the
-`finalize` its type has, the user's for a user's type, and `invoke` of the reduce table's entry is no
-call by name. A module named `bison_parser` cannot hold a grammar: requiring `bison/bison_macro` from
-it fails with `circular dependency 'bison/bison_parser'`.
+(`test_helpers_resolve_to_bison`). A context's stacks are freed by `builtin::finalize` in
+`bison_free_stack`, whose instance lives in the grammar's module, so a `finalize` the module defines
+for `array<int>` or for an array of its value type does not replace that free. Two spellings stay the
+language's: a `delete` of a value calls the `finalize` its type has, the user's for a user's type,
+and `invoke` of the reduce table's entry is no call by name.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.

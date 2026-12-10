@@ -54,7 +54,7 @@ def private clash_scan(var lx : ClashLexer) : bool {
 }
 
 struct ClashFin {
-    data : array<int>
+    data : array<float>
     id : int
 }
 
@@ -83,7 +83,7 @@ def private make_fin() : ClashFin {
         }
         g_depth--
     }
-    return <- ClashFin(data = [1], id = 2)
+    return <- ClashFin(data = [1.0], id = 2)
 }
 
 // a grammar whose module defines functions spelled like the driver's helpers and the builtins its code
@@ -115,8 +115,9 @@ var private g_hooked = 0
 [unused_argument(p, r)]
 def private clash_hook(p : ClashParser; r : bison_parser::BisonRefusal; expected : block<() : array<int>>) : bison_parser::BisonAnswer {
     g_hooked++
-    var inscope wanted <- invoke(expected)
+    var wanted <- invoke(expected)
     g_hooked += capacity(wanted) > 0 ? 1 : 0
+    builtin::finalize(wanted)
     return bison_parser::BisonAnswer()
 }
 
@@ -295,6 +296,71 @@ def private reserve(var a : array<int>; n : int) {
 def private key_exists(t : table<int>; k : int) : bool {
     g_user++
     return false
+}
+
+[unused_argument(a)]
+def private finalize(var a : array<int>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : array<ClashFin>) {
+    g_user++
+}
+
+def private to_array_move(var a : string[1]) : array<string> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : string[2]) : array<string> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : string[3]) : array<string> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : string[4]) : array<string> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[2]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[3]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[4]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[5]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[6]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[7]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
+}
+
+def private to_array_move(var a : int[8]) : array<int> {
+    g_user++
+    return <- [for (x in a); x]
 }
 
 //! `src` parsed by `clash_calc`: its value, or on a failure the value and the error text

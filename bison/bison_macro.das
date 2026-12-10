@@ -562,12 +562,18 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
     }
 }
 
+//! the `to_array_move` call `convert_to_expression` builds an array with, spelled `builtin::to_array_move`
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private qualify_array_move(var e : ExpressionPtr) {
+    if (e is ExprCall && (e as ExprCall).name == "to_array_move") {
+        (e as ExprCall).name := "builtin::to_array_move"
+    }
+}
+
 //! the private global `name` initialized as `to_array_move([vals...])`
 def private table_global(name : string; vals : array<auto>; at : LineInfo; var errors : das_string) : bool {
     var init = convert_to_expression(vals, at)
-    if (init is ExprCall && (init as ExprCall).name == "to_array_move") {
-        (init as ExprCall).name := "builtin::to_array_move"
-    }
+    qualify_array_move(init)
     if (!(compiling_module() |> add_global_private_var(name, at, init))) {
         errors := "can't add the global {name}"
         return false
@@ -648,6 +654,7 @@ def private int_table_global(name : string; cells : array<int>; at : LineInfo;
                              var errors : das_string; set_fn : string = "") : bool {
     var packed <- bison_pack_ints(cells)
     var chunks = convert_to_expression(packed.chunks, at)
+    qualify_array_move(chunks)
     var init : ExpressionPtr = qmacro(bison_parser::bison_int_table($v(length(cells)), $v(packed.fill), $e(chunks)))
     if (!empty(set_fn)) {
         init = qmacro($c(set_fn)($e(init)))

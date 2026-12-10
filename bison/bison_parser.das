@@ -98,12 +98,10 @@ def bison_grow(var stack : array<auto>; i : int) {
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
 def bison_free_stack(var stack : array<auto(T)>) {
     static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
-        delete stack
+        builtin::finalize(stack)
     } else {
         stack |> clear()
-        unsafe {
-            delete stack
-        }
+        unsafe(builtin::finalize(stack))
     }
 }
 
@@ -217,9 +215,14 @@ def bison_lexer_failed(var p : auto) {
 //! read from `kind_names`, the names the macro emits once per kind, so a refusal builds no string;
 //! built only for a kind past them.
 [arch(at="../ARCHITECTURE_ERRORS.md#macro-errors")]
-def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : string {
+def bison_term_name(p : auto; names, kind_names : array<string>; term : int) : string =>
+    bison_parser::bison_term_name_of(p.lexer.tok.kind, names, kind_names, term)
+
+//! `bison_term_name` with the held token's kind `kind` in place of the parser: a function of this module,
+//! not a generic instance in the grammar's module, so the names it calls are this module's
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def bison_term_name_of(kind : int; names, kind_names : array<string>; term : int) : string {
     return names[term] if (term >= 0)
-    let kind = p.lexer.tok.kind
     return kind >= 0 && kind < length(kind_names) ? kind_names[kind] : bison_kind_name(kind)
 }
 
@@ -229,9 +232,15 @@ def bison_kind_name(kind : int) : string => "token kind {kind}"
 
 //! The default message's text: `unexpected TOKEN, expected one of: a, b, c`.
 [cold_path]
-def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string {
+def bison_default_text(p : auto; names, kind_names : array<string>; term : int; expected : array<int>) : string =>
+    bison_parser::bison_default_text_of(p.lexer.tok.kind, names, kind_names, term, expected)
+
+//! `bison_default_text` with the held token's kind `kind` in place of the parser; its locals are freed by
+//! this module's `finalize`, never by one of the grammar's module
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver"), cold_path]
+def bison_default_text_of(kind : int; names, kind_names : array<string>; term : int; expected : array<int>) : string {
     var inscope wanted <- [for (x in expected); names[x]]
-    return "unexpected {bison_term_name(p, names, kind_names, term)}, expected one of: {join(wanted, ", ")}"
+    return "unexpected {bison_term_name_of(kind, names, kind_names, term)}, expected one of: {join(wanted, ", ")}"
 }
 
 //! The default message's text for `term`, its expected set read from the stack the token was read
@@ -239,10 +248,19 @@ def bison_default_text(p : auto; names, kind_names : array<string>; term : int; 
 [cold_path]
 def bison_default_text_at_read(p : auto; names, kind_names : array<string>; term : int;
                                action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
-                               states : array<int>; low : int; saved : array<int>; nsaved : int) : string {
+                               states : array<int>; low : int; saved : array<int>; nsaved : int) : string =>
+    bison_parser::bison_default_text_at_read_of(p.lexer.tok.kind, names, kind_names, term, action, goto_nt, lhs, len,
+                                                nterms, nrules, states, low, saved, nsaved)
+
+//! `bison_default_text_at_read` with the held token's kind `kind` in place of the parser; its locals are
+//! freed by this module's `finalize`, never by one of the grammar's module
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver"), cold_path]
+def bison_default_text_at_read_of(kind : int; names, kind_names : array<string>; term : int;
+                                  action, goto_nt, lhs, len : array<int>; nterms, nrules : int;
+                                  states : array<int>; low : int; saved : array<int>; nsaved : int) : string {
     var inscope at_read <- bison_read_stack(states, low, saved, nsaved)
     var inscope expected <- lr_expected(action, goto_nt, lhs, len, nterms, nrules, at_read)
-    return bison_default_text(p, names, kind_names, term, expected)
+    return bison_default_text_of(kind, names, kind_names, term, expected)
 }
 
 //! The parse failed with `text` at `line`:`col` in `file` ("" for the lexer's), or with `line` -1 at
