@@ -4333,6 +4333,51 @@ def test_loop_head_inline(t : T?) {
     }
 }
 
+//! a module whose annotation `[emitted_reduces]`, placed after `[bison]` on the same function, reads the
+//! reduce functions `[bison]` added before inference and fails the compile with their census: how many,
+//! how many type checks (`stripped_typename`) their code holds and how many times it names the gate
+let private REDUCE_CENSUS = (name = "reduce_census.das",
+    text = ("options gen2\nmodule reduce_census public\nrequire daslib/ast_boost\nrequire daslib/strings_boost\n"
+        + "[function_macro(name=\"emitted_reduces\")]\nclass EmittedReduces : AstFunctionAnnotation \{\n"
+        + "    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool \{\n"
+        + "        var fns = 0\n        var checks = 0\n        var gates = 0\n"
+        + "        compiling_module() |> for_each_function(\"\") $(fn) \{\n"
+        + "            if (find(string(fn.name), \"`bison`red`\") >= 0) \{\n"
+        + "                let text = describe(fn.body)\n                fns++\n"
+        + "                checks += count(text, \"stripped_typename\")\n                gates += count(text, \"`bison`types_agree\")\n"
+        + "            \}\n        \}\n"
+        + "        errors := \"census: \{fns\} reduce functions, \{checks\} type checks, \{gates\} gate names\"\n"
+        + "        return false\n    \}\n\}\n"))
+
+[test(description = "the type checks' gate costs a reduce function one name: before inference no reduce function's code holds a type check, each names the one constant the checks' conjunction initializes, and the driver still reports a check that fails")]
+def test_reduce_gate_is_one_name(t : T?) {
+    let body = ("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + "    rule(\"e\", \"e NUM\") <| $(a : int; n : FlexToken) => a + 1\n"
+        + "    rule(\"e\", \"e '+' NUM\") <| $(a : int; n : FlexToken) => a + 2\n"
+        + "    rule(\"e\", \"e '-' NUM\") <| $(a : int; n : FlexToken) => a - 1\n"
+        + "    rule(\"e\", \"s\")\n    rule(\"s\", \"'x'\") <| $() => 5\n")
+    let src = replace(bison_module("require reduce_census\n{TOK_ENUM}", body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+    let issues = compile_issues("census.das", src, [REDUCE_CENSUS])
+    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names")
+    let wrong = replace(body, "=> a - 1", "=> \"one\"")
+    let failed = compile_issues("census2.das", grammar_module(wrong))
+    t |> has_issue(failed, "rule(\"e\", \"e '-' NUM\"): the action returns another type than the one of rule(\"e\", \"NUM\")")
+    t |> equal(count(failed, "error["), 1, failed)
+}
+
+[test(description = "a token passed on is checked against the rule's type as the lexer's token type: a token where the rule's first action makes an int fails at the rule's line with the check alone, a token where it makes a token compiles")]
+def test_token_pass_through_check(t : T?) {
+    let bad = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"e\", \"'x'\") <| $() => 1\n"
+        + "    rule(\"e\", \"NUM\")\n    root(\"top\")\n")
+    let issues = compile_issues("tokpass.das", grammar_module(bad))
+    t |> has_issue(issues, "rule(\"e\", \"NUM\"): the value passed on is not of the type of rule(\"e\", \"'x'\")")
+    t |> has_issue(issues, "tokpass.das:17:")
+    t |> equal(count(issues, "error["), 1, issues)
+    let good = ("    rule(\"top\", \"e\") <| $(a : FlexToken) => a.line\n"
+        + "    rule(\"e\", \"'x' NUM\") <| $(n : FlexToken) => n\n    rule(\"e\", \"NUM\")\n    root(\"top\")\n")
+    t |> equal(compile_issues("tokpass2.das", grammar_module(good)), "")
+}
+
 [test(description = "a unit class whose rules' types disagree fails the compile with the check's message alone: no error inside the generated driver at another rule's site")]
 def test_unit_class_type_mismatch(t : T?) {
     let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"

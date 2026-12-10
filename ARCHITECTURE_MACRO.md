@@ -93,8 +93,10 @@ slot of `e` and `t`'s in the slot of `t`, both in one array. The stacks are plai
 interpreter and the JIT alike, with no tag to test and no boxing. The type agreement the stacks
 cannot report by themselves - another action of the rule, or a pass-through, against the type of
 the rule's first action, compared as action types, not as stack types - is a `static_assert` the
-driver opens with, reported at the rule's line; the driver's loop is compiled only when every check
-holds, so a mismatch is reported by its check alone.
+driver opens with, reported at the rule's line; the driver's loop and every reduce function are
+compiled only when every check holds, so a mismatch is reported by its check alone. Each gate is a
+`static_if` on one private constant, `<f>`bison`types_agree`, the checks' conjunction: a gate is one
+name, so a grammar's emitted code grows with its checks once, not once per reduce function.
 
 ## Compile-time tables {#compile-time-tables}
 
