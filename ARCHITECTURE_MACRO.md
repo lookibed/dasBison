@@ -225,7 +225,9 @@ defines; a call inside a helper resolves in `bison_parser`, and the types the ma
 (`BisonRefusal`, `BisonCounts`) are resolved where the macro is compiled
 (`test_helpers_resolve_to_bison`). A context's stacks are freed by `builtin::finalize` in
 `bison_free_stack`, whose instance lives in the grammar's module, so a `finalize` the module defines
-for `array<int>` or for an array of its value type does not replace that free. Two spellings stay the
+for `array<int>` or for an array of its value type does not replace that free; a helper generic over
+the parser keeps no container local, handing the held token's kind to a function of `bison_parser`
+(`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
 language's: a `delete` of a value calls the `finalize` its type has, the user's for a user's type,
 and `invoke` of the reduce table's entry is no call by name.
 Every node of the driver is marked generated and the action functions are not, so the style
