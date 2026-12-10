@@ -4567,10 +4567,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
-//! the bound of `test_nodes_per_rule_bounded`: 359 nodes a checked production makes, in the parse,
-//! its counted twin and the type checks, with every per-production statement built as a node; the
-//! smallest of those statements put back as a template makes 379, every statement a template 1151
-let private NODES_PER_RULE = 365
+//! the bound of `test_nodes_per_rule_bounded`: 350 nodes a checked production makes, in the parse,
+//! its counted twin and the type checks, with every per-production statement built as a node and the
+//! stacks read as the context's fields; the smallest of those statements put back as a template adds
+//! 20 at the least
+let private NODES_PER_RULE = 356
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
