@@ -162,7 +162,7 @@ refusal over the context rewrites, so a hook copies what it keeps past its retur
 loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
 state writes, token writes and the token reads of actions, value reads and writes, read-time
-states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+states kept, slot writes that grow a stack, refusals and accepts, and positions written. The counts are exact and do not depend on the machine, so a test pins them
 (`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
 every counting statement is absent - `tick` returns no statement - and the driver is the one the
 grammar has without the option. Counters are for counting, not for timing: a counted driver runs

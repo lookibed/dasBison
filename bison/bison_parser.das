@@ -66,11 +66,12 @@ enum BisonCount {
     refusals                //!< refusals of the held token
     accepts
     ends_before             //!< with `end_before = true`, parses that accepted with the end of input standing for a held token; one that refuses after it counts a refusal only
+    position_writes         //!< position stack: a position written in its slot, by a parse's start, a shift or a reduce of an empty right-hand side
     total
 }
 
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
-typedef BisonCounts = int64[21]
+typedef BisonCounts = int64[22]
 
 //! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
 //! within it, which allocates nothing, else to twice its length at least. The driver writes a
@@ -422,6 +423,19 @@ def bison_rhs_at(at : array<BisonPos>; depth, nrhs, k : int; p : auto; held : bo
     return at[depth] if (nrhs > 0)
     return BisonPos(line = held ? p.lexer.tok.line : p.lexer.line, col = held ? p.lexer.tok.col : p.lexer.col,
                     file = p.lexer.file)
+}
+
+//! An action of a grammar with no position stack refused the parse at the place it named; a
+//! negative line, which no refusal of such a grammar writes as a constant, names the held token's
+//! position, else the lexer's. `p.err` is `file:line:col: text`.
+[arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), cold_path]
+def bison_refused_placed(var p : auto; held : bool) {
+    if (p.line < 0) {
+        p.line = held ? p.lexer.tok.line : p.lexer.line
+        p.col = held ? p.lexer.tok.col : p.lexer.col
+    }
+    let place = empty(p.lexer.file) ? "" : "{p.lexer.file}:"
+    p.err = "{place}{p.line}:{p.col}: {p.err}"
 }
 
 //! An action refused the parse: its position resolved, `p.err` is `file:line:col: text`.

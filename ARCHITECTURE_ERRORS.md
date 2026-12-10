@@ -52,8 +52,10 @@ in for it.
 
 Actions read positions through the tokens they take as arguments (a named token's `line` and `col`);
 a rule's value or a quoted character carries none, which is what `k` reaches. `k` reads the position
-stack (`#stack-positions`), which the driver keeps whenever some action of the grammar calls
-`bison_refuse`: the macro finds the call in the
+stack (`#stack-positions`), which the driver keeps whenever some refusal of the grammar resolves its
+place on it - every form but `line, col` with a line that is not a negative constant. A negative line
+the action computes is the production's position too where the stack is kept; in a grammar without
+it, it is the held token's, or the lexer's (`bison_refused_placed`). The macro finds the call in the
 action's body before inference (`block_refuses`), by its name, in nested blocks too. The macro puts
 a return after each call (`action_leave`): bare in an action without a value, else of a
 default-initialized value of the action's result type - the declared one, or, when the action
@@ -182,8 +184,10 @@ argument's.
 ## Positions of the stack's symbols {#stack-positions}
 
 The driver keeps a position stack - a `BisonPos` (line, col and file) per state-stack entry, the start
-state's `(0, 0, "")` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
-either it keeps none and its driver is the one without the feature. A shift writes the token's
+state's `(0, 0, "")` - when a refusal resolves its place on it (`#action-refusal`), when a refusing grammar's
+`on_error` hook reads positions, or when the annotation says `positions = true`; otherwise it keeps none and its
+driver is the one without the feature - a grammar whose refusals name their own line and column writes no
+position per shift (`test_positions_only_for_stack_refusals`). A shift writes the token's
 position in its slot, with the lexer's `file` at that shift - the file of the token just read, which
 is the one shifted, since the driver holds one token - so a position names the file it is in, and a
 refusal at a symbol prints that symbol's file, not the lexer's latest (`test_refusal_file_of_symbol`).
