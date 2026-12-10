@@ -79,7 +79,19 @@ typedef BisonCounts = int64[21]
 def bison_drop_slot(var stack : array<auto(T)>; i : int) {
     static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
         var gone <- stack[i]
-        delete gone
+        bison_drop_value(gone)
+    }
+}
+
+//! The finalization of a rule value the driver drops: a dynamic array or a table through the
+//! builtin finalizer, whatever `finalize` the grammar's module defines for it; a value of any
+//! other type through `delete`, which calls the `finalize` its type has in the grammar's module.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def bison_drop_value(var value : auto(T)&) {
+    static_if (typeinfo is_array(type<T>) || typeinfo is_table(type<T>)) {
+        builtin::finalize(value)
+    } else {
+        delete value
     }
 }
 
