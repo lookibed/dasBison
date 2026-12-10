@@ -4810,6 +4810,16 @@ def test_stacks_read_off_context(t : T?) {
     t |> success(count(reduce.text, "bison`s.bison`v`") > 0, reduce.text)
 }
 
+[test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
+def test_reduce_loads_named_values(t : T?) {
+    let unnamed = walk_driver(2, "uf`bison`red`3")
+    t |> equal(unnamed.issues, "")
+    t |> equal(count(unnamed.text, "bison`toks"), 0, unnamed.text)
+    t |> equal(count(unnamed.text, "bison`a0"), 0, unnamed.text)
+    let named = walk_driver(2, "uf`bison`red`1")
+    t |> equal(count(named.text, "<- bison`s.bison`v`"), 2, named.text)
+}
+
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and
 //! from its own `[init]`, each panicking unless the value is right
 let private INIT_GMOD = "options gen2\nmodule init_gmod public\nrequire bison/bison_macro\nrequire strings\n\n//! a hand lexer's token: the fields the driver reads\nstruct InitToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer over a string: one digit or one byte per token, blanks skipped\nstruct InitLexer \{\n    src : string\n    pos : int\n    line : int\n    col : int\n    tok : InitToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct InitParser : ParserStatus \{\n    lexer : InitLexer\n\}\n\nenum InitTok \{\n    NUM = 256\n\}\n\ndef init_scan(var lx : InitLexer) : bool \{\n    while (lx.pos < length(lx.src) && character_at(lx.src, lx.pos) == ' ') \{\n        lx.pos++\n    \}\n    return false if (lx.pos >= length(lx.src))\n    let c = character_at(lx.src, lx.pos)\n    lx.tok = InitToken(kind = is_number(c) ? int(InitTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = InitTok, lexer = init_scan)]\ndef init_calc(var p : InitParser) : int \{\n    prec_left(\"+\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : InitToken) => t.value\n\}\n\n//! `src`'s value, a panic unless it is `want`\ndef parsed(src : string; want : int) : int \{\n    var p : InitParser\n    p.lexer.src = src\n    let v = init_calc(p)\n    if (p.failed || v != want) \{\n        panic(\"\{src\}: \{v\} \{p.err\}\")\n    \}\n    return v\n\}\n\nlet g_own = parsed(\"1 + (2 + 3)\", 6)\nvar g_own_init = 0\n\n[init]\ndef own_init() \{\n    g_own_init = parsed(\"(1 + 2) + 3\", 6)\n\}\n"

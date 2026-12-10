@@ -30,6 +30,7 @@ struct private BisonRule {
     action : ExprBlock?             //!< the action's block, null when the rule has none
     yields : bool                   //!< the action returns a value
     refuses : bool                  //!< the action calls `bison_refuse`
+    named : array<bool>             //!< per argument of the action: its body names it
 }
 
 struct private BisonSpec {
@@ -319,6 +320,34 @@ def private const_string(e : Expression const?) : tuple<ok : bool; value : strin
     return (ok = true, value = string((e as ExprConstString).value))
 }
 
+//! the names of the variables the code it visits reads
+class private NameScan : AstVisitor {
+    names : table<string>
+    def override preVisitExprVar(expr : ExprVar?) {
+        names |> insert(string(expr.name))
+    }
+}
+
+//! per argument of `blk`, whether its body names it; an argument no statement names is not loaded
+//! from its slot and not passed to the action
+[arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
+def private named_arguments(var blk : ExprBlock?) : array<bool> {
+    var scan = new NameScan()
+    make_visitor(*scan) $(adapter) {
+        for (s in blk.list) {
+            visit_expression(s, adapter)
+        }
+        for (s in blk.finalList) {
+            visit_expression(s, adapter)
+        }
+    }
+    var named <- [for (a in blk.arguments); key_exists(scan.names, string(a.name))]
+    unsafe {
+        delete scan
+    }
+    return <- named
+}
+
 def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
     let nargs = length(call.arguments)
     let lhs = nargs >= 2 ? const_string(call.arguments[0]) : (ok = false, value = "")
@@ -333,6 +362,7 @@ def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
         r.action = call.arguments[2] |> unquote_block
         r.yields = block_yields(r.action)
         r.refuses = block_refuses(spec, r.action)
+        r.named <- named_arguments(r.action)
         spec.refuses ||= r.refuses
     }
     spec.rules |> emplace(r)
@@ -661,7 +691,8 @@ def private add_action_fn(spec : BisonSpec; i : int; name : string; parser_type 
     var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
     pvar.flags.generated = true
     fn.arguments |> emplace(pvar)
-    for (a in r.action.arguments) {
+    for (a, named in r.action.arguments, r.named) {
+        continue if (!named)
         var arg <- clone_variable(a)
         arg._type.flags.constant = false
         arg._type.flags.removeConstant = true
@@ -708,7 +739,8 @@ def private action_call(spec : BisonSpec; i : int; args : array<string>; for_typ
             call.arguments |> emplace_new <| new ExprVar(at = at, name := a)
         }
     } else {
-        for (a in spec.rules[i].action.arguments) {
+        for (a, named in spec.rules[i].action.arguments, spec.rules[i].named) {
+            continue if (!named)
             var tp <- clone_type(a._type)
             tp.flags.constant = false
             tp.flags.ref = false
@@ -1087,9 +1119,21 @@ def private local_node(name : string; var init : ExpressionPtr; ref, move : bool
     return e
 }
 
+//! whether production `i`'s reduce moves the value at right-hand-side position `j` out for its
+//! action: a value position whose action argument the action's body names, or the one value a rule
+//! without an action passes on
+def private takes_value(spec : BisonSpec; vals : BisonValues; i, j : int) : bool {
+    let k = find_index(vals.values[i], j)
+    return false if (k < 0)
+    let rl & = unsafe(spec.rules[i])
+    return rl.action == null || rl.named[k]
+}
+
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
-//! takes moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`; a symbol
-//! no action takes is left in its slot, which the next write over it drops
+//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`;
+//! a value it takes and does not name stays in its slot and is finalized there, as a moved-out one
+//! the action did not move on is; a symbol no action takes is left in its slot, which the next write
+//! over it drops
 [arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
 def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; i : int;
                        pass_args : bool; at : LineInfo) : array<ExpressionPtr> {
@@ -1101,10 +1145,14 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         let s = prod.rhs[j]
         continue if (find_index(vals.values[i], j) < 0)
         let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
-        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         var slot = new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
+        if (!takes_value(spec, vals, i, j)) {
+            reads |> push <| drop_value(slot)
+            continue
+        }
+        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         reads |> push <| local_node("bison`a{j}", slot, false, true, at)
     }
     return <- reads
@@ -1166,7 +1214,7 @@ def private make_values(spec : BisonSpec; vals : BisonValues; prod : Production;
     let rl & = unsafe(spec.rules[i])
     let pass_args = rl.action == null || !empty(rl.action.arguments)
     var out <- make_reads(spec, vals, prod, i, pass_args, at)
-    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
+    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args && takes_value(spec, vals, i, j)]
     out |> push_from <| make_reduce(spec, vals, i, prod.lhs, args, at)
     return <- out
 }
