@@ -19,6 +19,7 @@ require daslib/enum_trait
 require math
 require _compile_issues
 require _bison_run
+require _helper_clash
 
 enum CTok {
     NUM = 256
@@ -2775,10 +2776,10 @@ def test_refusal_writes_no_value(t : T?) {
     parser_open(p, "^", "")
     ra_calc_with(p, ctx)
     t |> success(p.failed)
-    t |> equal(length(ctx.bison`v`1), 0)
+    t |> equal(length(ctx.bison`v`0), 0)
     parser_open(p, "4", "")
     t |> equal(ra_calc_with(p, ctx), 4)
-    t |> success(length(ctx.bison`v`1) > 1, "the same stack takes a value written")
+    t |> success(length(ctx.bison`v`0) > 1, "the same stack takes a value written")
 }
 
 //! the compile issues of a grammar whose action is `action`, under `require daslib/match` and beside
@@ -3560,7 +3561,8 @@ def uc_free(var p : Parser) : string {
     root("top")
 }
 
-// `uc_free` with an action on every unit rule that passes its value on - the reduce that moves it
+// `uc_free` with an action on every unit rule that passes its value on as `a + 0`, which the macro
+// does not take for a pass-through - the reduce that moves it
 [bison(tokens = CTok, lexer = calc_lex, on_error = uc_hook)]
 def uc_moved(var p : Parser) : string {
     rule("top", "expr") <| $(a : int) => "={a}"
@@ -3568,15 +3570,15 @@ def uc_moved(var p : Parser) : string {
         bison_refuse(p, "zero term", 3) if (b == 0)
         return a + b
     }
-    rule("expr", "term") <| $(a : int) => a
+    rule("expr", "term") <| $(a : int) => a + 0
     rule("term", "term '*' unary") <| $(a, b : int) : int {
         bison_refuse(p, "zero factor", 3) if (b == 0)
         return a * b
     }
-    rule("term", "unary") <| $(a : int) => a
+    rule("term", "unary") <| $(a : int) => a + 0
     rule("unary", "'-' unary") <| $(a : int) => -a
-    rule("unary", "post") <| $(a : int) => a
-    rule("post", "prim") <| $(a : int) => a
+    rule("unary", "post") <| $(a : int) => a + 0
+    rule("post", "prim") <| $(a : int) => a + 0
     rule("post", "post '^'") <| $(a : int) => a * a
     rule("prim", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
     rule("prim", "'(' expr ')'") <| $(a : int) => a
@@ -4452,7 +4454,7 @@ def test_int_tables_are_one_string(t : T?) {
     for (f in ["uf", "ch"]) {
         for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
             let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
-            let head = col == "no_default" ? "bison_cell_set(bison_int_table(" : "bison_int_table("
+            let head = col == "no_default" ? "bison_parser::bison_cell_set(bison_parser::bison_int_table(" : "bison_parser::bison_int_table("
             t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
             t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
         }
@@ -5124,6 +5126,231 @@ def test_unnamed_value_finalized_once(t : T?) {
     t |> equal(after[int(BisonCount.token_reads)] - before[int(BisonCount.token_reads)], 0l, "an unnamed token is not read")
     uv_counts(@@uv_hooked, "1 1", 3)
     t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
+}
+
+[test(description = "a call the generated code makes to a helper of bison_parser or a builtin reaches it whatever the grammar's module defines: _helper_clash defines every one of the 20 helpers and length, empty, reserve and key_exists with signatures the calls match, and a struct BisonPos; its two grammars parse, refuse by default text, by an action, by a lexer error, by a flag set by hand and through an on_error hook, end before a token, run a nested parse and finalize every value exactly once, the module's own functions never called")]
+def test_helpers_resolve_to_bison(t : T?) {
+    let before = clash_counts()
+    t |> equal(before.z, 0, "calls of the grammar module's own functions at its start, the reserved context made")
+    let hooked = clash_hook_calls()
+    var got <- [for (src in ["# 1 + 2", "# 1 +", "# 1 !", "# -", "# *", "# 1 + 2"]); clash_run(src)]
+    got |> push_from <| [for (src in ["1 < 2", "1 < 2 < 3", "1 < <", "1 2"]); clash_hooked_run(src)]
+    t |> equal(got, ["3", "0 0:0: unexpected end of input, expected one of: NUM, '-', '*'", "0 bad byte", "0 1:3: minus",
+                     "0 0:0: starred", "3", "1 | false", "1 | true", "0 1:5: unexpected '<', expected one of: NUM", "1 | true"])
+    let after = clash_counts()
+    t |> equal(after.x - before.x, 12, "values made, nested parses among them")
+    t |> equal(after.y - before.y, 12, "values finalized")
+    t |> equal(after.z - before.z, 0, "calls of the grammar module's own functions")
+    t |> equal(clash_hook_calls() - hooked, 2, "the hook ran once and read a non-empty expected set")
+}
+
+var pt_effects = 0
+
+// `a: b` and `s: c` pass their value on through an action that returns its argument; `c: a`
+// returns its argument after an effect
+[bison(tokens = CTok, lexer = calc_lex, counted = "pt_counted")]
+def pt_calc(var p : Parser) : int {
+    rule("s", "s '+' c") <| $(l, r : int) : int => l + r
+    rule("s", "c") <| $(x : int) => x
+    rule("c", "a") <| $(x : int) : int {
+        pt_effects++
+        return x
+    }
+    rule("a", "b") <| $(x : int) => x
+    rule("a", "'^'") <| $() => 1
+    rule("b", "NUM") <| $(n : FlexToken) : int => 7
+}
+
+// `pt_calc` with its two pass-through rules written without an action
+[bison(tokens = CTok, lexer = calc_lex, counted = "pt_free_counted")]
+def pt_free(var p : Parser) : int {
+    rule("s", "s '+' c") <| $(l, r : int) : int => l + r
+    rule("s", "c")
+    rule("c", "a") <| $(x : int) : int {
+        pt_effects++
+        return x
+    }
+    rule("a", "b")
+    rule("a", "'^'") <| $() => 1
+    rule("b", "NUM") <| $(n : FlexToken) : int => 7
+}
+
+// `fa: fb` passes a finalized value on through an action that moves its argument out
+[bison(tokens = CTok, lexer = calc_lex, counted = "pf_counted")]
+def pf_calc(var p : Parser) : int {
+    rule("s", "s '+' fa") <| $(l : int; f : UvFin) => l + f.id
+    rule("s", "fa") <| $(f : UvFin) => f.id
+    rule("fa", "fb") <| $(f : UvFin) : UvFin {
+        return <- f
+    }
+    rule("fb", "NUM") <| $(n : FlexToken) : UvFin {
+        uv_made++
+        return <- UvFin(data = [1, 2], id = uv_made)
+    }
+}
+
+//! the counted twin's counts of one parse of `src`, the global context's growth excepted
+def private pass_counts(parse : function<(var p : Parser) : int>; counts : function<() : BisonCounts>; src : string) : tuple<value : int; c : BisonCounts> {
+    let before = invoke(counts)
+    var p : Parser
+    parser_open(p, src, "pt.txt")
+    let v = invoke(parse, p)
+    var c = invoke(counts)
+    for (k in range(length(c))) {
+        c[k] -= before[k]
+    }
+    return (value = v, c = c)
+}
+
+[test(description = "a unit production whose action only returns its argument reduces as an action-less one, moving no value: on 1 + 2 + 3, a: b and s: c run no action - 4 free units, 8 action calls, 7 value reads, 8 value writes - while c: a, whose action has an effect, runs 3 times; a finalized value passed on so is finalized exactly once")]
+def test_pass_through_action_moves_nothing(t : T?) {
+    pt_effects = 0
+    let r = pass_counts(@@pt_counted, @@pt_counted_counts, "1 + 2 + 3")
+    t |> equal(r.value, 21)
+    t |> equal(pt_effects, 3, "the action with an effect runs on every reduce")
+    t |> equal(r.c[int(BisonCount.free_units)], 4l)
+    t |> equal(r.c[int(BisonCount.action_calls)], 8l)
+    t |> equal(r.c[int(BisonCount.value_reads)], 7l)
+    t |> equal(r.c[int(BisonCount.value_writes)], 8l)
+    let made = uv_made
+    let fin = uv_fin
+    let f = pass_counts(@@pf_counted, @@pf_counted_counts, "1 + 2 + 3")
+    t |> equal(f.value, made * 3 + 6)
+    t |> equal(f.c[int(BisonCount.free_units)], 3l)
+    t |> equal(f.c[int(BisonCount.action_calls)], 6l)
+    t |> equal(uv_made - made, 3)
+    t |> equal(uv_fin - fin, 3, "finalized once each")
+    var q : Parser
+    parser_open(q, "1 + 2 + 3", "pt.txt")
+    t |> equal(pt_calc(q), 21)
+}
+
+[test(description = "an action that returns its argument of another type than the value it takes is called, as any action: an int argument of a unit production whose right-hand side yields a string fails the compile at the rule's line with the call's error")]
+def test_pass_through_action_type_checked(t : T?) {
+    let body = ("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\") <| $(x : int) => x\n"
+        + "    rule(\"s\", \"NUM\") <| $(n : FlexToken) => \"s\"\n")
+    let issues = compile_issues("passtype.das", grammar_module(body))
+    t |> has_issue(issues, "invalid argument 'x' (1). expecting 'int")
+    t |> has_issue(issues, "passtype.das:16:")
+}
+
+typedef PtInt = int
+
+// `a: b` names the value's type through a typedef
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_alias_counted")]
+def pc_alias(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : PtInt) : PtInt => x
+    rule("b", "NUM") <| $(n : FlexToken) : int => 7
+}
+
+// `a: b` passes on a value whose rule leaves its type to inference
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_inferred_counted")]
+def pc_inferred(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int => x
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `a: b` declares a const result for its int argument
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_const_counted")]
+def pc_const(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int const => x
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `a: b` declares the argument's own type as its result
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_same_counted")]
+def pc_same(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int => x
+    rule("b", "NUM") <| $(n : FlexToken) : int => 7
+}
+
+var pc_global = 9
+
+// `a: b` returns a global of the argument's type, not the argument
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_other_counted")]
+def pc_other(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) => pc_global
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `a: b` returns its argument and has a finally block with an effect
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_finally_counted")]
+def pc_finally(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int {
+        return x
+    } finally {
+        pt_effects++
+    }
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+[test(description = "a ladder whose unit rules pass their value on through actions that return their argument runs as the same ladder written without them: on an accepted, a refused and an incomplete input, the same value and error, the same count of every counter, and contexts of one size")]
+def test_pass_through_as_actionless(t : T?) {
+    pass_counts(@@pt_counted, @@pt_counted_counts, "1 + 2 + 3")
+    pass_counts(@@pt_free_counted, @@pt_free_counted_counts, "1 + 2 + 3")
+    for (src in ["1 + 2 + 3", "1 1", "1 +"]) {
+        let with_actions = pass_counts(@@pt_counted, @@pt_counted_counts, src)
+        let without = pass_counts(@@pt_free_counted, @@pt_free_counted_counts, src)
+        t |> equal(with_actions.value, without.value, src)
+        for (k in range(length(without.c))) {
+            t |> equal(with_actions.c[k], without.c[k], "{src}: counter {k}")
+        }
+    }
+    t |> equal(typeinfo sizeof(make_pt_calc_stacks(0)), typeinfo sizeof(make_pt_free_stacks(0)))
+}
+
+[test(description = "an action is a pass-through only when the argument, its result and the value it takes are one type as written: a typedef, a value whose rule leaves its type to inference, a const result, a global returned in the argument's place and a finally block keep the action called, with the value the call gives; a declared result of the argument's own type over a value declared the same is a pass-through")]
+def test_pass_through_needs_no_conversion(t : T?) {
+    let rows <- [
+        (name = "const result", parse = @@pc_const_counted, counts = @@pc_const_counted_counts, value = 8, free = 0l),
+        (name = "same type", parse = @@pc_same_counted, counts = @@pc_same_counted_counts, value = 8, free = 1l),
+        (name = "another name", parse = @@pc_other_counted, counts = @@pc_other_counted_counts, value = 10, free = 0l),
+        (name = "finally", parse = @@pc_finally_counted, counts = @@pc_finally_counted_counts, value = 8, free = 0l),
+        (name = "typedef", parse = @@pc_alias_counted, counts = @@pc_alias_counted_counts, value = 8, free = 0l),
+        (name = "inferred value", parse = @@pc_inferred_counted, counts = @@pc_inferred_counted_counts, value = 8, free = 0l)]
+    pt_effects = 0
+    for (row in rows) {
+        let r = pass_counts(row.parse, row.counts, "1")
+        t |> equal(r.value, row.value, row.name)
+        t |> equal(r.c[int(BisonCount.free_units)], row.free, row.name)
+    }
+    t |> equal(pt_effects, 1, "the finally block ran")
+}
+
+//! a module whose unit rule `a: d` takes the derived class `VD?` that `d` gives, where `a` holds the
+//! base class `VB?` through `a: NUM NUM`; `ACTION` is the unit rule's action; it parses `1` at its start
+//! and panics unless the value is 7
+let private CONVERT_MODULE = "options gen2\nrequire flex/flex_macro\nrequire bison/bison_macro\n\nenum Tok \{\n    NUM = 256\n\}\n\nstruct VB \{\n    v : int\n\}\n\nstruct VD : VB \{\n    w : int\n\}\n\n[flex]\ndef lx(var lx : FlexLexer) : bool \{\n    rule(\"[0-9]+\") \{\n        lx |> emit(256)\n    \}\n\}\n\n[bison(tokens = Tok, lexer = lx)]\ndef calc(var p : Parser) : int \{\n    rule(\"s\", \"a\") <| $(x : VB?) => x.v\n    rule(\"d\", \"NUM\") <| $(n : FlexToken) : VD? => new VD(v = 7, w = 1)\n    rule(\"a\", \"d\") <| ACTION\n    rule(\"a\", \"NUM NUM\") <| $(n, m : FlexToken) : VB? => new VB(v = 5)\n\}\n\ndef parsed() : int \{\n    var p : Parser\n    parser_open(p, \"1\", \"\")\n    let v = calc(p)\n    if (p.failed || v != 7) \{\n        panic(\"\{v\} \{p.err\}\")\n    \}\n    return v\n\}\n\nlet g_v = parsed()\n"
+
+[test(description = "a unit action that converts its value - an upcast on the result, an argument declared as the base class with a result or without - is called, as on a grammar without pass-through: the module compiles, starts and parses 1 to 7, the base-class rule's other production writing the base type")]
+def test_pass_through_conversions_called(t : T?) {
+    let none : array<VirtualFile>
+    for (action in ["$(x : VD?) : VB? => x", "$(x : VB?) : VB? => x", "$(x : VB?) => x"]) {
+        t |> equal(start_issues("convert.das", replace(CONVERT_MODULE, "ACTION", action), none), "", action)
+    }
+}
+
+[test(description = "a unit action whose rule's first action declares another type is called, as any action: the compile fails with the type gate's message at the rule's line and no other error")]
+def test_pass_through_lhs_type_kept(t : T?) {
+    let body = ("    rule(\"e\", \"a\") <| $(x : float) => int(x)\n    rule(\"a\", \"'x'\") <| $() : float => 1.0\n"
+        + "    rule(\"a\", \"b\") <| $(x : int) : int => x\n    rule(\"b\", \"NUM\") <| $(n : FlexToken) : int => 2\n")
+    let issues = compile_issues("passlhs.das", grammar_module(body))
+    t |> has_issue(issues, "rule(\"a\", \"b\"): the action returns another type than the one of rule(\"a\", \"'x'\")")
+    t |> equal(count(issues, "error["), 1, issues)
+}
+
+[test(description = "a reference argument is never a pass-through: a unit action that takes its value by reference and returns it fails the compile at the rule's line, as when the action is called")]
+def test_pass_through_reference_refused(t : T?) {
+    let body = ("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\") <| $(x : int&) => x\n"
+        + "    rule(\"s\", \"NUM\") <| $(n : FlexToken) => 2\n")
+    let issues = compile_issues("passref.das", grammar_module(body))
+    t |> has_issue(issues, "passref.das:16:")
 }
 
 // unnamed values of every owning kind: a tuple, a variant, a table and a string

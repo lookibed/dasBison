@@ -82,15 +82,26 @@ lint do not change. A smart pointer cannot be a value: moving one into a slot is
 
 ## Unit reductions {#unit-reduce}
 
-A unit pass-through is `a: b` with no action, the value of `b` passed on as the value of `a` - the
-expression ladder of a C grammar, cast to unary to postfix to primary, is made of them. Such a
+A unit pass-through is `a: b` with no action, or with an action that only returns its argument -
+one statement, a `return` of its one argument, which is not a reference: `$(x : T) => x`,
+`$(x : T) : T { return <- x }` - when three types are one type as written: the argument's, less the
+const a block argument has unless `var`; the action's result, declared or left to it; and the value
+of `b`, the result its rule's first action declares (`passes_argument_on`). The macro runs before
+inference, so a value of `b` left to inference, an upcast on the argument or the result, a typedef,
+a const result - any other spelling - keeps the action called exactly as any action, under the same
+type gate (`test_pass_through_needs_no_conversion`, `test_pass_through_conversions_called`). The value
+of `a` needs no comparison: the gate checks the pass-through's result against the type of `a`'s first
+action as it checks any action's, with the same message (`test_pass_through_lhs_type_kept`). The value of `b` is passed on as the value of `a`; the expression ladder of a C grammar, cast to unary to postfix to primary, is made of them. Such a
 production whose two rules both yield puts `a` and `b` in one class (`share_unit_stacks`, a
 union-find over the productions), and a class has one value stack, named after its least rule and
 typed by that rule's first action. Its reduce has no reduce function: `b` sits in slot `depth` of
 the class's stack, which is the slot `a` takes (`#value-slots`), so the reduce only writes the goto
-state, and as a reduce of one symbol it writes no position (`#stack-tops`). A unit rule with an
-action - a copy, a conversion to another type - keeps its reduce function and runs it, as does one
-whose symbol is a token (the token moves from the token stack) or whose rule yields nothing. The
+state, and as a reduce of one symbol it writes no position (`#stack-tops`); a pass-through action is
+not called, and the counters count its reduce among the free ones (`test_pass_through_action_moves_nothing`).
+A unit rule with any other action - an effect, a copy, a conversion to another type - keeps its
+reduce function and runs it, as does one whose symbol is a token (the token moves from the token
+stack) or whose rule yields nothing. The `reclassify` hook runs after a pass-through action's reduce
+as after any action's. The
 type checks compare each action's and each pass-through's type with the type of the rule's first
 action, not with a stack's, and the driver's loop sits under a `static_if` on all of them
 (`make_type_checks`), so a class whose rules disagree fails with the check's message at the rule's
