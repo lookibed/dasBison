@@ -507,23 +507,33 @@ def private stack_root(vals : BisonValues; r : int) : int {
     return k
 }
 
-//! the action is `$(x : T) => x` or `$(x : T) : T { return <- x }`: its one statement returns its
-//! one argument, a value, unchanged, and a declared result is the argument's type as written - an
-//! argument is const unless `var`, which the value passed on is not
+//! the result type an action declares as written, "" when it declares none
+def private declared_result(rl : BisonRule) : string {
+    let res = rl.action != null ? rl.action.returnType : null
+    return res == null || res.isAuto ? "" : describe(res)
+}
+
+//! production `i`, `a: b`, has the action `$(x : T) => x` or `$(x : T) : T { return <- x }`: its one
+//! statement returns its one argument, a value, and three types are one type as written - the
+//! argument's (less the const a block argument has unless `var`), the action's result, and the value
+//! of `b`, the result its rule's first action declares; a type left to inference, or any other
+//! spelling, keeps the action called. The value of `a` is the gate's to check, as for any action
 [arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
-def private passes_argument_on(rl : BisonRule) : bool {
+def private passes_argument_on(spec : BisonSpec; vals : BisonValues; i, b : int) : bool {
+    let rl & = unsafe(spec.rules[i])
     let act = rl.action
     return false if (act == null || length(act.arguments) != 1 || length(act.list) != 1 || length(act.finalList) != 0)
     let arg = act.arguments[0]
     return false if (arg._type == null || arg._type.flags.ref || !(act.list[0] is ExprReturn))
-    let res = act.returnType
-    if (res != null && !res.isAuto) {
-        var passed <- clone_type(arg._type)
-        passed.flags.constant = false
-        return false if (describe(res) != describe(passed))
-    }
     let value = (act.list[0] as ExprReturn).subexpr
-    return value != null && value is ExprVar && (value as ExprVar).name == arg.name
+    return false if (value == null || !(value is ExprVar) || (value as ExprVar).name != arg.name)
+    var passed <- clone_type(arg._type)
+    passed.flags.constant = false
+    let t = describe(passed)
+    let res = declared_result(rl)
+    return false if (!empty(res) && res != t)
+    let kb = vals.rule_action[b]
+    return kb >= 0 && declared_result(spec.rules[kb]) == t
 }
 
 //! the unit pass-throughs `a: b` - no action or one that passes its argument on, one right-hand
@@ -538,10 +548,10 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
     vals.unit_free |> resize(length(spec.rules))
     for (i, rl in count(), spec.rules) {
         let prod & = unsafe(g.builder.prods[i])
-        continue if ((rl.action != null && !passes_argument_on(rl)) || length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
+        continue if (length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
         let a = prod.lhs
         let b = sym_rule_of(prod.rhs[0])
-        continue if (!vals.rule_yields[a] || !vals.rule_yields[b])
+        continue if (!vals.rule_yields[a] || !vals.rule_yields[b] || (rl.action != null && !passes_argument_on(spec, vals, i, b)))
         let ra = stack_root(vals, a)
         let rb = stack_root(vals, b)
         vals.stack_of[max(ra, rb)] = min(ra, rb)
@@ -1138,9 +1148,8 @@ def private add_check(var out : TypeChecks; var joined : table<string>; var cond
     }
 }
 
-//! a check per action argument of production `i` the body does not name, and of a pass-through action
-//! no reduce calls: its declared type is the type of the value it takes, as the action's own call
-//! checks a named one
+//! a check per action argument of production `i` the body does not name: its declared type is the
+//! type of the value it takes, as the action's own call checks a named one
 [arch(at="../ARCHITECTURE_MACRO.md#values")]
 def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int; tp : TypeDeclPtr;
                                var out : TypeChecks; var joined : table<string>) {
@@ -1149,7 +1158,7 @@ def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonVa
     let at = rl.site.at
     return if (length(rl.action.arguments) != length(vals.values[i]))
     for (a, named, j in rl.action.arguments, rl.named, vals.values[i]) {
-        continue if (named && !vals.unit_free[i])
+        continue if (named)
         let s = g.builder.prods[i].rhs[j]
         var value : ExpressionPtr
         if (sym_is_rule(s)) {
