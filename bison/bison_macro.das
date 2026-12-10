@@ -508,13 +508,20 @@ def private stack_root(vals : BisonValues; r : int) : int {
 }
 
 //! the action is `$(x : T) => x` or `$(x : T) : T { return <- x }`: its one statement returns its
-//! one argument, a value, unchanged
+//! one argument, a value, unchanged, and a declared result is the argument's type as written - an
+//! argument is const unless `var`, which the value passed on is not
 [arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
 def private passes_argument_on(rl : BisonRule) : bool {
     let act = rl.action
     return false if (act == null || length(act.arguments) != 1 || length(act.list) != 1 || length(act.finalList) != 0)
     let arg = act.arguments[0]
     return false if (arg._type == null || arg._type.flags.ref || !(act.list[0] is ExprReturn))
+    let res = act.returnType
+    if (res != null && !res.isAuto) {
+        var passed <- clone_type(arg._type)
+        passed.flags.constant = false
+        return false if (describe(res) != describe(passed))
+    }
     let value = (act.list[0] as ExprReturn).subexpr
     return value != null && value is ExprVar && (value as ExprVar).name == arg.name
 }

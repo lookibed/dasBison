@@ -84,7 +84,10 @@ lint do not change. A smart pointer cannot be a value: moving one into a slot is
 
 A unit pass-through is `a: b` with no action, or with an action that only returns its argument -
 one statement, a `return` of its one argument, which is not a reference: `$(x : T) => x`,
-`$(x : T) : T { return <- x }` (`passes_argument_on`) - the value of `b` passed on as the value of
+`$(x : T) : T { return <- x }`, a declared result being the argument's type as written, the
+argument's own const aside, since an argument is const unless `var` (`passes_argument_on`;
+`$(x : D?) : B? => x` upcasts and `: int const` adds a const, so both are called,
+`test_pass_through_needs_no_conversion`) - the value of `b` passed on as the value of
 `a`; the expression ladder of a C grammar, cast to unary to postfix to primary, is made of them. Such a
 production whose two rules both yield puts `a` and `b` in one class (`share_unit_stacks`, a
 union-find over the productions), and a class has one value stack, named after its least rule and

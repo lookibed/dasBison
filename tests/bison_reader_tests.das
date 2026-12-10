@@ -62,6 +62,50 @@ expr : expr '<' expr          { $$ = $1 < $3 ? 1.0 : 0.0 }
      ;
 %%
 
+// a ladder whose unit rules pass their value on as `{ $$ = $1; }`
+%bison~ pr_calc : int, tokens = RTok, lexer = r_lex
+%type <int> a b
+%rules
+s : s '+' a { $$ = $1 + $3; }
+  | a { $$ = $1; }
+  ;
+a : b { $$ = $1; }
+  | '^' { $$ = 1; }
+  ;
+b : NUM { $$ = 7; }
+  ;
+%%
+
+// `pr_calc` with its unit rules written without an action
+[bison(tokens = RTok, lexer = r_lex)]
+def pr_free(var p : Parser) : int {
+    rule("s", "s '+' a") <| $(l, r : int) => l + r
+    rule("s", "a")
+    rule("a", "b")
+    rule("a", "'^'") <| $() => 1
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `pr_calc` with its unit rules passing the value on through `x + 0`, which moves it
+[bison(tokens = RTok, lexer = r_lex)]
+def pr_moved(var p : Parser) : int {
+    rule("s", "s '+' a") <| $(l, r : int) => l + r
+    rule("s", "a") <| $(x : int) => x + 0
+    rule("a", "b") <| $(x : int) => x + 0
+    rule("a", "'^'") <| $() => 1
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+[test(description = "the reader's \{ $$ = $1; \} is a pass-through: its ladder gives the value of the same ladder written without actions and its context is the action-less one's, smaller than that of a ladder whose unit actions move the value")]
+def test_reader_pass_through(t : T?) {
+    var p : Parser
+    parser_open(p, "1 + 2 + 3", "")
+    t |> equal(pr_calc(p), 21)
+    let reader = typeinfo sizeof(make_pr_calc_stacks(0))
+    t |> equal(reader, typeinfo sizeof(make_pr_free_stacks(0)))
+    t |> success(reader < typeinfo sizeof(make_pr_moved_stacks(0)), "the moving ladder keeps a stack per rule")
+}
+
 [test(description = "the %bison~ calculator evaluates by its precedence lines: %right groups 2^3^2 to the right, %nonassoc refuses a < b < c, %prec lifts unary minus above ^ so -2^2 is 4, and a refused token reports as [bison] does")]
 def test_calc(t : T?) {
     t |> equal(run_parser(@@calc, "1+2*3"), "7")

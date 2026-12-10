@@ -5154,6 +5154,21 @@ def pt_calc(var p : Parser) : int {
         return x
     }
     rule("a", "b") <| $(x : int) => x
+    rule("a", "'^'") <| $() => 1
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `pt_calc` with its two pass-through rules written without an action
+[bison(tokens = CTok, lexer = calc_lex, counted = "pt_free_counted")]
+def pt_free(var p : Parser) : int {
+    rule("s", "s '+' c") <| $(l, r : int) => l + r
+    rule("s", "c")
+    rule("c", "a") <| $(x : int) : int {
+        pt_effects++
+        return x
+    }
+    rule("a", "b")
+    rule("a", "'^'") <| $() => 1
     rule("b", "NUM") <| $(n : FlexToken) => 7
 }
 
@@ -5214,6 +5229,106 @@ def test_pass_through_action_type_checked(t : T?) {
     let issues = compile_issues("passtype.das", grammar_module(body))
     t |> has_issue(issues, "rule(\"e\", \"s\"): argument 'x' is declared int, the value it takes is of another type")
     t |> has_issue(issues, "passtype.das:16:")
+}
+
+struct PtB {
+    v : int
+}
+
+struct PtD : PtB {
+    w : int
+}
+
+// `a: d` upcasts its value through a declared result: `a` and `d` are values of two types
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_up_counted")]
+def pc_up(var p : Parser) : int {
+    rule("s", "d ';'") <| $(x : PtD?) => x.w
+    rule("s", "a") <| $(x : PtB?) => x.v
+    rule("d", "NUM") <| $(n : FlexToken) : PtD? => new PtD(v = 7, w = 1)
+    rule("a", "d") <| $(x : PtD?) : PtB? => x
+    rule("a", "'^'") <| $() : PtB? => new PtB(v = 5)
+}
+
+// `a: b` declares a const result for its int argument
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_const_counted")]
+def pc_const(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int const => x
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `a: b` declares the argument's own type as its result
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_same_counted")]
+def pc_same(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int => x
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+var pc_global = 9
+
+// `a: b` returns a global of the argument's type, not the argument
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_other_counted")]
+def pc_other(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) => pc_global
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+// `a: b` returns its argument and has a finally block with an effect
+[bison(tokens = CTok, lexer = calc_lex, counted = "pc_finally_counted")]
+def pc_finally(var p : Parser) : int {
+    rule("s", "a") <| $(x : int) => x + 1
+    rule("a", "b") <| $(x : int) : int {
+        return x
+    } finally {
+        pt_effects++
+    }
+    rule("b", "NUM") <| $(n : FlexToken) => 7
+}
+
+[test(description = "a ladder whose unit rules pass their value on through actions that return their argument runs as the same ladder written without them: on an accepted, a refused and an incomplete input, the same value and error, the same count of every counter, and contexts of one size")]
+def test_pass_through_as_actionless(t : T?) {
+    pass_counts(@@pt_counted, @@pt_counted_counts, "1 + 2 + 3")
+    pass_counts(@@pt_free_counted, @@pt_free_counted_counts, "1 + 2 + 3")
+    for (src in ["1 + 2 + 3", "1 1", "1 +"]) {
+        let with_actions = pass_counts(@@pt_counted, @@pt_counted_counts, src)
+        let without = pass_counts(@@pt_free_counted, @@pt_free_counted_counts, src)
+        t |> equal(with_actions.value, without.value, src)
+        for (k in range(length(without.c))) {
+            t |> equal(with_actions.c[k], without.c[k], "{src}: counter {k}")
+        }
+    }
+    t |> equal(typeinfo sizeof(make_pt_calc_stacks(0)), typeinfo sizeof(make_pt_free_stacks(0)))
+}
+
+[test(description = "an action is a pass-through only when its one statement returns its argument with no conversion: an upcast to the base class (the rules then hold values of two types; 1 gives 7, ^ gives 5, as with the action called), a const result, a global returned in its place and a finally block with an effect keep the action called; a declared result of the argument's own type is a pass-through")]
+def test_pass_through_needs_no_conversion(t : T?) {
+    let rows <- [
+        (name = "upcast", parse = @@pc_up_counted, counts = @@pc_up_counted_counts, value = 7, free = 0l),
+        (name = "const result", parse = @@pc_const_counted, counts = @@pc_const_counted_counts, value = 8, free = 0l),
+        (name = "same type", parse = @@pc_same_counted, counts = @@pc_same_counted_counts, value = 8, free = 1l),
+        (name = "another name", parse = @@pc_other_counted, counts = @@pc_other_counted_counts, value = 10, free = 0l),
+        (name = "finally", parse = @@pc_finally_counted, counts = @@pc_finally_counted_counts, value = 8, free = 0l)]
+    pt_effects = 0
+    for (row in rows) {
+        let r = pass_counts(row.parse, row.counts, "1")
+        t |> equal(r.value, row.value, row.name)
+        t |> equal(r.c[int(BisonCount.free_units)], row.free, row.name)
+    }
+    t |> equal(pt_effects, 1, "the finally block ran")
+    var q : Parser
+    parser_open(q, "^", "pt.txt")
+    t |> equal(pc_up(q), 5)
+    t |> success(!q.failed)
+}
+
+[test(description = "a reference argument is never a pass-through: a unit action that takes its value by reference and returns it fails the compile at the rule's line, as when the action is called")]
+def test_pass_through_reference_refused(t : T?) {
+    let body = ("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\") <| $(x : int&) => x\n"
+        + "    rule(\"s\", \"NUM\") <| $(n : FlexToken) => 2\n")
+    let issues = compile_issues("passref.das", grammar_module(body))
+    t |> has_issue(issues, "passref.das:16:")
 }
 
 // unnamed values of every owning kind: a tuple, a variant, a table and a string
