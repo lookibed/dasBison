@@ -507,8 +507,20 @@ def private stack_root(vals : BisonValues; r : int) : int {
     return k
 }
 
-//! the unit pass-throughs `a: b` - no action, one right-hand symbol, a rule, both rules yielding -
-//! whose reduce moves no value: `a` and `b` share one value stack
+//! the action is `$(x : T) => x` or `$(x : T) : T { return <- x }`: its one statement returns its
+//! one argument, a value, unchanged
+[arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
+def private passes_argument_on(rl : BisonRule) : bool {
+    let act = rl.action
+    return false if (act == null || length(act.arguments) != 1 || length(act.list) != 1 || length(act.finalList) != 0)
+    let arg = act.arguments[0]
+    return false if (arg._type == null || arg._type.flags.ref || !(act.list[0] is ExprReturn))
+    let value = (act.list[0] as ExprReturn).subexpr
+    return value != null && value is ExprVar && (value as ExprVar).name == arg.name
+}
+
+//! the unit pass-throughs `a: b` - no action or one that passes its argument on, one right-hand
+//! symbol, a rule, both rules yielding - whose reduce moves no value: `a` and `b` share one value stack
 [arch(at="../ARCHITECTURE_STACKS.md#unit-reduce")]
 def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : BisonValues) {
     let nrules = length(vals.rule_yields)
@@ -519,7 +531,7 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
     vals.unit_free |> resize(length(spec.rules))
     for (i, rl in count(), spec.rules) {
         let prod & = unsafe(g.builder.prods[i])
-        continue if (rl.action != null || length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
+        continue if ((rl.action != null && !passes_argument_on(rl)) || length(prod.rhs) != 1 || !sym_is_rule(prod.rhs[0]))
         let a = prod.lhs
         let b = sym_rule_of(prod.rhs[0])
         continue if (!vals.rule_yields[a] || !vals.rule_yields[b])
@@ -1115,8 +1127,9 @@ def private add_check(var out : TypeChecks; var joined : table<string>; var cond
     }
 }
 
-//! a check per action argument of production `i` the body does not name: its declared type is the
-//! type of the value it takes, as the action's own call checks a named one
+//! a check per action argument of production `i` the body does not name, and of a pass-through action
+//! no reduce calls: its declared type is the type of the value it takes, as the action's own call
+//! checks a named one
 [arch(at="../ARCHITECTURE_MACRO.md#values")]
 def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int; tp : TypeDeclPtr;
                                var out : TypeChecks; var joined : table<string>) {
@@ -1125,7 +1138,7 @@ def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonVa
     let at = rl.site.at
     return if (length(rl.action.arguments) != length(vals.values[i]))
     for (a, named, j in rl.action.arguments, rl.named, vals.values[i]) {
-        continue if (named)
+        continue if (named && !vals.unit_free[i])
         let s = g.builder.prods[i].rhs[j]
         var value : ExpressionPtr
         if (sym_is_rule(s)) {
