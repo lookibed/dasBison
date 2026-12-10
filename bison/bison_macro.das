@@ -956,12 +956,10 @@ struct private TypeChecks {
 def private agree_name(spec : BisonSpec) : string => "{spec.tables}`bison`types_agree"
 
 //! the type checks: every action of a rule returns the type of its first, a pass-through passes a
-//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`);
-//! none for a `counted` twin, whose annotated function's driver makes them over the same actions
+//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`)
 def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues;
                              parser_type : TypeDeclPtr) : TypeChecks {
     var out : TypeChecks
-    return <- out if (spec.tables != spec.func_name)
     let none : array<string>
     var tp <- clone_type(parser_type)
     tp.flags.constant = false
@@ -2209,15 +2207,19 @@ def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : 
                       var func : FunctionPtr; var errors : das_string) : bool {
     let parser <- clone_variable(func.arguments[0])
     var checks <- make_type_checks(spec, g, vals, parser._type)
-    return false if (!add_types_agree(checks, func.at, errors))
+    if (spec.tables != spec.func_name) {
+        checks.asserts |> clear()
+    } elif (!add_types_agree(checks, func.at, errors)) {
+        return false
+    }
     let gates = TypeChecks(flag = checks.flag)
     return false if (!add_context_parse(spec, vals, func, make_driver(spec, g, t, vals, checks, lexer, func.result, func.at), errors))
     return add_reduces(spec, g, vals, gates, parser, func.at, errors)
 }
 
 //! with `counted = "name"` (nothing without it), the public parse function `name` over the same rules with counters on:
-//! its own reduce functions, context and driver over the annotated function's tables and action
-//! functions, so a test pins the counts of the grammar it ships;
+//! its own reduce functions, context and driver over the annotated function's tables, action
+//! functions and type gate - it asserts no check itself - so a test pins the counts of the grammar it ships;
 //! called before the annotated function's body is rewritten, while the rules' action blocks live
 [arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t : LalrTables; vals : BisonValues;

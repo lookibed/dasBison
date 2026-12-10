@@ -4506,6 +4506,16 @@ def test_token_pass_through_check(t : T?) {
     t |> equal(compile_issues("tokpass2.das", grammar_module(good)), "")
 }
 
+[test(description = "a counted twin gates on its grammar's type checks too: a mistyped grammar with counted = \"...\" fails with the check's message alone, no error inside the twin's reduce functions or driver")]
+def test_counted_twin_type_mismatch(t : T?) {
+    let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"
+        + "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\")\n    root(\"top\")\n")
+    let src = replace(grammar_module(body), "lexer = lx)]", "lexer = lx, counted = \"calc_counted\")]")
+    let issues = compile_issues("twin.das", src)
+    t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
+    t |> equal(count(issues, "error["), 1, issues)
+}
+
 [test(description = "a unit class whose rules' types disagree fails the compile with the check's message alone: no error inside the generated driver at another rule's site")]
 def test_unit_class_type_mismatch(t : T?) {
     let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"

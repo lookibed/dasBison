@@ -94,9 +94,9 @@ interpreter and the JIT alike, with no tag to test and no boxing. The type agree
 cannot report by themselves - another action of the rule, or a pass-through, against the type of
 the rule's first action, compared as action types, not as stack types - is a `static_assert` the
 driver opens with, reported at the rule's line; the driver's loop and every reduce function are
-compiled only when every check holds, so a mismatch is reported by its check alone. Every gate
-is `static_if` on one constant, `<f>`bison`types_agree`, the checks' conjunction: the code grows
-with the checks once, not per reduce function.
+compiled only when every check holds, so a mismatch is reported by its check alone. Every gate,
+the `counted` twin's too, is `static_if` on one constant, `<f>`bison`types_agree`, the checks'
+conjunction (equal checks once): the code grows with the checks once, not per reduce function.
 
 ## Compile-time tables {#compile-time-tables}
 
