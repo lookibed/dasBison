@@ -1,7 +1,8 @@
 # dasBison Code Review Checklist
 
 **Read `REVIEW_COMMON.md` (package root) first - its contract binds this checklist.** Architecture
-docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTURE_STACKS.md` and `ARCHITECTURE_ERRORS.md`.
+docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTURE_STACKS.md`, `ARCHITECTURE_ERRORS.md` and
+`ARCHITECTURE_READER.md`.
 
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
@@ -158,9 +159,9 @@ fresh one (`ARCHITECTURE_STACKS.md#macro-stacks`).
 **A diff that gives a front end - the `%bison~` reader or a new one - its own table builder,
 precedence resolution or driver, rather than handing its grammar to `[bison]`'s back end, is a
 defect** - both forms of a grammar must give the same tables, values and errors
-(`ARCHITECTURE_MACRO.md#reader`).
+(`ARCHITECTURE_READER.md#reader`).
 
 **A diff that makes `bison_reader_source` put a line of its output anywhere but on the line of the
 text it came from, or makes the reader's text end anywhere but at the first `%%`, is a defect** -
 the output holds the text's lines, the closing `}` on the `%%` line, and diagnostics land on the
-wrong line otherwise (`ARCHITECTURE_MACRO.md#reader`).
+wrong line otherwise (`ARCHITECTURE_READER.md#reader`).
