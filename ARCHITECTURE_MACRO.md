@@ -227,11 +227,12 @@ defines; a call inside a helper resolves in `bison_parser`, and the types the ma
 `bison_free_stack`, whose instance lives in the grammar's module, so a `finalize` the module defines
 for `array<int>` or for an array of its value type does not replace that free; a helper generic over
 the parser keeps no container local, handing the held token's kind to a function of `bison_parser`
-(`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
-language's: a `delete` of a value calls the `finalize` its type has where the drop is compiled, in the
-grammar's module - the user's for a user's type, and for a builtin container any the module defines
-(`FOLLOWUP_LEDGER.md`, "a module's `finalize` of a container value") - and `invoke` of the reduce
-table's entry is no call by name.
+(`bison_default_text_at_read_of`) that frees its own; a dropped rule value that is an array or a
+table is freed by `builtin::finalize` in `bison_drop_value` (`ARCHITECTURE_STACKS.md#value-drops`).
+Two spellings stay the language's: that helper's `delete` of any other type, which calls the
+`finalize` the type has in the grammar's module - the user's for a user's type, and for a container
+member of a struct or tuple the module's `finalize` of the member's type (`FOLLOWUP_LEDGER.md`, "a
+module's `finalize` of a container member") - and `invoke` of the reduce table's entry.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.

@@ -62,7 +62,11 @@ the action returns, so a value the action read without moving it on is finalized
 on leaves an empty local, and moves a value the action takes without naming it out of its slot and
 deletes it before the action runs, so the slot holds a default and the next write over it finalizes
 nothing twice (`test_unnamed_value_finalized_once`, `test_unnamed_values_heap_flat`); a refused action's result, which is never stored
-(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. A value a failed
+(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. Each of these drops
+is one call of `bison_drop_value`, which frees a dynamic array or a table by `builtin::finalize` - as
+a module defining no `finalize` for it would - and a value of any other type by `delete`, so the
+module's `finalize` of its own type runs once per value and its `finalize` of a builtin container
+never replaces the builtin's (`test_container_values_freed_by_builtin`). A value a failed
 parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
 finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
 heap stays flat across failed parses (`test_left_values_heap_flat`, `test_unit_reduce_heap_values`);
