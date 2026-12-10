@@ -91,9 +91,10 @@ that at zero (`ARCHITECTURE_MACRO.md#macro-driver`).
 rather than as locals moved out of their slots last symbol first, is a defect** - argument evaluation order is not
 defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-driver`).
 
-**A diff that makes the code `[bison]` generates call a function of `bison_parser` by its bare name,
-rather than as `bison_parser::<name>`, is a defect** - a function of the user's module with a
-matching signature replaces a generic helper silently (`ARCHITECTURE_MACRO.md#macro-driver`,
+**A diff that makes the code `[bison]` generates call a function of `bison_parser` or a builtin, or
+build a struct of `bison_parser`, by its bare name - rather than as `bison_parser::<name>`,
+`$::<name>` or `builtin::<name>` - is a defect** - a function of the user's module with a matching
+signature replaces a generic helper or builtin silently (`ARCHITECTURE_MACRO.md#macro-driver`,
 `test_helpers_resolve_to_bison`).
 
 **A diff that makes the generated driver, or a helper it calls, name `FlexLexer` or `FlexToken`,

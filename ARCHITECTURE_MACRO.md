@@ -211,14 +211,22 @@ When an action runs, relative to the lexer:
   The refused token, its position and the expected set are those of `accepting`
   (`ARCHITECTURE.md#default-reductions`).
 - Under `accepting` every action runs after the next token is scanned.
-The generated code lives in the user's module, so a call it makes by a bare name is resolved among
-that module's functions too: a function of the module whose signature matches wins over a generic
-helper - `bison_drop_slot`, `bison_grow`, `bison_free_stack`, and every helper that takes the
-parser as `auto` - with no diagnostic, and one with a concrete helper's signature makes the call
-ambiguous. Every call the generated code makes to a function of `bison_parser` - in the driver, the
-reduce functions, `<func>_with` and the table initializers - is spelled `bison_parser::<name>`, so
-it reaches the package's helper whatever the module defines; a call inside a helper resolves in
-`bison_parser` (`test_helpers_resolve_to_bison`).
+The generated code lives in the user's module, so a name it uses bare is resolved among that
+module's names too: a function of the module whose signature matches wins over a generic helper or
+builtin - `bison_drop_slot`, `bison_grow`, `bison_free_stack`, every helper that takes the parser as
+`auto`, `reserve`, `key_exists` - with no diagnostic, one with a concrete function's signature makes
+the call ambiguous, and a struct of the package's name makes its constructor ambiguous. Every call the
+generated code makes to a function of `bison_parser` - in the driver, the reduce functions,
+`<func>_with`, `make_<func>_stacks` and the table initializers - is spelled `bison_parser::<name>`,
+the `BisonPos` it builds `bison_parser::BisonPos`, the builtins `$::length` and `$::empty` (in nodes
+the macro builds, since a template cannot spell `$::`) and `builtin::reserve`, `builtin::key_exists`,
+`builtin::to_array_move`, so each reaches the package's or the builtin's function whatever the module
+defines; a call inside a helper resolves in `bison_parser`, and the types the macro names
+(`BisonRefusal`, `BisonCounts`) are resolved where the macro is compiled
+(`test_helpers_resolve_to_bison`). Two spellings stay the language's: a `delete` of a value calls the
+`finalize` its type has, the user's for a user's type, and `invoke` of the reduce table's entry is no
+call by name. A module named `bison_parser` cannot hold a grammar: requiring `bison/bison_macro` from
+it fails with `circular dependency 'bison/bison_parser'`.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.

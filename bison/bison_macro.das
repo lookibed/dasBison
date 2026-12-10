@@ -78,10 +78,10 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
     let first = index is ExprConstInt && (index as ExprConstInt).value == 0
     var past : ExpressionPtr
     if (first) {
-        past = call_node("empty", [var_node(stack, at)], at)
+        past = call_node("$::empty", [var_node(stack, at)], at)
     } else {
         past = new ExprOp2(at = at, op := ">=", left = clone_expression(index),
-                           right = call_node("length", [var_node(stack, at)], at))
+                           right = call_node("$::length", [var_node(stack, at)], at))
     }
     var grow = new ExprBlock(at = at)
     grow.list |> append_all <| tick(spec, BisonCount.stack_grows, at)
@@ -555,6 +555,9 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
 //! the private global `name` initialized as `to_array_move([vals...])`
 def private table_global(name : string; vals : array<auto>; at : LineInfo; var errors : das_string) : bool {
     var init = convert_to_expression(vals, at)
+    if (init is ExprCall && (init as ExprCall).name == "to_array_move") {
+        (init as ExprCall).name := "builtin::to_array_move"
+    }
     if (!(compiling_module() |> add_global_private_var(name, at, init))) {
         errors := "can't add the global {name}"
         return false
@@ -858,7 +861,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
     for (name in spec.stacks) {
         continue if (name == "bison`refusal")
         reserves |> push <| qmacro_expr() {
-            bison`s.$f(name) |> reserve(bison`reserve)
+            bison`s.$f(name) |> builtin::reserve(bison`reserve)
         }
     }
     let maker = "make_{spec.func_name}_stacks"
@@ -968,9 +971,10 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
     drive.body = body
     let g_reduce = reduce_table(spec)
     let fill = reduce_fill(spec)
+    var reduce_empty = call_node("$::empty", [var_node(g_reduce, at)], at)
     var args2 <- [for (a in args); clone_expression(a)]
     var with_body = qmacro_block() {
-        if (empty($i(g_reduce))) {
+        if ($e(reduce_empty)) {
             $c(fill)()
         }
         static_if (typeinfo can_copy($c(dname)($a(args)))) {
@@ -1480,13 +1484,14 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; c
     }
     let fill_name = reduce_fill(spec)
     var fill = qmacro_function(fill_name) $() {
-        $i(g_reduce) <- to_array_move($e(fns))
+        $i(g_reduce) <- builtin::to_array_move($e(fns))
     }
     fill.flags |= FunctionFlags.privateFunction | FunctionFlags.generated
     fill |> append_annotation("$", "cold_path")
     let init_name = "{g_reduce}`init"
+    var reduce_empty = call_node("$::empty", [var_node(g_reduce, at)], at)
     var init = qmacro_function(init_name) $() {
-        if (empty($i(g_reduce))) {
+        if ($e(reduce_empty)) {
             $c(fill_name)()
         }
     }
@@ -1701,6 +1706,9 @@ def private make_refused(spec : BisonSpec; t : LalrTables; tab_names, tab_kind_t
     let tab_kind_names = table_ref("kind_names")
     var release <- make_release()
     var restore <- make_restore(spec, t, tab_names)
+    let here = LineInfo()
+    var ans_text : ExpressionPtr = new ExprField(at = here, value = var_node("bison`ans", here), name := "text")
+    var no_text = call_node("$::empty", [ans_text], here)
     if (empty(spec.on_error)) {
         return <- qmacro_block_to_array() {
             $b(restore)
@@ -1737,7 +1745,7 @@ def private make_refused(spec : BisonSpec; t : LalrTables; tab_names, tab_kind_t
             bison`term = bison`sub
             continue
         }
-        if (empty(bison`ans.text)) {
+        if ($e(no_text)) {
             bison`ans.text = bison_parser::bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
                                                         $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                                         bison`states, bison`low, bison`saved, bison`nsaved)
@@ -1811,9 +1819,9 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
     return <- none if (!spec.positions)
     let p = spec.param
-    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(BisonPos()), false)
+    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(bison_parser::BisonPos()), false)
     var shift <- qmacro_block_to_array() {
-        let bison`pos = BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
+        let bison`pos = bison_parser::BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
     }
     shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
     return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))
@@ -1946,7 +1954,7 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
     var cells <- tick(spec, BisonCount.action_reads)
     var may_default = qmacro(bison`act == 0 && bison`def >= 0)
     if (!empty(t.no_default)) {
-        may_default = qmacro($e(may_default) && !($i(tab_no_default) |> key_exists(bison`cell)))
+        may_default = qmacro($e(may_default) && !($i(tab_no_default) |> builtin::key_exists(bison`cell)))
     }
     return <- qmacro_block_to_array() {
         $b(counted)
