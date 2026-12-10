@@ -948,7 +948,7 @@ def private make_release() : array<ExpressionPtr> {
 //! the type checks a typed stack cannot make itself readable, and their conjunction
 struct private TypeChecks {
     asserts : array<ExpressionPtr>
-    agree : ExpressionPtr           //!< the checks joined `a ? b : false` - an `&&` of two folded checks is LINT007; null with no check
+    agree : ExpressionPtr           //!< the checks joined `a ? b : false`, each node made once - an `&&` of two folded checks is LINT007; null with no check
     flag : string                   //!< the private global `agree` initializes, "" with no check
 }
 
@@ -996,7 +996,11 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
         let key = describe(cond)
         continue if (joined |> key_exists(key))
         joined |> insert(key)
-        out.agree = out.agree == null ? cond : qmacro($e(out.agree) ? $e(cond) : false)
+        if (out.agree == null) {
+            out.agree = cond
+        } else {
+            out.agree = new ExprOp3(at = at, op := "?", subexpr = out.agree, left = cond, right = new ExprConstBool(at = at, value = false))
+        }
     }
     out.flag = out.agree != null ? agree_name(spec) : ""
     return <- out
