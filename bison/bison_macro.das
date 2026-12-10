@@ -2243,15 +2243,26 @@ def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t 
     return true
 }
 
+//! the annotated function takes one argument, a parser struct - not a generic, since the struct types
+//! the stacks and the actions
+def private check_parser_arg(func : FunctionPtr; var errors : das_string) : bool {
+    if (length(func.arguments) != 1) {
+        errors := "[bison] takes one argument: var p : Parser"
+        return false
+    }
+    if (func.arguments[0]._type.isAuto) {
+        errors := "[bison] {func.name}: the parser argument is generic; a [bison] parser takes one parser struct, which types its stacks and actions"
+        return false
+    }
+    return true
+}
+
 [function_macro(name="bison")]
 class BisonMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup;
                        var args : AnnotationArgumentList;
                        var errors : das_string) : bool {
-        if (length(func.arguments) != 1) {
-            errors := "[bison] takes one argument: var p : Parser"
-            return false
-        }
+        return false if (!check_parser_arg(func, errors))
         let ba = bison_args(args)
         if (!empty(ba.err)) {
             errors := ba.err

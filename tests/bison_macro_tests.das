@@ -4516,6 +4516,16 @@ def test_counted_twin_type_mismatch(t : T?) {
     t |> equal(count(issues, "error["), 1, issues)
 }
 
+[test(description = "a [bison] function whose parser argument is generic fails at the annotation with one error that says so, for auto and auto(P), not with errors inside the generated stacks")]
+def test_generic_parser_refused(t : T?) {
+    for (tp in ["auto", "auto(P)"]) {
+        let src = replace(grammar_module("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"), "var p : Parser", "var p : {tp}")
+        let issues = compile_issues("generic.das", src)
+        t |> has_issue(issues, "[bison] calc: the parser argument is generic; a [bison] parser takes one parser struct")
+        t |> equal(count(issues, "error["), 1, issues)
+    }
+}
+
 [test(description = "a unit class whose rules' types disagree fails the compile with the check's message alone: no error inside the generated driver at another rule's site")]
 def test_unit_class_type_mismatch(t : T?) {
     let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"
