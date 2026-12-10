@@ -175,12 +175,13 @@ of this module or of a module that requires it may parse before that `[init]` ru
 the macro's own functions, placed where the `[bison]` function stands in the module: daslang
 initializes a module's globals in declaration order, so a global of the grammar's module declared
 above the `[bison]` function finds them empty and cannot parse, one declared below it can.
-The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
-refusal record and the root's value stack - as local references into the context it works on in
-place (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
-production. `LR_MAX_REDUCES` bounds the reduces between two shifts, as in `lr_parse`;
-at the bound the driver reads a token if it holds none, so the refusal names one and its expected
-set, as `lr_parse` does.
+The driver names the stacks it uses itself - states, tokens, read-time states, positions, the refusal record and
+the root's value stack - as local references into the context it works on in place (`ARCHITECTURE_STACKS.md#macro-stacks`);
+a reduce function names only its production's stacks. The tables it reads are arguments of the function it runs in,
+`<f>`bison`drive`, which `<f>_with` calls with the globals once per parse, the reduce table filled: a module global
+without `solid_context` is looked up by mangled name at every interpreted access, a local reference read with a local
+index is two nodes, an argument read with one is one fused node (`test_driver_loop_reads_no_global`). `LR_MAX_REDUCES`
+bounds the reduces between two shifts, as in `lr_parse`; at the bound the driver reads a token if it holds none, so the refusal names one and its expected set, as `lr_parse` does.
 
 When an action runs, relative to the lexer:
 - Whether the next token is scanned when an action runs depends on the path, not the state: the

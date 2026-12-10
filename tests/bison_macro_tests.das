@@ -4292,14 +4292,91 @@ def private walk_driver(n : int; func : string) : tuple<text : string; issues : 
 
 [test(description = "a reduce reaches its production's work in one read: in the driver of a chain of 300 productions the production number is only declared and used as an index - no comparison on it - and the reduce table is read at it once")]
 def test_reduce_reads_its_production(t : T?) {
-    let got = walk_driver(300, "ch_with")
+    let got = walk_driver(300, "ch`bison`drive")
     t |> equal(got.issues, "")
     let named = count(got.text, "bison`prod")
     let declared = count(got.text, "let bison`prod")
     let indexed = count(got.text, "[bison`prod]")
     t |> success(named > 0, "the driver names the production")
     t |> equal(named, declared + indexed, got.text)
-    t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
+    t |> equal(count(got.text, "bison`tab`reduce[bison`prod]"), 1)
+}
+
+//! the global variables named inside the `while` loops of the expressions it visits, and the tables
+//! (`bison`tab`<col>`) named there other than as the function's arguments
+class private LoopGlobals : AstVisitor {
+    loops : int
+    seen : int
+    names : array<string>
+    tables : array<string>
+    def override preVisitExprWhile(expr : ExprWhile?) : void {
+        loops++
+        seen++
+    }
+    def override visitExprWhile(var expr : ExprWhile?) : ExpressionPtr {
+        loops--
+        return expr
+    }
+    def override preVisitExprVar(expr : ExprVar?) : void {
+        return if (loops == 0)
+        if (!expr.varFlags.local && !expr.varFlags.argument && !expr.varFlags._block) {
+            names |> push(string(expr.name))
+        }
+        if (starts_with(string(expr.name), "bison`tab`") && !expr.varFlags.argument) {
+            tables |> push(string(expr.name))
+        }
+    }
+}
+
+//! the globals the loops of the compiled function `func` of the module `text` name, the tables they
+//! read other than as arguments and the number of loops; the issues when it does not compile
+def private loop_globals(text, func : string) : tuple<names : array<string>; tables : array<string>; loops : int; issues : string> {
+    var names, tables : array<string>
+    var loops = 0
+    let issues = compiled_body("loop_globals.das", text, func) $(body) {
+        var walker = new LoopGlobals()
+        make_visitor(*walker) $(adapter) {
+            body |> visit(adapter)
+        }
+        names |> push_from(walker.names)
+        tables |> push_from(walker.tables)
+        loops = walker.seen
+        unsafe {
+            delete walker
+        }
+    }
+    return (names <- names, tables <- tables, loops = loops, issues = issues)
+}
+
+//! `dispatch_module`'s `uf` with every table read the driver can emit: a `%nonassoc` cell, a
+//! `reclassify` hook, an `on_error` hook, `end_before` and a `counted` twin
+let private LOOP_TABLES_HOOKS = ("def lg_kind(p : Parser) : int \{\n    return p.lexer.tok.kind\n\}\n"
+    + "[unused_argument(p, r, expected)]\ndef lg_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n"
+    + "    return BisonAnswer()\n\}\n")
+
+[test(description = "the driver reads its tables as the drive function's arguments: the while loop of the drive and of its counted twin's names no global variable and reads every table as an argument - a plain grammar, and one with a %nonassoc cell, a reclassify hook, an on_error hook and end_before")]
+def test_driver_loop_reads_no_global(t : T?) {
+    let plain = loop_globals(dispatch_module(3), "uf`bison`drive")
+    t |> equal(plain.issues, "")
+    t |> success(plain.loops > 0, "the driver's loop walked")
+    t |> equal(plain.names, default<array<string>>)
+    t |> equal(plain.tables, default<array<string>>)
+    var full = replace(dispatch_module(3), "[bison(tokens = Tok, lexer = lx)]\ndef uf",
+                       "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, counted = \"uf_counted\", reclassify = lg_kind, on_error = lg_hook, end_before = true)]\ndef uf")
+    full = replace(full, "rule(\"[+()]\")", "rule(\"[+<()]\")")
+    full = replace(full, "    rule(\"top\", \"e\")", "    prec_nonassoc(\"'<'\")\n    prec_left(\"'+'\")\n    rule(\"e\", \"e '<' e\") <| $(a, b : int) => a < b ? 1 : 0\n    rule(\"top\", \"e\")")
+    t |> success(find(full, "prec_nonassoc") >= 0 && find(full, "lg_hook") >= 0 && find(full, "[+<()]") >= 0, full)
+    for (func in ["uf`bison`drive", "uf_counted`bison`drive"]) {
+        let got = loop_globals(full, func)
+        t |> equal(got.issues, "")
+        t |> success(got.loops > 0, "{func}'s loop walked")
+        t |> equal(got.names, default<array<string>>, func)
+        t |> equal(got.tables, default<array<string>>, func)
+    }
+    let driver = walk_driver(3, "uf`bison`drive")
+    for (col in ["action", "defred", "defaulted", "kind_terms", "len", "lhs", "goto", "reduce"]) {
+        t |> success(find(driver.text, "bison`tab`{col}") >= 0, "{col} read through its argument")
+    }
 }
 
 //! the string constants of the expressions it visits: how many and the longest
@@ -4392,9 +4469,9 @@ def test_int_table_round_trip(t : T?) {
 
 [test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
 def test_no_nonassoc_lookup(t : T?) {
-    let got = walk_driver(2, "uf_with")
+    let got = walk_driver(2, "uf`bison`drive")
     t |> equal(got.issues, "")
-    t |> success(find(got.text, "bison`act = uf`bison`action[") >= 0, got.text)
+    t |> success(find(got.text, "bison`act = bison`tab`action[") >= 0, got.text)
     t |> equal(count(got.text, "no_default"), 0, got.text)
     t |> equal(count(got.text, "key_exists"), 0, got.text)
     for (parse in [@@assoc, @@assoc_consistent, @@assoc_accepting]) {
@@ -4414,9 +4491,9 @@ def test_unit_reduce_has_no_function(t : T?) {
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
 def test_loop_head_inline(t : T?) {
-    let got = walk_driver(2, "uf_with")
+    let got = walk_driver(2, "uf`bison`drive")
     t |> equal(got.issues, "")
-    t |> success(find(got.text, "uf`bison`defaulted") >= 0, "the head reads the defaulted row")
+    t |> success(find(got.text, "bison`tab`defaulted[") >= 0, "the head reads the defaulted row")
     for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
         t |> success(find(got.text, helper) < 0, "the body calls {helper}")
     }
@@ -4642,7 +4719,7 @@ def test_driver_hot_path_lint(t : T?) {
 
 [test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
 def test_stacks_in_place(t : T?) {
-    let driver = walk_driver(2, "uf_with")
+    let driver = walk_driver(2, "uf`bison`drive")
     t |> equal(driver.issues, "")
     let reduce = walk_driver(2, "uf`bison`red`1")
     t |> equal(reduce.issues, "")
