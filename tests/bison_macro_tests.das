@@ -4429,14 +4429,53 @@ let private REDUCE_CENSUS = (name = "reduce_census.das",
     text = ("options gen2\nmodule reduce_census public\nrequire daslib/ast_boost\nrequire daslib/strings_boost\n"
         + "[function_macro(name=\"emitted_reduces\")]\nclass EmittedReduces : AstFunctionAnnotation \{\n"
         + "    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool \{\n"
-        + "        var fns = 0\n        var checks = 0\n        var gates = 0\n"
+        + "        var fns = 0\n        var checks = 0\n        var gates = 0\n        var joined = 0\n        var code = 0\n"
         + "        compiling_module() |> for_each_function(\"\") $(fn) \{\n"
+        + "            let text = describe(fn.body)\n            code += length(text)\n"
         + "            if (find(string(fn.name), \"`bison`red`\") >= 0) \{\n"
-        + "                let text = describe(fn.body)\n                fns++\n"
+        + "                fns++\n"
         + "                checks += count(text, \"stripped_typename\")\n                gates += count(text, \"`bison`types_agree\")\n"
         + "            \}\n        \}\n"
-        + "        errors := \"census: \{fns\} reduce functions, \{checks\} type checks, \{gates\} gate names\"\n"
+        + "        for_each_global(compiling_module()) $(v) \{\n"
+        + "            if (ends_with(string(v.name), \"`bison`types_agree\")) \{\n"
+        + "                joined += count(describe(v.init), \"stripped_typename\") / 2\n"
+        + "            \}\n        \}\n"
+        + "        errors := \"census: \{fns\} reduce functions, \{checks\} type checks, \{gates\} gate names, \{joined\} joined checks, code \{code\} \"\n"
         + "        return false\n    \}\n\}\n"))
+
+//! a module over `Tok` with `n` more named tokens `T1`..`Tn`, whose `[bison]` grammar `e: NUM | e T1 | ... | e Tn` -
+//! one type check per extra rule - is censused by `[emitted_reduces]`
+def private census_module(n : int) : string {
+    let kinds = join([for (k in range(1, n + 1)); "    T{k}\n"], "")
+    let rules = join([for (k in range(1, n + 1)); "    rule(\"e\", \"e T{k}\") <| $(a : int; t : FlexToken) => a + {k}\n"], "")
+    let head = "require reduce_census\nenum Tok \{\n    NUM = 256\n{kinds}\}\n"
+    return replace(bison_module(head, "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n{rules}"), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+}
+
+//! the number after `word ` in `text`, -1 when `word` is not in it
+def private number_after(text, word : string) : int {
+    let at = find(text, "{word} ")
+    return at < 0 ? -1 : to_int(slice(text, at + length(word) + 1))
+}
+
+[test(description = "a grammar's emitted code grows with its rules, not with their square: the functions [bison] emits for 16 rules each with a type check are at most twice those for 8 (twice the rules, a constant driver and lexer besides)")]
+def test_emitted_code_linear_in_rules(t : T?) {
+    let small = compile_issues("census8.das", census_module(8), [REDUCE_CENSUS])
+    let large = compile_issues("census16.das", census_module(16), [REDUCE_CENSUS])
+    let a = number_after(small, "code")
+    let b = number_after(large, "code")
+    t |> success(a > 0 && b > 0, "{small}\n{large}")
+    t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
+}
+
+[test(description = "equal type checks are joined once: two token pass-throughs into one rule make one check in the gate's constant, while the driver still asserts each")]
+def test_equal_checks_joined_once(t : T?) {
+    let head = "require reduce_census\nenum Tok \{\n    NUM = 256\n    ID\n\}\n"
+    let body = ("    rule(\"top\", \"e\") <| $(a : FlexToken) => a.line\n"
+        + "    rule(\"e\", \"'x' NUM\") <| $(n : FlexToken) => n\n    rule(\"e\", \"NUM\")\n    rule(\"e\", \"ID\")\n    root(\"top\")\n")
+    let src = replace(bison_module(head, body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+    t |> has_issue(compile_issues("joined.das", src, [REDUCE_CENSUS]), "1 joined checks")
+}
 
 [test(description = "the type checks' gate costs a reduce function one name: before inference no reduce function's code holds a type check, each names the one constant the checks' conjunction initializes, and the driver still reports a check that fails")]
 def test_reduce_gate_is_one_name(t : T?) {
@@ -4447,7 +4486,7 @@ def test_reduce_gate_is_one_name(t : T?) {
         + "    rule(\"e\", \"s\")\n    rule(\"s\", \"'x'\") <| $() => 5\n")
     let src = replace(bison_module("require reduce_census\n{TOK_ENUM}", body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
     let issues = compile_issues("census.das", src, [REDUCE_CENSUS])
-    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names")
+    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names, 4 joined checks")
     let wrong = replace(body, "=> a - 1", "=> \"one\"")
     let failed = compile_issues("census2.das", grammar_module(wrong))
     t |> has_issue(failed, "rule(\"e\", \"e '-' NUM\"): the action returns another type than the one of rule(\"e\", \"NUM\")")

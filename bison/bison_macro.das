@@ -966,6 +966,7 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
     var tp <- clone_type(parser_type)
     tp.flags.constant = false
     tp.flags.ref = false
+    var joined : table<string>
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
         let k = vals.rule_action[lhs]
@@ -994,6 +995,9 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
         var check = qmacro(static_assert($e(cond), $v(msg)))
         check.at = at
         out.asserts |> push(check)
+        let key = describe(cond)
+        continue if (joined |> key_exists(key))
+        joined |> insert(key)
         out.agree = out.agree == null ? cond : qmacro($e(out.agree) ? $e(cond) : false)
     }
     out.flag = out.agree != null ? agree_name(spec) : ""
