@@ -5049,9 +5049,7 @@ def finalize(var f : UvFin) {
 
 //! takes the refused token as `+`
 [unused_argument(p, r, expected)]
-def uv_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
-    return BisonAnswer(kind = '+')
-}
+def uv_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer(kind = '+')
 
 // actions that take a finalized value and never name it, on every way a reduce or a parse can end: `+`
 // accepts, `*` names it, `-` refuses from the action, `/` panics in the action, `1 1` is refused with the
@@ -5065,7 +5063,9 @@ def uv_calc(var p : Parser) : int {
         return 0
     }
     rule("s", "f '/'") <| $(a : UvFin) : int {
-        panic("boom")
+        if (uv_made > 0) {
+            panic("boom")
+        }
         return 0
     }
     rule("f", "NUM") <| $(n : FlexToken) : UvFin {

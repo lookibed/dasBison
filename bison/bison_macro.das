@@ -693,7 +693,7 @@ def private add_unnamed_types(spec : BisonSpec; i : int; parser_type : TypeDeclP
     var body = new ExprBlock(at = at)
     body.list |> emplace_new <| new ExprReturn(at = at, subexpr = new ExprConstBool(at = at, value = true))
     fn.body = body
-    fn.flags |= FunctionFlags.generated
+    fn.flags.generated = true
     force_generated(fn.body, true)
     if (!(compiling_module() |> add_function(fn))) {
         errors := "can't add the typing function of {rule_name(spec, i)}"
