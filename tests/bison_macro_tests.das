@@ -4567,14 +4567,15 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
+//! the bound of `test_nodes_per_rule_bounded`: 359 nodes a checked production makes, in the parse,
+//! its counted twin and the type checks, with every per-production statement built as a node; the
+//! smallest of those statements put back as a template makes 379, every statement a template 1151
+let private NODES_PER_RULE = 365
+
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
 //! with the difference - every node the macro allocated, kept or dropped, since none is collected
 //! before the module's compile ends
-//! the bound of `test_nodes_per_rule_bounded`: 411 nodes a production with counters built as nodes, 1151 with
-//! every per-production statement a template copy
-let private NODES_PER_RULE = 450
-
 let private NODE_CENSUS = (name = "node_census.das",
     text = ("options gen2\nmodule node_census public\nrequire daslib/ast_boost\nvar private before = 0ul\n"
         + "[function_macro(name=\"nodes_mark\")]\nclass NodesMark : AstFunctionAnnotation \{\n"
@@ -4598,7 +4599,10 @@ def test_nodes_per_rule_bounded(t : T?) {
     let a = number_after(small, "nodes")
     let b = number_after(large, "nodes")
     t |> success(a > 0 && b > a, "{small}\n{large}")
-    t |> success((b - a) / 8 <= NODES_PER_RULE, "8 rules: {a} nodes, 16 rules: {b} nodes, {(b - a) / 8} a rule")
+    t |> success((b - a) / 8 <= NODES_PER_RULE, ("8 rules: {a} nodes, 16 rules: {b} nodes, {(b - a) / 8} a rule, bound {NODES_PER_RULE}: "
+        + "the nodes [bison] makes per checked production - its reduce code in the parse and in the counted twin, and its type check - "
+        + "every one allocated until the module's compile ends. Over the bound, a per-production statement is likely built by a qmacro "
+        + "template again; a change that emits more code per production on purpose raises the bound to its new count, with the reason, in the same commit"))
 }
 
 [test(description = "equal type checks are joined once: two token pass-throughs into one rule make one check in the gate's constant, while the driver still asserts each")]
