@@ -159,51 +159,34 @@ def bison_cell_set(cells : array<int>) : table<int> {
     return <- out
 }
 
-//! `cells` as the text `bison_int_table` reads: the cells in decimal, `,`-separated, a run of N zeros
-//! as `zN`. The macro emits an int table as one string, not as one literal node per cell.
+//! The `n` cells of an int table `bison_pack_ints` packed into `chunks`: decimal cells, each ended by
+//! `,`, and `zN` a run of N cells of `fill`; a chunk ends at a cell's end, so the chunks read in turn.
 [arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
-def bison_pack_ints(cells : array<int>) : string {
-    return build_string() $(var w) {
-        var zeros = 0
-        for (c in cells) {
-            if (c == 0) {
-                zeros++
-                continue
-            }
-            if (zeros > 0) {
-                w |> write("z{zeros},")
-                zeros = 0
-            }
-            w |> write("{c},")
-        }
-        if (zeros > 0) {
-            w |> write("z{zeros},")
-        }
-    }
-}
-
-//! The cells `bison_pack_ints` packed into `packed`.
-[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
-def bison_int_table(packed : string) : array<int> {
+def bison_int_table(n, fill : int; chunks : array<string>) : array<int> {
     var out : array<int>
-    peek_data(packed) $(bytes) {
-        let n = length(bytes)
-        var i = 0
-        while (i < n) {
-            let run = int(bytes[i]) == 'z'
-            i += run ? 1 : 0
-            let neg = int(bytes[i]) == '-'
-            i += neg ? 1 : 0
-            var v = 0
-            while (int(bytes[i]) != ',') {
-                v = v * 10 + (int(bytes[i]) - '0')
+    out |> reserve(n)
+    for (packed in chunks) {
+        peek_data(packed) $(bytes) {
+            let len = length(bytes)
+            var i = 0
+            while (i < len) {
+                let run = int(bytes[i]) == 'z'
+                i += run ? 1 : 0
+                let neg = int(bytes[i]) == '-'
+                i += neg ? 1 : 0
+                var v = 0
+                while (int(bytes[i]) != ',') {
+                    v = v * 10 + (int(bytes[i]) - '0')
+                    i++
+                }
                 i++
-            }
-            i++
-            if (run) {
-                out |> resize(length(out) + v)
-            } else {
-                out |> push(neg ? -v : v)
+                if (!run) {
+                    out |> push(neg ? -v : v)
+                    continue
+                }
+                for (_ in range(v)) {
+                    out |> push(fill)
+                }
             }
         }
     }

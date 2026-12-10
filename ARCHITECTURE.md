@@ -31,11 +31,12 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   in a right-hand side and in `%bison~` text. Emits no code.
 - `bison/bison_parser.das` - what a generated parser runs on: `ParserStatus`, `Parser` (the
   dasFlex parser), `parser_open`, `text(lx, token)`, and the helpers the driver calls (`bison_grow`, `bison_terminal`,
-  `bison_expected`, `bison_default_text_at_read`, `bison_error_at`, `bison_lexer_failed`), an action's
+  `bison_expected`, `bison_default_text_at_read`, `bison_error_at`, `bison_lexer_failed`), the decoder of
+  the packed tables a module's globals start from (`bison_int_table`), an action's
   `bison_refuse`, and the `on_error` hook's `BisonRefusal` and `BisonAnswer`. Builds no tables.
 - `bison/bison_macro.das` - the `[bison]` function annotation: reads the body's calls, builds and
-  resolves the tables, and emits the globals, the action functions and the driver. Holds no
-  runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
+  resolves the tables, packs the int tables (`bison_pack_ints`), and emits the globals, the action
+  functions and the driver. Holds no runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
   its driver's stacks: `ARCHITECTURE_STACKS.md`; its errors: `ARCHITECTURE_ERRORS.md`.
 - `bison/bison_reader.das` - the `%bison~` reader: `bison_reader_source` (the text into the source
   of a `[bison]` function, `BisonReaderOutput`) and the `BisonReader` reader macro. Builds no

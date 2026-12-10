@@ -488,12 +488,80 @@ def private table_global(name : string; vals : array<auto>; at : LineInfo; var e
     return true
 }
 
-//! the private global `name` of the int table `cells`, initialized as `bison_int_table("<packed>")`, or
-//! as `set_fn(<that>)`: one string node, however many cells the table has
+//! the longest chunk of a packed table, in bytes: under the 16,380 bytes MSVC takes in one string
+//! literal of an AOT build
+let BISON_TABLE_CHUNK = 4096
+
+//! An int table as `bison_int_table` reads it: `fill` the cell a `zN` run repeats, `chunks` the text.
+struct BisonPacked {
+    fill : int
+    chunks : array<string>
+}
+
+//! the cell `cells` holds most often, the least such cell on a tie; 0 for no cell
+def private most_frequent(cells : array<int>) : int {
+    var sorted := cells
+    sort(sorted)
+    var best = 0
+    var seen = 0
+    var run = 0
+    for (c, i in sorted, count()) {
+        run = i > 0 && sorted[i - 1] == c ? run + 1 : 1
+        if (run > seen) {
+            best = c
+            seen = run
+        }
+    }
+    return best
+}
+
+//! `cells` as `bison_int_table`'s text: each cell in decimal ended by `,`, a run of N cells of the most
+//! frequent value as `zN,`, cut at cell ends into chunks of at most `BISON_TABLE_CHUNK` bytes
+[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
+def bison_pack_ints(cells : array<int>) : BisonPacked {
+    var out = BisonPacked(fill = most_frequent(cells))
+    var cuts : array<int>
+    let text = build_string() $(var w) {
+        var pos = 0
+        var start = 0
+        var run = 0
+        let n = length(cells)
+        for (i in range(n + 1)) {
+            if (i < n && cells[i] == out.fill) {
+                run++
+                continue
+            }
+            for (tok in [run > 0 ? "z{run}," : "", i < n ? "{cells[i]}," : ""]) {
+                continue if (empty(tok))
+                if (pos + length(tok) - start > BISON_TABLE_CHUNK) {
+                    cuts |> push(pos)
+                    start = pos
+                }
+                w |> write(tok)
+                pos += length(tok)
+            }
+            run = 0
+        }
+        cuts |> push(pos)
+    }
+    peek_data(text) $(bytes) {
+        var from = 0
+        for (c in cuts) {
+            out.chunks |> push(slice(bytes, from, c)) if (c > from)
+            from = c
+        }
+    }
+    return <- out
+}
+
+//! the private global `name` of the int table `cells`, initialized as `bison_int_table(n, fill,
+//! [chunks])`, or as `set_fn(<that>)`: a node per chunk, not per cell
 [arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
 def private int_table_global(name : string; cells : array<int>; at : LineInfo;
                              var errors : das_string; set_fn : string = "") : bool {
-    var init : ExpressionPtr = qmacro(bison_int_table($v(bison_pack_ints(cells))))
+    var packed <- bison_pack_ints(cells)
+    var chunks = convert_to_expression(packed.chunks, at)
+    var init : ExpressionPtr = qmacro(bison_int_table($v(length(cells)), $v(packed.fill), $e(chunks)))
     if (!empty(set_fn)) {
         init = qmacro($c(set_fn)($e(init)))
     }

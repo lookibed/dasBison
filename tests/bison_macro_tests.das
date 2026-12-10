@@ -13,6 +13,7 @@ require bison/prec
 require flex/flex_macro
 require daslib/debugger
 require daslib/ast_boost
+require daslib/templates_boost
 require daslib/strings_boost
 require daslib/enum_trait
 require math
@@ -4301,45 +4302,92 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
-[test(description = "an int table is one string node however many cells it has: every int table global of a 300-production chain and of a sum grammar is initialized by one bison_int_table call on one string, the names and defaulted rows stay literals, and both parse")]
-def test_int_tables_are_one_string(t : T?) {
-    var inits : table<string; string>
+//! the string constants of the expressions it visits: how many and the longest
+class private StringCensus : AstVisitor {
+    strings : int
+    longest : int
+    def override preVisitExprConstString(expr : ExprConstString?) : void {
+        strings++
+        longest = max(longest, length(string(expr.value)))
+    }
+}
+
+//! per global of the module `text` compiles to: its initializer's text, its string constants and the
+//! longest of them; the issues when it does not compile
+struct private GlobalInits {
+    inits : table<string; tuple<text : string; strings : int; longest : int>>
+    issues : string
+}
+
+def private global_inits(name, text : string) : GlobalInits {
+    var inits : table<string; tuple<text : string; strings : int; longest : int>>
+    var issues = ""
     var inscope access <- make_file_access("")
-    set_file_source(access, "tables.das", dispatch_module(300))
+    set_file_source(access, name, text)
     using() $(var mg : ModuleGroup) {
         using() $(var cop : CodeOfPolicies) {
-            compile_file("tables.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
-                t |> success(ok, string(issues))
+            compile_file(name, access, unsafe(addr(mg)), cop) $(ok; program; errs) {
+                issues = ok ? "" : string(errs)
                 return if (!ok)
                 for_each_global(get_this_module(program)) $(v) {
-                    inits |> insert(string(v.name), v.init != null ? describe(v.init) : "")
+                    return if (v.init == null)
+                    var census = new StringCensus()
+                    make_visitor(*census) $(adapter) {
+                        visit_expression(v.init, adapter)
+                    }
+                    inits |> insert(string(v.name), (text = describe(v.init), strings = census.strings, longest = census.longest))
+                    unsafe {
+                        delete census
+                    }
                 }
             }
         }
     }
+    return <- GlobalInits(inits <- inits, issues = issues)
+}
+
+[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names and defaulted rows stay literals")]
+def test_int_tables_are_one_string(t : T?) {
+    let got = global_inits("tables.das", dispatch_module(600))
+    t |> equal(got.issues, "")
     for (f in ["uf", "ch"]) {
         for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
-            let text = inits?["{f}`bison`{col}"] ?? "<none>"
-            t |> success(starts_with(text, "bison_int_table(\"") || starts_with(text, "bison_cell_set(bison_int_table(\""), "{f} {col}: {text}")
-            t |> equal(count(text, "to_array_move"), 0, "{f} {col}")
+            let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
+            let head = col == "no_default" ? "bison_cell_set(bison_int_table(" : "bison_int_table("
+            t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
+            t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
         }
-        t |> success(find(inits?["{f}`bison`names"] ?? "", "to_array_move") >= 0, "{f} names")
-        t |> success(find(inits?["{f}`bison`defaulted"] ?? "", "to_array_move") >= 0, "{f} defaulted")
+        t |> success(find(got.inits?["{f}`bison`names"]?.text ?? "", "to_array_move") >= 0, "{f} names")
+        t |> success(find(got.inits?["{f}`bison`defaulted"]?.text ?? "", "to_array_move") >= 0, "{f} defaulted")
     }
+    let action = got.inits?["ch`bison`action"] ?? (text = "", strings = 0, longest = 0)
+    t |> success(action.strings >= 2, "the chain's action table in {action.strings} chunk(s)")
     t |> equal(run_parser(@@calc, "1+2*3"), "7")
 }
 
-[test(description = "bison_int_table reads back what bison_pack_ints packed: zero runs at the start, inside and at the end, negative reductions, the accept action, a table of zeros alone and an empty table")]
+[test(description = "bison_int_table reads back what bison_pack_ints packed: runs of the table's most frequent cell at the start, inside and at the end - zeros, or -1 as in a goto table - reductions, the accept action and the least int, a table of one value, an empty table, and a table cut into many chunks, each at most BISON_TABLE_CHUNK bytes")]
 def test_int_table_round_trip(t : T?) {
     let zeros <- [for (_ in range(1000)); 0]
-    var cases <- [[0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0], [5], [-12, 0]]
+    let wide <- [for (i in range(20000)); (i * 7919) % 100003 - 50000]
+    var cases <- [[0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0], [5], [-12, 0], [-1, -1, 5, -1, -2147483647 - 1]]
     cases |> push_clone(zeros)
+    cases |> push_clone(wide)
     cases |> emplace(default<array<int>>)
     for (c in cases) {
-        t |> equal(bison_int_table(bison_pack_ints(c)), c, bison_pack_ints(c))
+        let p <- bison_pack_ints(c)
+        t |> equal(bison_int_table(length(c), p.fill, p.chunks), c, "{p.fill} {p.chunks}")
+        for (chunk in p.chunks) {
+            t |> success(length(chunk) <= BISON_TABLE_CHUNK && length(chunk) <= 8192, "a chunk of {length(chunk)} bytes")
+        }
     }
-    t |> equal(bison_pack_ints([0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0]), "z2,3,-1,z3,2147483647,-300,z1,")
-    t |> equal(bison_pack_ints(zeros), "z1000,")
+    let a <- bison_pack_ints([0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0])
+    t |> equal(a.fill, 0)
+    t |> equal(a.chunks, ["z2,3,-1,z3,2147483647,-300,z1,"])
+    let g <- bison_pack_ints([-1, -1, 5, -1, -1, -1])
+    t |> equal(g.fill, -1)
+    t |> equal(g.chunks, ["z2,5,z3,"])
+    t |> equal(bison_pack_ints(zeros).chunks, ["z1000,"])
+    t |> success(length(bison_pack_ints(wide).chunks) > 10, "the wide table in chunks")
 }
 
 [test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
