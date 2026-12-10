@@ -4821,24 +4821,6 @@ def test_reduce_loads_named_values(t : T?) {
     t |> equal(count(named.text, "<- bison`s.bison`v`"), 2, named.text)
 }
 
-[test(description = "the position stack is kept only where a refusal resolves its place on it: a grammar whose one refusal names its own line and column writes and reads no position, while the same refusal at the production's position (no line, or line -1) keeps the stack")]
-def test_positions_only_for_stack_refusals(t : T?) {
-    let num = "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1"
-    let src = dispatch_module(2)
-    t |> success(find(src, num) >= 0)
-    for (refusal in ["bison_refuse(p, \"no\", n.line, n.col)", "bison_refuse(p, \"no\")", "bison_refuse(p, \"no\", -1, 0)"]) {
-        let action = "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        {refusal} if (n.line == 0)\n        return 1\n    \}"
-        var text = ""
-        let issues = compiled_body("placed.das", replace(src, num, action), "uf`bison`drive") $(body) {
-            text = describe(body)
-        }
-        t |> equal(issues, "", refusal)
-        let placed = find(refusal, "n.line") >= 0
-        t |> equal(find(text, "bison`at") < 0, placed, "{refusal}: {text}")
-        t |> equal(find(text, "bison_refused_placed") >= 0, placed, refusal)
-    }
-}
-
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and
 //! from its own `[init]`, each panicking unless the value is right
 let private INIT_GMOD = "options gen2\nmodule init_gmod public\nrequire bison/bison_macro\nrequire strings\n\n//! a hand lexer's token: the fields the driver reads\nstruct InitToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer over a string: one digit or one byte per token, blanks skipped\nstruct InitLexer \{\n    src : string\n    pos : int\n    line : int\n    col : int\n    tok : InitToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct InitParser : ParserStatus \{\n    lexer : InitLexer\n\}\n\nenum InitTok \{\n    NUM = 256\n\}\n\ndef init_scan(var lx : InitLexer) : bool \{\n    while (lx.pos < length(lx.src) && character_at(lx.src, lx.pos) == ' ') \{\n        lx.pos++\n    \}\n    return false if (lx.pos >= length(lx.src))\n    let c = character_at(lx.src, lx.pos)\n    lx.tok = InitToken(kind = is_number(c) ? int(InitTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = InitTok, lexer = init_scan)]\ndef init_calc(var p : InitParser) : int \{\n    prec_left(\"+\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : InitToken) => t.value\n\}\n\n//! `src`'s value, a panic unless it is `want`\ndef parsed(src : string; want : int) : int \{\n    var p : InitParser\n    p.lexer.src = src\n    let v = init_calc(p)\n    if (p.failed || v != want) \{\n        panic(\"\{src\}: \{v\} \{p.err\}\")\n    \}\n    return v\n\}\n\nlet g_own = parsed(\"1 + (2 + 3)\", 6)\nvar g_own_init = 0\n\n[init]\ndef own_init() \{\n    g_own_init = parsed(\"(1 + 2) + 3\", 6)\n\}\n"

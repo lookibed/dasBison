@@ -47,8 +47,7 @@ struct private BisonSpec {
     on_error : string               //!< the `on_error` hook's name, "" when absent
     state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
-    refuses_on_stack : bool         //!< some refusal resolves its place on the position stack: no line, or a negative constant line
-    positions : bool                //!< the driver keeps a position per stack entry: a refusal resolves its place on it, a refusing grammar's hook reads positions, or `positions = true`
+    positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
     hook_positions : bool           //!< the refusal record carries the read-time positions: the position stack and an `on_error` hook, unless `positions = false`
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
@@ -187,37 +186,11 @@ def private is_refusal(e : Expression const?) : bool {
     return name == "bison_refuse" || ends_with(name, "::bison_refuse") || ends_with(name, "bison`refuse")
 }
 
-//! whether the refusal call `e` names its own place: the four-argument form, its line not a negative
-//! constant - a negative line is the production's position, read off the position stack
-[arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
-def private refusal_placed(e : Expression const?) : bool {
-    var line : Expression const?
-    if (e is ExprCall) {
-        let call = e as ExprCall
-        return false if (length(call.arguments) != 4)
-        line = call.arguments[2]
-    } elif (e is ExprNamedCall) {
-        let call = e as ExprNamedCall
-        for (a in *call.arguments) {
-            if (a.name == "line") {
-                line = a.value
-            }
-        }
-        return false if (line == null)
-    }
-    return false if (line == null)
-    if (line is ExprConstInt) {
-        return (line as ExprConstInt).value >= 0
-    }
-    return !(line is ExprOp1 && (line as ExprOp1).op == "-")
-}
-
 //! the calls of `bison_refuse` in an action: their number, the first in a block or lambda nested in
 //! it, the first of the action itself that is not a statement in a block's list
 class private RefuseScan : AstVisitor {
     depth : int
     found : int
-    on_stack : int
     nested : Expression const?
     loose : Expression const?
     statements : array<Expression const?>
@@ -237,7 +210,6 @@ class private RefuseScan : AstVisitor {
     def take_call(expr : Expression const?) {
         return if (!is_refusal(expr))
         found++
-        on_stack += refusal_placed(expr) ? 0 : 1
         if (depth > 0) {
             if (nested == null) {
                 nested = expr
@@ -337,7 +309,6 @@ def private block_refuses(var spec : BisonSpec; var blk : ExprBlock?) : bool {
         fail_at(spec, "bison_refuse must be a statement of its own in the rule's action, outside a finally block: it leaves the action at once", scan.loose)
     }
     let refuses = scan.found > 0
-    spec.refuses_on_stack ||= scan.on_stack > 0
     unsafe {
         delete scan
     }
@@ -1452,13 +1423,6 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; c
 def private make_refusal(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     let p = spec.param
     var release <- make_release()
-    if (!spec.positions) {
-        return <- qmacro_block_to_array() {
-            bison_refused_placed($i(p), bison`term != -1 && bison`term != $v(eof))
-            $b(release)
-            return <- bison`none
-        }
-    }
     return <- qmacro_block_to_array() {
         bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term != -1 && bison`term != $v(eof))
         $b(release)
@@ -1552,11 +1516,9 @@ def private make_reduce_at(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     return <- none if (!spec.positions)
     let p = spec.param
     var write <- slot_write(spec, "bison`at", qmacro(bison`depth), qmacro(bison`pos), false)
-    var writes <- tick(spec, BisonCount.position_writes)
     return <- qmacro_block_to_array() {
         if (bison`n == 0) {
             let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term != -1 && bison`term != $v(eof))
-            $b(writes)
             $b(write)
         }
     }
@@ -1766,10 +1728,8 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var none : PositionCode
     return <- none if (!spec.positions)
     let p = spec.param
-    var init <- tick(spec, BisonCount.position_writes)
-    init |> push_from <| slot_write(spec, "bison`at", qmacro(0), qmacro(BisonPos()), false)
-    var shift <- tick(spec, BisonCount.position_writes)
-    shift |> push_from <| qmacro_block_to_array() {
+    var init <- slot_write(spec, "bison`at", qmacro(0), qmacro(BisonPos()), false)
+    var shift <- qmacro_block_to_array() {
         let bison`pos = BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
     }
     shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
@@ -2454,8 +2414,7 @@ class BisonMacro : AstFunctionAnnotation {
         var spec = BisonSpec(func_name = string(func.name), tables = string(func.name), param = string(func.arguments[0].name),
                              reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
         collect(spec, func.body as ExprBlock)
-        let hook_reads = !empty(ba.on_error) && !ba.no_hook_positions
-        spec.positions = spec.refuses_on_stack || ba.positions || (spec.refuses && hook_reads)
+        spec.positions = spec.refuses || ba.positions
         spec.hook_positions = spec.positions && !empty(ba.on_error) && !ba.no_hook_positions
         spec.end_before = ba.end_before
         spec.kind_count = enum_kind_count(tk.by_name)
