@@ -228,8 +228,10 @@ defines; a call inside a helper resolves in `bison_parser`, and the types the ma
 for `array<int>` or for an array of its value type does not replace that free; a helper generic over
 the parser keeps no container local, handing the held token's kind to a function of `bison_parser`
 (`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
-language's: a `delete` of a value calls the `finalize` its type has, the user's for a user's type,
-and `invoke` of the reduce table's entry is no call by name.
+language's: a `delete` of a value calls the `finalize` its type has where the drop is compiled, in the
+grammar's module - the user's for a user's type, and for a builtin container any the module defines
+(`FOLLOWUP_LEDGER.md`, "a module's `finalize` of a container value") - and `invoke` of the reduce
+table's entry is no call by name.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
