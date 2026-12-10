@@ -13,6 +13,7 @@ require bison/prec
 require flex/flex_macro
 require daslib/debugger
 require daslib/ast_boost
+require daslib/templates_boost
 require daslib/strings_boost
 require daslib/enum_trait
 require math
@@ -4301,6 +4302,94 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
+//! the string constants of the expressions it visits: how many and the longest
+class private StringCensus : AstVisitor {
+    strings : int
+    longest : int
+    def override preVisitExprConstString(expr : ExprConstString?) : void {
+        strings++
+        longest = max(longest, length(string(expr.value)))
+    }
+}
+
+//! per global of the module `text` compiles to: its initializer's text, its string constants and the
+//! longest of them; the issues when it does not compile
+struct private GlobalInits {
+    inits : table<string; tuple<text : string; strings : int; longest : int>>
+    issues : string
+}
+
+def private global_inits(name, text : string) : GlobalInits {
+    var inits : table<string; tuple<text : string; strings : int; longest : int>>
+    var issues = ""
+    var inscope access <- make_file_access("")
+    set_file_source(access, name, text)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file(name, access, unsafe(addr(mg)), cop) $(ok; program; errs) {
+                issues = ok ? "" : string(errs)
+                return if (!ok)
+                for_each_global(get_this_module(program)) $(v) {
+                    return if (v.init == null)
+                    var census = new StringCensus()
+                    make_visitor(*census) $(adapter) {
+                        visit_expression(v.init, adapter)
+                    }
+                    inits |> insert(string(v.name), (text = describe(v.init), strings = census.strings, longest = census.longest))
+                    unsafe {
+                        delete census
+                    }
+                }
+            }
+        }
+    }
+    return <- GlobalInits(inits <- inits, issues = issues)
+}
+
+[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names and defaulted rows stay literals")]
+def test_int_tables_are_one_string(t : T?) {
+    let got = global_inits("tables.das", dispatch_module(600))
+    t |> equal(got.issues, "")
+    for (f in ["uf", "ch"]) {
+        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
+            let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
+            let head = col == "no_default" ? "bison_cell_set(bison_int_table(" : "bison_int_table("
+            t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
+            t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
+        }
+        t |> success(find(got.inits?["{f}`bison`names"]?.text ?? "", "to_array_move") >= 0, "{f} names")
+        t |> success(find(got.inits?["{f}`bison`defaulted"]?.text ?? "", "to_array_move") >= 0, "{f} defaulted")
+    }
+    let action = got.inits?["ch`bison`action"] ?? (text = "", strings = 0, longest = 0)
+    t |> success(action.strings >= 2, "the chain's action table in {action.strings} chunk(s)")
+    t |> equal(run_parser(@@calc, "1+2*3"), "7")
+}
+
+[test(description = "bison_int_table reads back what bison_pack_ints packed: runs of the table's most frequent cell at the start, inside and at the end - zeros, or -1 as in a goto table - reductions, the accept action and the least int, a table of one value, an empty table, and a table cut into many chunks, each at most BISON_TABLE_CHUNK bytes")]
+def test_int_table_round_trip(t : T?) {
+    let zeros <- [for (_ in range(1000)); 0]
+    let wide <- [for (i in range(20000)); (i * 7919) % 100003 - 50000]
+    var cases <- [[0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0], [5], [-12, 0], [-1, -1, 5, -1, -2147483647 - 1]]
+    cases |> push_clone(zeros)
+    cases |> push_clone(wide)
+    cases |> emplace(default<array<int>>)
+    for (c in cases) {
+        let p <- bison_pack_ints(c)
+        t |> equal(bison_int_table(length(c), p.fill, p.chunks), c, "{p.fill} {p.chunks}")
+        for (chunk in p.chunks) {
+            t |> success(length(chunk) <= BISON_TABLE_CHUNK && length(chunk) <= 8192, "a chunk of {length(chunk)} bytes")
+        }
+    }
+    let a <- bison_pack_ints([0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0])
+    t |> equal(a.fill, 0)
+    t |> equal(a.chunks, ["z2,3,-1,z3,2147483647,-300,z1,"])
+    let g <- bison_pack_ints([-1, -1, 5, -1, -1, -1])
+    t |> equal(g.fill, -1)
+    t |> equal(g.chunks, ["z2,5,z3,"])
+    t |> equal(bison_pack_ints(zeros).chunks, ["z1000,"])
+    t |> success(length(bison_pack_ints(wide).chunks) > 10, "the wide table in chunks")
+}
+
 [test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
 def test_no_nonassoc_lookup(t : T?) {
     let got = walk_driver(2, "uf_with")
@@ -4330,6 +4419,110 @@ def test_loop_head_inline(t : T?) {
     t |> success(find(got.text, "uf`bison`defaulted") >= 0, "the head reads the defaulted row")
     for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
         t |> success(find(got.text, helper) < 0, "the body calls {helper}")
+    }
+}
+
+//! a module whose annotation `[emitted_reduces]`, placed after `[bison]` on the same function, reads the
+//! reduce functions `[bison]` added before inference and fails the compile with their census: how many,
+//! how many type checks (`stripped_typename`) their code holds and how many times it names the gate
+let private REDUCE_CENSUS = (name = "reduce_census.das",
+    text = ("options gen2\nmodule reduce_census public\nrequire daslib/ast_boost\nrequire daslib/strings_boost\n"
+        + "[function_macro(name=\"emitted_reduces\")]\nclass EmittedReduces : AstFunctionAnnotation \{\n"
+        + "    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool \{\n"
+        + "        var fns = 0\n        var checks = 0\n        var gates = 0\n        var joined = 0\n        var code = 0\n"
+        + "        compiling_module() |> for_each_function(\"\") $(fn) \{\n"
+        + "            let text = describe(fn.body)\n            code += length(text)\n"
+        + "            if (find(string(fn.name), \"`bison`red`\") >= 0) \{\n"
+        + "                fns++\n"
+        + "                checks += count(text, \"stripped_typename\")\n                gates += count(text, \"`bison`types_agree\")\n"
+        + "            \}\n        \}\n"
+        + "        for_each_global(compiling_module()) $(v) \{\n"
+        + "            if (ends_with(string(v.name), \"`bison`types_agree\")) \{\n"
+        + "                joined += count(describe(v.init), \"stripped_typename\") / 2\n"
+        + "            \}\n        \}\n"
+        + "        errors := \"census: \{fns\} reduce functions, \{checks\} type checks, \{gates\} gate names, \{joined\} joined checks, code \{code\} \"\n"
+        + "        return false\n    \}\n\}\n"))
+
+//! a module over `Tok` with `n` more named tokens `T1`..`Tn`, whose `[bison]` grammar `e: NUM | e T1 | ... | e Tn` -
+//! one type check per extra rule - is censused by `[emitted_reduces]`
+def private census_module(n : int) : string {
+    let kinds = join([for (k in range(1, n + 1)); "    T{k}\n"], "")
+    let rules = join([for (k in range(1, n + 1)); "    rule(\"e\", \"e T{k}\") <| $(a : int; t : FlexToken) => a + {k}\n"], "")
+    let head = "require reduce_census\nenum Tok \{\n    NUM = 256\n{kinds}\}\n"
+    return replace(bison_module(head, "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n{rules}"), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+}
+
+//! the number after `word ` in `text`, -1 when `word` is not in it
+def private number_after(text, word : string) : int {
+    let at = find(text, "{word} ")
+    return at < 0 ? -1 : to_int(slice(text, at + length(word) + 1))
+}
+
+[test(description = "a grammar's emitted code grows with its rules, not with their square: the functions [bison] emits for 16 rules each with a type check are at most twice those for 8 (twice the rules, a constant driver and lexer besides)")]
+def test_emitted_code_linear_in_rules(t : T?) {
+    let small = compile_issues("census8.das", census_module(8), [REDUCE_CENSUS])
+    let large = compile_issues("census16.das", census_module(16), [REDUCE_CENSUS])
+    let a = number_after(small, "code")
+    let b = number_after(large, "code")
+    t |> success(a > 0 && b > 0, "{small}\n{large}")
+    t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
+}
+
+[test(description = "equal type checks are joined once: two token pass-throughs into one rule make one check in the gate's constant, while the driver still asserts each")]
+def test_equal_checks_joined_once(t : T?) {
+    let head = "require reduce_census\nenum Tok \{\n    NUM = 256\n    ID\n\}\n"
+    let body = ("    rule(\"top\", \"e\") <| $(a : FlexToken) => a.line\n"
+        + "    rule(\"e\", \"'x' NUM\") <| $(n : FlexToken) => n\n    rule(\"e\", \"NUM\")\n    rule(\"e\", \"ID\")\n    root(\"top\")\n")
+    let src = replace(bison_module(head, body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+    t |> has_issue(compile_issues("joined.das", src, [REDUCE_CENSUS]), "1 joined checks")
+}
+
+[test(description = "the type checks' gate costs a reduce function one name: before inference no reduce function's code holds a type check, each names the one constant the checks' conjunction initializes, and the driver still reports a check that fails")]
+def test_reduce_gate_is_one_name(t : T?) {
+    let body = ("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + "    rule(\"e\", \"e NUM\") <| $(a : int; n : FlexToken) => a + 1\n"
+        + "    rule(\"e\", \"e '+' NUM\") <| $(a : int; n : FlexToken) => a + 2\n"
+        + "    rule(\"e\", \"e '-' NUM\") <| $(a : int; n : FlexToken) => a - 1\n"
+        + "    rule(\"e\", \"s\")\n    rule(\"s\", \"'x'\") <| $() => 5\n")
+    let src = replace(bison_module("require reduce_census\n{TOK_ENUM}", body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
+    let issues = compile_issues("census.das", src, [REDUCE_CENSUS])
+    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names, 4 joined checks")
+    let wrong = replace(body, "=> a - 1", "=> \"one\"")
+    let failed = compile_issues("census2.das", grammar_module(wrong))
+    t |> has_issue(failed, "rule(\"e\", \"e '-' NUM\"): the action returns another type than the one of rule(\"e\", \"NUM\")")
+    t |> equal(count(failed, "error["), 1, failed)
+}
+
+[test(description = "a token passed on is checked against the rule's type as the lexer's token type: a token where the rule's first action makes an int fails at the rule's line with the check alone, a token where it makes a token compiles")]
+def test_token_pass_through_check(t : T?) {
+    let bad = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"e\", \"'x'\") <| $() => 1\n"
+        + "    rule(\"e\", \"NUM\")\n    root(\"top\")\n")
+    let issues = compile_issues("tokpass.das", grammar_module(bad))
+    t |> has_issue(issues, "rule(\"e\", \"NUM\"): the value passed on is not of the type of rule(\"e\", \"'x'\")")
+    t |> has_issue(issues, "tokpass.das:17:")
+    t |> equal(count(issues, "error["), 1, issues)
+    let good = ("    rule(\"top\", \"e\") <| $(a : FlexToken) => a.line\n"
+        + "    rule(\"e\", \"'x' NUM\") <| $(n : FlexToken) => n\n    rule(\"e\", \"NUM\")\n    root(\"top\")\n")
+    t |> equal(compile_issues("tokpass2.das", grammar_module(good)), "")
+}
+
+[test(description = "a counted twin gates on its grammar's type checks too: a mistyped grammar with counted = \"...\" fails with the check's message alone, no error inside the twin's reduce functions or driver")]
+def test_counted_twin_type_mismatch(t : T?) {
+    let body = ("    rule(\"top\", \"e\") <| $(a : int) => a\n    rule(\"s\", \"'x'\") <| $() => \"s\"\n"
+        + "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n    rule(\"e\", \"s\")\n    root(\"top\")\n")
+    let src = replace(grammar_module(body), "lexer = lx)]", "lexer = lx, counted = \"calc_counted\")]")
+    let issues = compile_issues("twin.das", src)
+    t |> has_issue(issues, "rule(\"e\", \"s\"): the value passed on is not of the type of rule(\"e\", \"NUM\")")
+    t |> equal(count(issues, "error["), 1, issues)
+}
+
+[test(description = "a [bison] function whose parser argument is generic fails at the annotation with one error that says so, for auto and auto(P), not with errors inside the generated stacks")]
+def test_generic_parser_refused(t : T?) {
+    for (tp in ["auto", "auto(P)"]) {
+        let src = replace(grammar_module("    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"), "var p : Parser", "var p : {tp}")
+        let issues = compile_issues("generic.das", src)
+        t |> has_issue(issues, "[bison] calc: the parser argument is generic; a [bison] parser takes one parser struct")
+        t |> equal(count(issues, "error["), 1, issues)
     }
 }
 

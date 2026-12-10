@@ -159,6 +159,40 @@ def bison_cell_set(cells : array<int>) : table<int> {
     return <- out
 }
 
+//! The `n` cells of an int table `bison_pack_ints` packed into `chunks`: decimal cells, each ended by
+//! `,`, and `zN` a run of N cells of `fill`; a chunk ends at a cell's end, so the chunks read in turn.
+[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
+def bison_int_table(n, fill : int; chunks : array<string>) : array<int> {
+    var out : array<int>
+    out |> reserve(n)
+    for (packed in chunks) {
+        peek_data(packed) $(bytes) {
+            let len = length(bytes)
+            var i = 0
+            while (i < len) {
+                let run = int(bytes[i]) == 'z'
+                i += run ? 1 : 0
+                let neg = int(bytes[i]) == '-'
+                i += neg ? 1 : 0
+                var v = 0
+                while (int(bytes[i]) != ',') {
+                    v = v * 10 + (int(bytes[i]) - '0')
+                    i++
+                }
+                i++
+                if (!run) {
+                    out |> push(neg ? -v : v)
+                    continue
+                }
+                for (_ in range(v)) {
+                    out |> push(fill)
+                }
+            }
+        }
+    }
+    return <- out
+}
+
 //! The lexer refused its input: its error is the parser's.
 [cold_path]
 def bison_lexer_failed(var p : auto) {

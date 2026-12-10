@@ -478,15 +478,92 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
     }
 }
 
-//! the private global `name` initialized as `to_array_move([vals...])`, or as `set_fn(<that>)`
-//! when `set_fn` names a function that makes the global's value of the array
-def private table_global(name : string; vals : array<auto>; at : LineInfo;
-                         var errors : das_string; set_fn : string = "") : bool {
+//! the private global `name` initialized as `to_array_move([vals...])`
+def private table_global(name : string; vals : array<auto>; at : LineInfo; var errors : das_string) : bool {
     var init = convert_to_expression(vals, at)
+    if (!(compiling_module() |> add_global_private_var(name, at, init))) {
+        errors := "can't add the global {name}"
+        return false
+    }
+    return true
+}
+
+//! the longest chunk of a packed table, in bytes: under the 16,380 bytes MSVC takes in one string
+//! literal of an AOT build
+let BISON_TABLE_CHUNK = 4096
+
+//! An int table as `bison_int_table` reads it: `fill` the cell a `zN` run repeats, `chunks` the text.
+struct BisonPacked {
+    fill : int
+    chunks : array<string>
+}
+
+//! the cell `cells` holds most often, the least such cell on a tie; 0 for no cell
+def private most_frequent(cells : array<int>) : int {
+    var sorted := cells
+    sort(sorted)
+    var best = 0
+    var seen = 0
+    var run = 0
+    for (c, i in sorted, count()) {
+        run = i > 0 && sorted[i - 1] == c ? run + 1 : 1
+        if (run > seen) {
+            best = c
+            seen = run
+        }
+    }
+    return best
+}
+
+//! `cells` as `bison_int_table`'s text: each cell in decimal ended by `,`, a run of N cells of the most
+//! frequent value as `zN,`, cut at cell ends into chunks of at most `BISON_TABLE_CHUNK` bytes
+[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
+def bison_pack_ints(cells : array<int>) : BisonPacked {
+    var out = BisonPacked(fill = most_frequent(cells))
+    var cuts : array<int>
+    let text = build_string() $(var w) {
+        var pos = 0
+        var start = 0
+        var run = 0
+        let n = length(cells)
+        for (i in range(n + 1)) {
+            if (i < n && cells[i] == out.fill) {
+                run++
+                continue
+            }
+            for (tok in [run > 0 ? "z{run}," : "", i < n ? "{cells[i]}," : ""]) {
+                continue if (empty(tok))
+                if (pos + length(tok) - start > BISON_TABLE_CHUNK) {
+                    cuts |> push(pos)
+                    start = pos
+                }
+                w |> write(tok)
+                pos += length(tok)
+            }
+            run = 0
+        }
+        cuts |> push(pos)
+    }
+    peek_data(text) $(bytes) {
+        var from = 0
+        for (c in cuts) {
+            out.chunks |> push(slice(bytes, from, c)) if (c > from)
+            from = c
+        }
+    }
+    return <- out
+}
+
+//! the private global `name` of the int table `cells`, initialized as `bison_int_table(n, fill,
+//! [chunks])`, or as `set_fn(<that>)`: a node per chunk, not per cell
+[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
+def private int_table_global(name : string; cells : array<int>; at : LineInfo;
+                             var errors : das_string; set_fn : string = "") : bool {
+    var packed <- bison_pack_ints(cells)
+    var chunks = convert_to_expression(packed.chunks, at)
+    var init : ExpressionPtr = qmacro(bison_int_table($v(length(cells)), $v(packed.fill), $e(chunks)))
     if (!empty(set_fn)) {
-        var call = new ExprCall(at = at, name := set_fn)
-        call.arguments |> emplace(init)
-        init = call
+        init = qmacro($c(set_fn)($e(init)))
     }
     if (!(compiling_module() |> add_global_private_var(name, at, init))) {
         errors := "can't add the global {name}"
@@ -871,44 +948,74 @@ def private make_release() : array<ExpressionPtr> {
 //! the type checks a typed stack cannot make itself readable, and their conjunction
 struct private TypeChecks {
     asserts : array<ExpressionPtr>
-    agree : ExpressionPtr           //!< every check's condition, `&&`-joined; null with no check
+    agree : ExpressionPtr           //!< the checks joined `a ? b : false`, each node made once - an `&&` of two folded checks is LINT007; null with no check
+    flag : string                   //!< the private global `agree` initializes, "" with no check
 }
 
+//! the name of the private global that holds whether the type checks of `spec`'s grammar agree
+def private agree_name(spec : BisonSpec) : string => "{spec.tables}`bison`types_agree"
+
 //! the type checks: every action of a rule returns the type of its first, a pass-through passes a
-//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`);
-//! none for a `counted` twin, whose annotated function's driver makes them over the same actions
-def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues) : TypeChecks {
+//! value of the rule's type; `agree` gates the driver's run (`ARCHITECTURE_STACKS.md#unit-reduce`)
+def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues;
+                             parser_type : TypeDeclPtr) : TypeChecks {
     var out : TypeChecks
-    return <- out if (spec.tables != spec.func_name)
     let none : array<string>
+    var tp <- clone_type(parser_type)
+    tp.flags.constant = false
+    tp.flags.ref = false
+    var joined : table<string>
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
         let k = vals.rule_action[lhs]
         continue if (k < 0 || k == i)
         let at = rl.site.at
-        var theirs = action_call(spec, k, none, true, at, null)
+        var theirs = action_call(spec, k, none, true, at, tp)
         var cond : ExpressionPtr
         var msg = ""
         if (rl.action != null) {
-            var mine = action_call(spec, i, none, true, at, null)
+            var mine = action_call(spec, i, none, true, at, tp)
             msg = "[bison] {rule_name(spec, i)}: the action returns another type than the one of {rule_name(spec, k)}"
             cond = qmacro(typeinfo stripped_typename($e(mine)) == typeinfo stripped_typename($e(theirs)))
         } else {
             let s = g.builder.prods[i].rhs[vals.values[i][0]]
             msg = "[bison] {rule_name(spec, i)}: the value passed on is not of the type of {rule_name(spec, k)}"
             if (sym_is_rule(s)) {
-                var from = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, null)
+                var from = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, tp)
                 cond = qmacro(typeinfo stripped_typename($e(from)) == typeinfo stripped_typename($e(theirs)))
             } else {
-                cond = qmacro(typeinfo stripped_typename(bison`toks[0]) == typeinfo stripped_typename($e(theirs)))
+                var mk = new ExprMakeStruct(at = at, makeType <- clone_type(tp))
+                mk.makeStructFlags.useInitializer = true
+                mk.makeStructFlags.alwaysUseInitializer = true
+                cond = qmacro(typeinfo stripped_typename($e(mk).lexer.tok) == typeinfo stripped_typename($e(theirs)))
             }
         }
         var check = qmacro(static_assert($e(cond), $v(msg)))
         check.at = at
         out.asserts |> push(check)
-        out.agree = out.agree == null ? cond : qmacro($e(out.agree) && $e(cond))
+        let key = describe(cond)
+        continue if (joined |> key_exists(key))
+        joined |> insert(key)
+        if (out.agree == null) {
+            out.agree = cond
+        } else {
+            out.agree = new ExprOp3(at = at, op := "?", subexpr = out.agree, left = cond, right = new ExprConstBool(at = at, value = false))
+        }
     }
+    out.flag = out.agree != null ? agree_name(spec) : ""
     return <- out
+}
+
+//! the private constant `checks.flag`, the checks' conjunction, which every gate reads by name: a
+//! gate holds one variable, not a copy of every check
+[arch(at="../ARCHITECTURE_MACRO.md#values")]
+def private add_types_agree(checks : TypeChecks; at : LineInfo; var errors : das_string) : bool {
+    return true if (checks.agree == null)
+    if (!(compiling_module() |> add_global_private_let(checks.flag, at, clone_expression(checks.agree)))) {
+        errors := "can't add the global {checks.flag}"
+        return false
+    }
+    return true
 }
 
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
@@ -1075,10 +1182,10 @@ def private reduce_answer(spec : BisonSpec; i : int) : array<ExpressionPtr> {
 //! a reduce function's work under a `static_if` on the type checks' conjunction, as the driver's
 //! run is (`gated_run`); with a refusing action in the grammar the other branch answers no refusal
 def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array<ExpressionPtr>) : array<ExpressionPtr> {
-    return <- work if (checks.agree == null)
+    return <- work if (empty(checks.flag))
     var fallback <- reduce_answer(spec, -1)
     return <- qmacro_block_to_array() {
-        static_if ($e(checks.agree)) {
+        static_if ($i(checks.flag)) {
             $b(work)
         } else {
             $b(fallback)
@@ -1124,9 +1231,8 @@ def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; ch
 //! runs nothing - the goto is its whole reduce - and for production 0, never reduced; the entries'
 //! type is the functions' own; with a `reclassify` hook, `acts_table` too
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; parser : VariablePtr;
+def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; checks : TypeChecks; parser : VariablePtr;
                         at : LineInfo; var errors : das_string) : bool {
-    let checks <- make_type_checks(spec, g, vals)
     var works : array<array<ExpressionPtr>>
     works |> reserve(length(spec.rules))
     var first = -1
@@ -1693,9 +1799,9 @@ def private make_shift(spec : BisonSpec; var at : array<ExpressionPtr>; var subs
 //! the driver's run, under a `static_if` on the type checks' conjunction when there are checks, so a
 //! class whose types disagree is reported by its check alone (`ARCHITECTURE_STACKS.md#unit-reduce`)
 def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>) : array<ExpressionPtr> {
-    return <- run if (checks.agree == null)
+    return <- run if (empty(checks.flag))
     return <- qmacro_block_to_array() {
-        static_if ($e(checks.agree)) {
+        static_if ($i(checks.flag)) {
             $b(run)
         } else {
             return <- bison`none
@@ -1707,7 +1813,7 @@ def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>) : arr
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues;
+def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues; var checks : TypeChecks;
                         lexer : string; result_type : TypeDeclPtr; at : LineInfo) : ExpressionPtr {
     let p = spec.param
     let f = spec.tables
@@ -1717,7 +1823,6 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let g_defred = "{f}`bison`defred"
     let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec, root_stack)
-    var checks <- make_type_checks(spec, g, vals)
     var positions <- make_positions(spec)
     var retag <- make_retag(p, spec.reclassify, g_kind_terms, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)
@@ -2054,16 +2159,16 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     let cols <- prod_columns(t)
     let no_default <- [for (c in keys(t.no_default)); c]
     return false if (!add_state_items(spec, t, at, errors))
-    return (table_global("{f}`bison`action", t.action, at, errors)
-        && table_global("{f}`bison`goto", t.goto_nt, at, errors)
-        && table_global("{f}`bison`kind_terms", kind_terms, at, errors)
+    return (int_table_global("{f}`bison`action", t.action, at, errors)
+        && int_table_global("{f}`bison`goto", t.goto_nt, at, errors)
+        && int_table_global("{f}`bison`kind_terms", kind_terms, at, errors)
         && table_global("{f}`bison`names", names, at, errors)
         && table_global("{f}`bison`kind_names", kind_names, at, errors)
-        && table_global("{f}`bison`lhs", cols.lhs, at, errors)
-        && table_global("{f}`bison`len", cols.len, at, errors)
-        && table_global("{f}`bison`defred", t.defred, at, errors)
+        && int_table_global("{f}`bison`lhs", cols.lhs, at, errors)
+        && int_table_global("{f}`bison`len", cols.len, at, errors)
+        && int_table_global("{f}`bison`defred", t.defred, at, errors)
         && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
-        && table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
+        && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
 }
 
 //! with `state_items = "name"` the private global `name`: per state, its kernel items in words
@@ -2105,13 +2210,20 @@ def private check_token(func : FunctionPtr; var errors : das_string) : bool {
 def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues; lexer : string;
                       var func : FunctionPtr; var errors : das_string) : bool {
     let parser <- clone_variable(func.arguments[0])
-    return false if (!add_context_parse(spec, vals, func, make_driver(spec, g, t, vals, lexer, func.result, func.at), errors))
-    return add_reduces(spec, g, vals, parser, func.at, errors)
+    var checks <- make_type_checks(spec, g, vals, parser._type)
+    if (spec.tables != spec.func_name) {
+        checks.asserts |> clear()
+    } elif (!add_types_agree(checks, func.at, errors)) {
+        return false
+    }
+    let gates = TypeChecks(flag = checks.flag)
+    return false if (!add_context_parse(spec, vals, func, make_driver(spec, g, t, vals, checks, lexer, func.result, func.at), errors))
+    return add_reduces(spec, g, vals, gates, parser, func.at, errors)
 }
 
 //! with `counted = "name"` (nothing without it), the public parse function `name` over the same rules with counters on:
-//! its own reduce functions, context and driver over the annotated function's tables and action
-//! functions, so a test pins the counts of the grammar it ships;
+//! its own reduce functions, context and driver over the annotated function's tables, action
+//! functions and type gate - it asserts no check itself - so a test pins the counts of the grammar it ships;
 //! called before the annotated function's body is rewritten, while the rules' action blocks live
 [arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t : LalrTables; vals : BisonValues;
@@ -2135,15 +2247,26 @@ def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t 
     return true
 }
 
+//! the annotated function takes one argument, a parser struct - not a generic, since the struct types
+//! the stacks and the actions
+def private check_parser_arg(func : FunctionPtr; var errors : das_string) : bool {
+    if (length(func.arguments) != 1) {
+        errors := "[bison] takes one argument: var p : Parser"
+        return false
+    }
+    if (func.arguments[0]._type.isAuto) {
+        errors := "[bison] {func.name}: the parser argument is generic; a [bison] parser takes one parser struct, which types its stacks and actions"
+        return false
+    }
+    return true
+}
+
 [function_macro(name="bison")]
 class BisonMacro : AstFunctionAnnotation {
     def override apply(var func : FunctionPtr; var group : ModuleGroup;
                        var args : AnnotationArgumentList;
                        var errors : das_string) : bool {
-        if (length(func.arguments) != 1) {
-            errors := "[bison] takes one argument: var p : Parser"
-            return false
-        }
+        return false if (!check_parser_arg(func, errors))
         let ba = bison_args(args)
         if (!empty(ba.err)) {
             errors := ba.err

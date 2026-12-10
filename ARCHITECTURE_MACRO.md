@@ -93,19 +93,23 @@ slot of `e` and `t`'s in the slot of `t`, both in one array. The stacks are plai
 interpreter and the JIT alike, with no tag to test and no boxing. The type agreement the stacks
 cannot report by themselves - another action of the rule, or a pass-through, against the type of
 the rule's first action, compared as action types, not as stack types - is a `static_assert` the
-driver opens with, reported at the rule's line; the driver's loop is compiled only when every check
-holds, so a mismatch is reported by its check alone.
+driver opens with, reported at the rule's line; the driver's loop and every reduce function are
+compiled only when every check holds, so a mismatch is reported by its check alone. Every gate,
+the `counted` twin's too, is `static_if` on one constant, `<f>`bison`types_agree`, the checks'
+conjunction (equal checks once): the code grows with the checks once, not per reduce function.
 
 ## Compile-time tables {#compile-time-tables}
 
 The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
 terminal names, the left-hand side and length of every production (`prod_columns`, the columns
-`lr_parse` hands `lr_expected` too), `defred` and `defaulted` - each a `to_array_move` of a fixed
-array literal, the pattern dasFlex's tables use - and `no_default`, the array of its cells made a
-set by `bison_cell_set`, since a literal of a set has no element type to write.
-`[bison(default_reduction = "most" | "consistent" | "accepting")]` is bison's `%define
-lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
+`lr_parse` hands `lr_expected` too), `defred` and `defaulted`, and `no_default`, the array of its
+cells made a set by `bison_cell_set`, since a literal of a set has no element type to write. An int
+table is `bison_int_table(n, fill, [chunks])`: decimal cells, a run of the most frequent cell
+(`fill`) as `zN`, cut at cell ends into chunks of at most `BISON_TABLE_CHUNK` bytes (under MSVC's
+16,380-byte string literal of an AOT build), decoded at module init: a node per chunk, not per
+cell. The names and `defaulted` are a `to_array_move` of a fixed array literal. `[bison(default_reduction = "most" | "consistent" | "accepting")]`
+is bison's `%define lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
 fails the compile. The running program builds nothing; the macro module requires the core, the
 user's module only `bison/bison_parser` through it.
 
