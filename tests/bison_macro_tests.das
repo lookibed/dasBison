@@ -4886,6 +4886,42 @@ def test_counts_exclude_nested(t : T?) {
     t |> equal(after[int(BisonCount.lexer_calls)] - before[int(BisonCount.lexer_calls)], 4l)
 }
 
+var private gr_inner : AlParser
+
+//! `src` parsed by `gr_calc` on a kept parser, from inside an action of a running `gr_calc` parse
+def gr_nested(src : string) : int {
+    al_open(gr_inner, src)
+    return gr_calc(gr_inner)
+}
+
+// `al_calc` with every stack reserved to one entry, so a parse grows its stacks while reductions run,
+// its `@` parsed by a nested parse of itself
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 1)]
+def gr_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() => gr_nested(p.nested)
+}
+
+[test(description = "stacks read as the context's fields stay right across a grow: with every stack reserved to one entry, a deep parse grows its stacks between the reduces of nested parentheses, and a parse started from an action grows its own fresh context while the outer parse holds its slots; both values are right")]
+def test_stacks_grow_mid_parse(t : T?) {
+    var p : AlParser
+    al_open(p, "((((1 + 2) * (3 + @))))")
+    p.nested = "(((4 * (5 + 6))))"
+    let before = gr_calc_counts()
+    t |> equal(gr_calc(p), 141)
+    t |> success(!p.failed, p.err)
+    let after = gr_calc_counts()
+    t |> success(after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)] > 0l, "the outer parse grew its stacks")
+    al_open(p, "(((1 + 2) * 3) + @) * 2")
+    p.nested = "((7))"
+    t |> equal(gr_calc(p), 32)
+}
+
 [test(description = "every function the generated code calls is public in bison_parser or bison_macro: a grammar using every annotation argument at once - an on_error hook, a refusing action, end_before, positions, reclassify, counters, counted, stack_reserve, state_items, a default-reduction mode - compiles in a module that requires bison_macro alone")]
 def test_generated_calls_are_public(t : T?) {
     let none : array<VirtualFile>
