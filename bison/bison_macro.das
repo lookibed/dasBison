@@ -478,15 +478,24 @@ def private share_unit_stacks(spec : BisonSpec; g : TextGrammar; var vals : Biso
     }
 }
 
-//! the private global `name` initialized as `to_array_move([vals...])`, or as `set_fn(<that>)`
-//! when `set_fn` names a function that makes the global's value of the array
-def private table_global(name : string; vals : array<auto>; at : LineInfo;
-                         var errors : das_string; set_fn : string = "") : bool {
+//! the private global `name` initialized as `to_array_move([vals...])`
+def private table_global(name : string; vals : array<auto>; at : LineInfo; var errors : das_string) : bool {
     var init = convert_to_expression(vals, at)
+    if (!(compiling_module() |> add_global_private_var(name, at, init))) {
+        errors := "can't add the global {name}"
+        return false
+    }
+    return true
+}
+
+//! the private global `name` of the int table `cells`, initialized as `bison_int_table("<packed>")`, or
+//! as `set_fn(<that>)`: one string node, however many cells the table has
+[arch(at="../ARCHITECTURE_MACRO.md#compile-time-tables")]
+def private int_table_global(name : string; cells : array<int>; at : LineInfo;
+                             var errors : das_string; set_fn : string = "") : bool {
+    var init : ExpressionPtr = qmacro(bison_int_table($v(bison_pack_ints(cells))))
     if (!empty(set_fn)) {
-        var call = new ExprCall(at = at, name := set_fn)
-        call.arguments |> emplace(init)
-        init = call
+        init = qmacro($c(set_fn)($e(init)))
     }
     if (!(compiling_module() |> add_global_private_var(name, at, init))) {
         errors := "can't add the global {name}"
@@ -2076,16 +2085,16 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     let cols <- prod_columns(t)
     let no_default <- [for (c in keys(t.no_default)); c]
     return false if (!add_state_items(spec, t, at, errors))
-    return (table_global("{f}`bison`action", t.action, at, errors)
-        && table_global("{f}`bison`goto", t.goto_nt, at, errors)
-        && table_global("{f}`bison`kind_terms", kind_terms, at, errors)
+    return (int_table_global("{f}`bison`action", t.action, at, errors)
+        && int_table_global("{f}`bison`goto", t.goto_nt, at, errors)
+        && int_table_global("{f}`bison`kind_terms", kind_terms, at, errors)
         && table_global("{f}`bison`names", names, at, errors)
         && table_global("{f}`bison`kind_names", kind_names, at, errors)
-        && table_global("{f}`bison`lhs", cols.lhs, at, errors)
-        && table_global("{f}`bison`len", cols.len, at, errors)
-        && table_global("{f}`bison`defred", t.defred, at, errors)
+        && int_table_global("{f}`bison`lhs", cols.lhs, at, errors)
+        && int_table_global("{f}`bison`len", cols.len, at, errors)
+        && int_table_global("{f}`bison`defred", t.defred, at, errors)
         && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
-        && table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
+        && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
 }
 
 //! with `state_items = "name"` the private global `name`: per state, its kernel items in words

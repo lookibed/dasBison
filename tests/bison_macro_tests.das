@@ -4301,6 +4301,47 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "ch`bison`reduce[bison`prod]"), 1)
 }
 
+[test(description = "an int table is one string node however many cells it has: every int table global of a 300-production chain and of a sum grammar is initialized by one bison_int_table call on one string, the names and defaulted rows stay literals, and both parse")]
+def test_int_tables_are_one_string(t : T?) {
+    var inits : table<string; string>
+    var inscope access <- make_file_access("")
+    set_file_source(access, "tables.das", dispatch_module(300))
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file("tables.das", access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, string(issues))
+                return if (!ok)
+                for_each_global(get_this_module(program)) $(v) {
+                    inits |> insert(string(v.name), v.init != null ? describe(v.init) : "")
+                }
+            }
+        }
+    }
+    for (f in ["uf", "ch"]) {
+        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
+            let text = inits?["{f}`bison`{col}"] ?? "<none>"
+            t |> success(starts_with(text, "bison_int_table(\"") || starts_with(text, "bison_cell_set(bison_int_table(\""), "{f} {col}: {text}")
+            t |> equal(count(text, "to_array_move"), 0, "{f} {col}")
+        }
+        t |> success(find(inits?["{f}`bison`names"] ?? "", "to_array_move") >= 0, "{f} names")
+        t |> success(find(inits?["{f}`bison`defaulted"] ?? "", "to_array_move") >= 0, "{f} defaulted")
+    }
+    t |> equal(run_parser(@@calc, "1+2*3"), "7")
+}
+
+[test(description = "bison_int_table reads back what bison_pack_ints packed: zero runs at the start, inside and at the end, negative reductions, the accept action, a table of zeros alone and an empty table")]
+def test_int_table_round_trip(t : T?) {
+    let zeros <- [for (_ in range(1000)); 0]
+    var cases <- [[0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0], [5], [-12, 0]]
+    cases |> push_clone(zeros)
+    cases |> emplace(default<array<int>>)
+    for (c in cases) {
+        t |> equal(bison_int_table(bison_pack_ints(c)), c, bison_pack_ints(c))
+    }
+    t |> equal(bison_pack_ints([0, 0, 3, -1, 0, 0, 0, 2147483647, -300, 0]), "z2,3,-1,z3,2147483647,-300,z1,")
+    t |> equal(bison_pack_ints(zeros), "z1000,")
+}
+
 [test(description = "a grammar with no %nonassoc error cell looks up none: the driver of a sum grammar reads no no_default set on a token's empty cell, and the %nonassoc grammars refuse their chained comparisons")]
 def test_no_nonassoc_lookup(t : T?) {
     let got = walk_driver(2, "uf_with")

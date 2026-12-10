@@ -103,9 +103,11 @@ name, so a grammar's emitted code grows with its checks once, not once per reduc
 The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
 terminal names, the left-hand side and length of every production (`prod_columns`, the columns
-`lr_parse` hands `lr_expected` too), `defred` and `defaulted` - each a `to_array_move` of a fixed
-array literal, the pattern dasFlex's tables use - and `no_default`, the array of its cells made a
-set by `bison_cell_set`, since a literal of a set has no element type to write.
+`lr_parse` hands `lr_expected` too), `defred` and `defaulted`, and `no_default`, the array of its
+cells made a set by `bison_cell_set`, since a literal of a set has no element type to write. An int
+table is one string, `bison_pack_ints`' text (decimal cells, a zero run as `zN`), decoded by
+`bison_int_table` at module init: one node per table, not per cell - states times terminals. The
+names and `defaulted` are a `to_array_move` of a fixed array literal, dasFlex's pattern.
 `[bison(default_reduction = "most" | "consistent" | "accepting")]` is bison's `%define
 lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
 fails the compile. The running program builds nothing; the macro module requires the core, the
