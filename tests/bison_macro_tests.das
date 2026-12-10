@@ -4567,11 +4567,12 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
-//! the bound of `test_nodes_per_rule_bounded`: 350 nodes a checked production makes, in the parse,
+//! the bound of `test_nodes_per_rule_bounded`: under 405 nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
-//! stacks read as the context's fields; the smallest of those statements put back as a template adds
-//! 20 at the least
-let private NODES_PER_RULE = 356
+//! stacks read as the context's fields; the census grammar never names its token, so the count holds
+//! the unnamed token's finalization in both reduce functions and not its read; the smallest statement
+//! put back as a template adds 20 at the least
+let private NODES_PER_RULE = 405
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
@@ -5027,6 +5028,139 @@ def test_left_values_heap_flat(t : T?) {
             t |> equal(ow_bytes(parse, src, "", 20), b10, src)
             t |> equal(b10, 0ul, src)
         }
+    }
+}
+
+var private uv_made = 0
+var private uv_fin = 0
+
+//! a value whose finalizer counts the live values it finalizes; `delete` runs it and does not reset `id`
+struct UvFin {
+    data : array<int>
+    id : int
+}
+
+def finalize(var f : UvFin) {
+    if (f.id != 0) {
+        uv_fin++
+    }
+    delete f.data
+}
+
+//! takes the refused token as `+`
+[unused_argument(p, r, expected)]
+def uv_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    return BisonAnswer(kind = '+')
+}
+
+// actions that take a finalized value and never name it, on every way a reduce or a parse can end: `+`
+// accepts, `*` names it, `-` refuses from the action, `/` panics in the action, `1 1` is refused with the
+// value on the stack
+[bison(tokens = CTok, lexer = calc_lex)]
+def uv_calc(var p : Parser) : int {
+    rule("s", "f '+'") <| $(a : UvFin) => 1
+    rule("s", "f '*'") <| $(a : UvFin) => a.id
+    rule("s", "f '-'") <| $(a : UvFin) : int {
+        bison_refuse(p, "refused")
+        return 0
+    }
+    rule("s", "f '/'") <| $(a : UvFin) : int {
+        panic("boom")
+        return 0
+    }
+    rule("f", "NUM") <| $(n : FlexToken) : UvFin {
+        uv_made++
+        return <- UvFin(data = [1, 2], id = uv_made)
+    }
+}
+
+// `uv_calc`'s rules with an on_error hook that takes a refused token as `+`
+[bison(tokens = CTok, lexer = calc_lex, on_error = uv_hook)]
+def uv_hooked(var p : Parser) : int {
+    rule("s", "f '+'") <| $(a : UvFin) => 1
+    rule("f", "NUM") <| $(n : FlexToken) : UvFin {
+        uv_made++
+        return <- UvFin(data = [1, 2], id = uv_made)
+    }
+}
+
+//! the values made and finalized over `n` parses of `src` by `parse`, a panic recovered and the
+//! context released
+def uv_counts(parse : function<(var p : Parser) : int>; src : string; n : int) : int2 {
+    let made = uv_made
+    let fin = uv_fin
+    for (_ in range(n)) {
+        var p : Parser
+        parser_open(p, src, "uv.txt")
+        try {
+            invoke(parse, p)
+        } recover {
+            uv_calc_release()
+        }
+        unsafe {
+            delete p
+        }
+    }
+    return int2(uv_made - made, uv_fin - fin)
+}
+
+[test(description = "a value an action takes and does not name is finalized exactly once: after a warm-up, 10 parses make 10 values and finalize 10 - accepted, refused by the action, panicking in the action, refused with the value on the stack (the next parse's write finalizes it), and recovered by an on_error hook that takes the refused token as `+`")]
+def test_unnamed_value_finalized_once(t : T?) {
+    for (src in ["1 +", "1 *", "1 -", "1 /", "1 1"]) {
+        uv_counts(@@uv_calc, src, 3)
+        t |> equal(uv_counts(@@uv_calc, src, 10), int2(10, 10), src)
+    }
+    uv_counts(@@uv_calc, "1 1", 1)
+    uv_counts(@@uv_calc, "1 +", 1)
+    t |> equal(uv_made - uv_fin, 0, "an accepted parse leaves no unnamed value live: it is finalized at its reduce, not at a later write over its slot")
+    uv_counts(@@uv_hooked, "1 1", 3)
+    t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
+}
+
+// unnamed values of every owning kind: a tuple, a variant, a table and a string
+[bison(tokens = CTok, lexer = calc_lex)]
+def uk_calc(var p : Parser) : int {
+    rule("s", "'(' tu") <| $(x : tuple<a : array<int>; b : string>) => 1
+    rule("s", "'^' va") <| $(x : variant<a : array<int>; b : int>) => 2
+    rule("s", "'<' ta") <| $(x : table<string; int>) => 3
+    rule("s", "'+' st") <| $(x : string) => 4
+    rule("s", "'-' tu") <| $(x : tuple<a : array<int>; b : string>) : int {
+        bison_refuse(p, "no")
+        return 0
+    }
+    rule("tu", "NUM") <| $(n : FlexToken) : tuple<a : array<int>; b : string> {
+        return <- (a = [1, 2, 3, 4, 5, 6, 7, 8], b = "x{n.kind}")
+    }
+    rule("va", "NUM") <| $(n : FlexToken) : variant<a : array<int>; b : int> {
+        return <- variant<a : array<int>; b : int>(a <- [1, 2, 3, 4, 5, 6, 7, 8])
+    }
+    rule("ta", "NUM") <| $(n : FlexToken) : table<string; int> {
+        return <- { "a" => 1, "b" => 2 }
+    }
+    rule("st", "NUM") <| $(n : FlexToken) => "s{n.kind}"
+}
+
+//! the live heap bytes `n` parses of `src` by `uk_calc` leave
+def uk_bytes(src : string; n : int) : uint64 {
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var p : Parser
+        parser_open(p, src, "uk.txt")
+        uk_calc(p)
+        unsafe {
+            delete p
+        }
+    }
+    return heap_bytes_allocated() - before
+}
+
+[test(description = "unnamed values of every owning kind leave the heap flat: after a warm-up, 20 parses leave what 10 leave, 0 - a tuple, a variant, a table and a string taken and not named, accepted, refused by the action, and refused with the value on the stack")]
+def test_unnamed_values_heap_flat(t : T?) {
+    for (src in ["( 1", "^ 1", "< 1", "+ 1", "- 1", "( 1 1"]) {
+        uk_bytes(src, 3)
+        let b10 = uk_bytes(src, 10)
+        t |> equal(uk_bytes(src, 20), b10, src)
+        t |> equal(b10, 0ul, src)
     }
 }
 

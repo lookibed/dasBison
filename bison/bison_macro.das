@@ -115,6 +115,23 @@ def private call_node(name : string; var args : array<ExpressionPtr>; at : LineI
     return call
 }
 
+//! the finalization of the value in the stack slot `slot`, moved out first so the slot holds a default
+//! and the next write over it finalizes nothing twice; for a type that cannot be copied and whose
+//! delete frees only what the value owns - no statement survives inference for any other type, so
+//! nothing is read
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def private drop_slot(slot : ExpressionPtr) : ExpressionPtr {
+    let at = slot.at
+    var copies = new ExprOp1(at = at, op := "!", subexpr = new ExprTypeInfo(at = at, trait := "can_copy", subexpr = clone_expression(slot)))
+    var owns = new ExprTypeInfo(at = at, trait := "is_safe_to_delete", subexpr = clone_expression(slot))
+    var free = new ExprBlock(at = at)
+    free.list |> push <| local_node("bison`gone", clone_expression(slot), false, true, at)
+    free.list |> push <| new ExprDelete(at = at, subexpr = var_node("bison`gone", at))
+    var gate = new ExprIfThenElse(at = at, cond = new ExprOp2(at = at, op := "&&", left = copies, right = owns), if_true = free)
+    gate.if_flags.isStatic = true
+    return gate
+}
+
 //! the finalization of the value `value` names, for a type that cannot be copied and whose delete
 //! frees only what the value owns; no statement survives inference for any other type
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
@@ -1149,7 +1166,7 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
         if (!takes_value(spec, vals, i, j)) {
-            reads |> push <| drop_value(slot)
+            reads |> push <| drop_slot(slot)
             continue
         }
         reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)

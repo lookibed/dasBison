@@ -38,8 +38,8 @@ state stack, one per class instead of one union. A reduce of `n` symbols at `dep
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
 local, so the slot is left holding the type's default; an argument the action's body never names is
 not moved out and not passed - the action's function has no such parameter (`named_arguments`) - and
-its value is finalized in its slot as a moved-out one would be (`#value-drops`,
-`test_reduce_loads_named_values`); it writes its value in slot `depth` of its rule's
+a value of a type the driver finalizes is moved out and deleted before the action runs, any other is
+not read at all (`#value-drops`, `test_reduce_loads_named_values`); it writes its value in slot `depth` of its rule's
 stack after the action returns, the right-hand side's reads all done. A symbol no action takes - a
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
@@ -58,8 +58,9 @@ it into, so the driver finalizes it where that holder lets it go: a value slot's
 the slot held before it moves the new value in (`slot_write`, on the branch that does not grow the
 stack, whose new slots hold defaults); a reduce deletes each value it moved out for its action once
 the action returns, so a value the action read without moving it on is finalized and one it moved
-on leaves an empty local, and deletes a value the action takes without naming it in its slot, before
-the action runs; a refused action's result, which is never stored
+on leaves an empty local, and moves a value the action takes without naming it out of its slot and
+deletes it before the action runs, so the slot holds a default and the next write over it finalizes
+nothing twice (`test_unnamed_value_finalized_once`, `test_unnamed_values_heap_flat`); a refused action's result, which is never stored
 (`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. A value a failed
 parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
 finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
