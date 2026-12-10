@@ -115,15 +115,16 @@ def private call_node(name : string; var args : array<ExpressionPtr>; at : LineI
     return call
 }
 
-//! the finalization of the value `value` names, for a type that cannot be copied and whose delete
-//! frees only what the value owns; no statement survives inference for any other type
+//! the finalization of the value `value` names (`bison_drop_value`), for a type that cannot be
+//! copied and whose delete frees only what the value owns; no statement survives inference for any
+//! other type
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def private drop_value(value : ExpressionPtr) : ExpressionPtr {
     let at = value.at
     var copies = new ExprOp1(at = at, op := "!", subexpr = new ExprTypeInfo(at = at, trait := "can_copy", subexpr = clone_expression(value)))
     var owns = new ExprTypeInfo(at = at, trait := "is_safe_to_delete", subexpr = clone_expression(value))
     var free = new ExprBlock(at = at)
-    free.list |> push <| new ExprDelete(at = at, subexpr = clone_expression(value))
+    free.list |> push <| call_node("bison_parser::bison_drop_value", [clone_expression(value)], at)
     var gate = new ExprIfThenElse(at = at, cond = new ExprOp2(at = at, op := "&&", left = copies, right = owns), if_true = free)
     gate.if_flags.isStatic = true
     return gate

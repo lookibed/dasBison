@@ -20,6 +20,7 @@ require math
 require _compile_issues
 require _bison_run
 require _helper_clash
+require _container_clash
 
 enum CTok {
     NUM = 256
@@ -5128,7 +5129,7 @@ def test_unnamed_value_finalized_once(t : T?) {
     t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
 }
 
-[test(description = "a call the generated code makes to a helper of bison_parser or a builtin reaches it whatever the grammar's module defines: _helper_clash defines every one of the 20 helpers and length, empty, reserve and key_exists with signatures the calls match, and a struct BisonPos; its two grammars parse, refuse by default text, by an action, by a lexer error, by a flag set by hand and through an on_error hook, end before a token, run a nested parse and finalize every value exactly once, the module's own functions never called")]
+[test(description = "a call the generated code makes to a helper of bison_parser or a builtin reaches it whatever the grammar's module defines: _helper_clash defines every one of the 22 helpers and length, empty, reserve and key_exists with signatures the calls match, and a struct BisonPos; its two grammars parse, refuse by default text, by an action, by a lexer error, by a flag set by hand and through an on_error hook, end before a token, run a nested parse and finalize every value exactly once, the module's own functions never called")]
 def test_helpers_resolve_to_bison(t : T?) {
     let before = clash_counts()
     t |> equal(before.z, 0, "calls of the grammar module's own functions at its start, the reserved context made")
@@ -5142,6 +5143,85 @@ def test_helpers_resolve_to_bison(t : T?) {
     t |> equal(after.y - before.y, 12, "values finalized")
     t |> equal(after.z - before.z, 0, "calls of the grammar module's own functions")
     t |> equal(clash_hook_calls() - hooked, 2, "the hook ran once and read a non-empty expected set")
+}
+
+//! a parser freed outside _container_clash, whose container finalizers would take its fields
+def private cc_free_parser(var q : Parser) {
+    unsafe {
+        delete q
+    }
+}
+
+//! one input of `test_container_values_freed_by_builtin`: `deep` picks `cc_deep` over `cc_calc`,
+//! `mend` takes a refused token as `;`, `nested` is the input of a nested parse an `n` runs
+struct CcCase {
+    src : string
+    mend : bool
+    deep : bool
+    nested : string
+}
+
+//! `c` parsed over a parser of its own, freed here
+def private cc_run(c : CcCase) : string {
+    cc_set_parser_free(@@cc_free_parser)
+    var p : Parser
+    let text = cc_parse(p, c.src, c.mend, c.deep, c.nested)
+    cc_free_parser(p)
+    return text
+}
+
+//! the heap `n` more parses of `c` leave allocated after a first one
+def private cc_heap_growth(c : CcCase; n : int) : int64 {
+    cc_run(c)
+    let h0 = heap_bytes_allocated()
+    for (_ in range(n)) {
+        cc_run(c)
+    }
+    return int64(heap_bytes_allocated()) - int64(h0)
+}
+
+//! the heap a parse of `c` and the contexts' release leave allocated, from released contexts
+def private cc_release_growth(c : CcCase) : int64 {
+    cc_release()
+    let h0 = heap_bytes_allocated()
+    cc_run(c)
+    cc_release()
+    return int64(heap_bytes_allocated()) - int64(h0)
+}
+
+[test(description = "a rule value is freed without any finalize the grammar's module defines for a builtin container, at any depth, and a value of the module's own type by the module's finalize once: _container_clash defines a finalize that frees nothing for array<int>, array<string> and table<int;int>; over an accept, a refusal with values on the stack, an on_error recovery, an action's refusal, an action's panic, named, moved-on and unnamed values, slot writes, a nested parse whose refused context is dropped with values on its stacks, containers as elements of an array and a table and as members of a tuple, a variant and a fixed array, and the module's struct inside an array and a tuple, those are called 0 times, the heap stays flat, and every value of the module's struct is finalized but the ones a refusal leaves in their slots")]
+def test_container_values_freed_by_builtin(t : T?) {
+    // `a - ;` refuses from an action before its `return <- x` runs, so the result it drops is an empty
+    // default: only the count of the module's finalizer calls can see that drop, never the heap
+    let cases = [CcCase(src = "a ;"), CcCase(src = "s ;"), CcCase(src = "t ;"), CcCase(src = "w ;"), CcCase(src = "a + + ;"),
+                 CcCase(src = "s + ;"), CcCase(src = "t + ;"), CcCase(src = "w + ;"), CcCase(src = "a s t w !"),
+                 CcCase(src = "a s t w #"), CcCase(src = "a s t w *"), CcCase(src = "a - ;"), CcCase(src = "a s t w"),
+                 CcCase(src = "a + a", mend = true), CcCase(src = "n", nested = "a s t w"), CcCase(src = "n", nested = "a + a"),
+                 CcCase(src = "n", nested = "a ;"), CcCase(src = "b ;", deep = true), CcCase(src = "m ;", deep = true),
+                 CcCase(src = "u ;", deep = true), CcCase(src = "v ;", deep = true), CcCase(src = "d ;", deep = true),
+                 CcCase(src = "e ;", deep = true), CcCase(src = "f ;", deep = true), CcCase(src = "b + ;", deep = true),
+                 CcCase(src = "b m u v d e f !", deep = true), CcCase(src = "b m u v d e f", deep = true),
+                 CcCase(src = "n", deep = true, nested = "b m u v d e f"), CcCase(src = "n", deep = true, nested = "b + +")]
+    let before = cc_counts()
+    var got : array<string>
+    var left : array<int>
+    got |> reserve(length(cases))
+    left |> reserve(length(cases))
+    for (c in cases) {
+        let at = cc_counts()
+        got |> push(cc_run(c))
+        t |> equal(cc_heap_growth(c, 10), 0l, "heap growth over 10 parses of '{c.src}' nested '{c.nested}'")
+        t |> equal(cc_release_growth(c), 0l, "heap left by a parse of '{c.src}' nested '{c.nested}' and the contexts' release")
+        let done = cc_counts()
+        t |> equal(done.x - at.x, 0, "calls of the module's container finalizers over '{c.src}' nested '{c.nested}'")
+        left |> push(done.y - before.y - (done.z - before.z))
+    }
+    t |> equal(left, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3], "CcFin values made and not yet finalized after each input's 12 parses: the ones a refusal leaves in their slots")
+    t |> equal(got, ["1", "1", "1", "1", "3", "2", "2", "2", "1", "panic", "0 1:1: refused", "0 1:1: minus",
+                     "0 1:8: unexpected end of input, expected one of: '!', '#', '*', '+'", "2", "0", "0", "1",
+                     "1", "1", "1", "1", "1", "1", "1", "2", "1", "0 1:14: unexpected end of input, expected one of: '!'", "0", "0"])
+    let after = cc_counts()
+    t |> success(after.y - before.y > 0, "CcFin values made")
 }
 
 var pt_effects = 0

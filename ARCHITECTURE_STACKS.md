@@ -62,7 +62,15 @@ the action returns, so a value the action read without moving it on is finalized
 on leaves an empty local, and moves a value the action takes without naming it out of its slot and
 deletes it before the action runs, so the slot holds a default and the next write over it finalizes
 nothing twice (`test_unnamed_value_finalized_once`, `test_unnamed_values_heap_flat`); a refused action's result, which is never stored
-(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. A value a failed
+(`ARCHITECTURE_ERRORS.md#action-refusal`), is deleted before the reduce returns. Each of these drops
+is one call of `bison_drop_value`, which walks the value by its type: the elements of a fixed array
+or an array, a table's values and a tuple's or variant's members that need a delete are dropped the
+same way, and an array's or a table's buffer is freed by the builtin free - no `finalize` is called
+for a builtin container at any depth, so none the grammar's module defines runs. A struct or an
+iterator is deleted: the module's `finalize` of its own type runs once per value, and a struct the
+module defines without one gets the generated finalizer, which finalizes a container field by the
+module's `finalize` of the field's type (`FOLLOWUP_LEDGER.md`, "a module's `finalize` of a struct's
+container field"; `test_container_values_freed_by_builtin`). A value a failed
 parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
 finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
 heap stays flat across failed parses (`test_left_values_heap_flat`, `test_unit_reduce_heap_values`);
@@ -149,7 +157,7 @@ refused token, a lexer error, an action's refusal; `make_release`). A parse star
 of a running parse over the same context finds the mark set, leaves the context alone and runs on a
 fresh context of its own, a local of its `<func>_with` call, which it grows on every call and frees
 when the nested parse returns, accepted or refused, its result copied or moved out first: a stack of
-a type the driver finalizes is deleted with the values left in it (`#value-drops`), any other
+a type the driver finalizes is freed with the values left in it by the walk of `#value-drops`, any other
 stack loses its buffer only (`bison_free_stack`), and the refusal record is deleted
 (`test_nested_parse_heap_flat`). The nested branch runs its parse under a `try`: a panic out of the
 nested parse's action is recovered there, the fresh context freed the same way, and the panic raised

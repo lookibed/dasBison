@@ -223,15 +223,15 @@ the macro builds, since a template cannot spell `$::`) and `builtin::reserve`, `
 `builtin::to_array_move`, so each reaches the package's or the builtin's function whatever the module
 defines; a call inside a helper resolves in `bison_parser`, and the types the macro names
 (`BisonRefusal`, `BisonCounts`) are resolved where the macro is compiled
-(`test_helpers_resolve_to_bison`). A context's stacks are freed by `builtin::finalize` in
-`bison_free_stack`, whose instance lives in the grammar's module, so a `finalize` the module defines
-for `array<int>` or for an array of its value type does not replace that free; a helper generic over
-the parser keeps no container local, handing the held token's kind to a function of `bison_parser`
-(`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
-language's: a `delete` of a value calls the `finalize` its type has where the drop is compiled, in the
-grammar's module - the user's for a user's type, and for a builtin container any the module defines
-(`FOLLOWUP_LEDGER.md`, "a module's `finalize` of a container value") - and `invoke` of the reduce
-table's entry is no call by name.
+(`test_helpers_resolve_to_bison`). A dropped rule value, and a context's stack of
+such values (`bison_free_stack`), is walked by its type in `bison_drop_value`, which calls no
+`finalize` for a builtin container at any depth (`ARCHITECTURE_STACKS.md#value-drops`); a helper
+generic over the parser keeps no container local, handing the held token's kind to a function of
+`bison_parser` (`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
+language's: the walk's `delete` of a struct or an iterator, which calls the `finalize` the type has
+in the grammar's module - the user's for a user's type, and the generated one, finalizing a
+container field by the module's `finalize`, for a struct without one - and `invoke` of the reduce
+table's entry.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
