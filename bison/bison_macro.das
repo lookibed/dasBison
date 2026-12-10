@@ -85,7 +85,7 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
     }
     var grow = new ExprBlock(at = at)
     grow.list |> append_all <| tick(spec, BisonCount.stack_grows, at)
-    grow.list |> push <| call_node("bison_grow", [var_node(stack, at), clone_expression(index)], at)
+    grow.list |> push <| call_node("bison_parser::bison_grow", [var_node(stack, at), clone_expression(index)], at)
     var keep : ExpressionPtr
     if (move) {
         var other = new ExprBlock(at = at)
@@ -616,7 +616,7 @@ def private int_table_global(name : string; cells : array<int>; at : LineInfo;
                              var errors : das_string; set_fn : string = "") : bool {
     var packed <- bison_pack_ints(cells)
     var chunks = convert_to_expression(packed.chunks, at)
-    var init : ExpressionPtr = qmacro(bison_int_table($v(length(cells)), $v(packed.fill), $e(chunks)))
+    var init : ExpressionPtr = qmacro(bison_parser::bison_int_table($v(length(cells)), $v(packed.fill), $e(chunks)))
     if (!empty(set_fn)) {
         init = qmacro($c(set_fn)($e(init)))
     }
@@ -997,11 +997,11 @@ def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     for (name in spec.stacks) {
         if (name == "bison`refusal") {
             frees |> push <| qmacro_expr() {
-                bison_free_refusal(bison`fresh.$f(name))
+                bison_parser::bison_free_refusal(bison`fresh.$f(name))
             }
         } else {
             frees |> push <| qmacro_expr() {
-                bison_free_stack(bison`fresh.$f(name))
+                bison_parser::bison_free_stack(bison`fresh.$f(name))
             }
         }
     }
@@ -1020,7 +1020,7 @@ def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
                 }
             } recover {
                 $b(frees)
-                bison_panic_again()
+                bison_parser::bison_panic_again()
             }
         }
         bison`s.bison`busy = true
@@ -1211,7 +1211,7 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         if (!takes_value(spec, vals, i, j)) {
             let arg = find_index(vals.values[i], j)
             if (sym_is_rule(s) && may_finalize(spec.rules[i].action.arguments[arg]._type)) {
-                reads |> push <| call_node("bison_drop_slot", [var_node(from, at), clone_expression(slot.index)], at)
+                reads |> push <| call_node("bison_parser::bison_drop_slot", [var_node(from, at), clone_expression(slot.index)], at)
             }
             continue
         }
@@ -1487,7 +1487,7 @@ def private make_refusal(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     let p = spec.param
     var release <- make_release()
     return <- qmacro_block_to_array() {
-        bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term != -1 && bison`term != $v(eof))
+        bison_parser::bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term != -1 && bison`term != $v(eof))
         $b(release)
         return <- bison`none
     }
@@ -1581,7 +1581,7 @@ def private make_reduce_at(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     var write <- slot_write(spec, "bison`at", qmacro(bison`depth), qmacro(bison`pos), false)
     return <- qmacro_block_to_array() {
         if (bison`n == 0) {
-            let bison`pos = bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term != -1 && bison`term != $v(eof))
+            let bison`pos = bison_parser::bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term != -1 && bison`term != $v(eof))
             $b(write)
         }
     }
@@ -1597,9 +1597,9 @@ def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; eof : in
         if (bison`term == -1) {
             $b(calls)
             if ($c(lexer)($i(p).lexer)) {
-                bison`term = bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
+                bison`term = bison_parser::bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
             } elif ($i(p).lexer.failed) {
-                bison_lexer_failed($i(p))
+                bison_parser::bison_lexer_failed($i(p))
                 $b(release)
                 return <- bison`none
             } else {
@@ -1622,7 +1622,7 @@ def private make_retag(p, hook, tab_kind_terms : string; eof : int) : array<Expr
             let bison`kind = $c(hook)($i(p))
             if (bison`kind != $i(p).lexer.tok.kind) {
                 $i(p).lexer.tok.kind = bison`kind
-                bison`term = bison_terminal($i(tab_kind_terms), bison`kind)
+                bison`term = bison_parser::bison_terminal($i(tab_kind_terms), bison`kind)
                 bison`low = bison`sp
                 bison`nsaved = 0
             }
@@ -1636,7 +1636,7 @@ def private make_refusal_at(positions : bool) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!positions)
     return <- qmacro_block_to_array() {
-        bison_refusal_at(bison`refusal, bison`at, bison`low, bison`saved_at, bison`nsaved)
+        bison_parser::bison_refusal_at(bison`refusal, bison`at, bison`low, bison`saved_at, bison`nsaved)
     }
 }
 
@@ -1657,8 +1657,8 @@ def private make_restore(spec : BisonSpec; t : LalrTables; tab_names : string) :
     return <- qmacro_block_to_array() {
         if (bison`subbed) {
             $i(p).lexer.tok.kind = bison`orig_kind
-            bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
-                           bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`orig,
+            bison_parser::bison_error_at($i(p), bison`orig == $v(t.eof), -1, -1,
+                           bison_parser::bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`orig,
                                                       $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                                       bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
@@ -1684,8 +1684,8 @@ def private make_refused(spec : BisonSpec; t : LalrTables; tab_names, tab_kind_t
     if (empty(spec.on_error)) {
         return <- qmacro_block_to_array() {
             $b(restore)
-            bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
-                           bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
+            bison_parser::bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
+                           bison_parser::bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
                                                       $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                                       bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
@@ -1697,16 +1697,16 @@ def private make_refused(spec : BisonSpec; t : LalrTables; tab_names, tab_kind_t
     return <- qmacro_block_to_array() {
         $b(restore)
         let bison`bound = bison`act != 0
-        bison_refusal(bison`refusal, $i(p), $i(tab_names), $i(tab_kind_names), bison`term, $v(t.eof), bison`bound,
+        bison_parser::bison_refusal(bison`refusal, $i(p), $i(tab_names), $i(tab_kind_names), bison`term, $v(t.eof), bison`bound,
                       bison`states, bison`sp, bison`low, bison`saved, bison`nsaved,
                       $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules))
         $b(read_at)
         var bison`ans = $c(hook)($i(p), bison`refusal, $() : array<int> {
-            return <- bison_expected($i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
+            return <- bison_parser::bison_expected($i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                      bison`states, bison`low, bison`saved, bison`nsaved)
         })
-        let bison`sub = bison`bound ? -1 : bison_substitute($i(tab_kind_terms), $v(t.eof), bison`ans)
-        if (bison`sub >= 0 && bison_action($i(tab_action), $i(tab_defred), $i(tab_no_default), $v(t.nterms),
+        let bison`sub = bison`bound ? -1 : bison_parser::bison_substitute($i(tab_kind_terms), $v(t.eof), bison`ans)
+        if (bison`sub >= 0 && bison_parser::bison_action($i(tab_action), $i(tab_defred), $i(tab_no_default), $v(t.nterms),
                                            bison`top, bison`sub) != 0) {
             bison`subbed = true
             bison`orig = bison`term
@@ -1718,11 +1718,11 @@ def private make_refused(spec : BisonSpec; t : LalrTables; tab_names, tab_kind_t
             continue
         }
         if (empty(bison`ans.text)) {
-            bison`ans.text = bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
+            bison`ans.text = bison_parser::bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
                                                         $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                                         bison`states, bison`low, bison`saved, bison`nsaved)
         }
-        bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text, bison`ans.file)
+        bison_parser::bison_error_at($i(p), bison`term == $v(t.eof), bison`ans.line, bison`ans.col, bison`ans.text, bison`ans.file)
         $b(release)
         return <- bison`none
     }
@@ -1749,9 +1749,9 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
     var ends <- end_mark(spec)
     return <- qmacro_block_to_array() {
         if (bison`act == 0 && !bison`subbed && bison`term != $v(t.eof)
-                && bison_takes_end($i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
+                && bison_parser::bison_takes_end($i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                     bison`states, bison`low, bison`saved, bison`nsaved, bison`probe, $v(t.eof))) {
-            if (bison_action($i(tab_action), $i(tab_defred), $i(tab_no_default), $v(t.nterms), bison`top, $v(t.eof)) != 0) {
+            if (bison_parser::bison_action($i(tab_action), $i(tab_defred), $i(tab_no_default), $v(t.nterms), bison`top, $v(t.eof)) != 0) {
                 $b(ends)
                 bison`subbed = true
                 bison`orig = bison`term
@@ -1760,8 +1760,8 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
                 continue
             }
             $b(refuse)
-            bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
-                           bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
+            bison_parser::bison_error_at($i(p), bison`term == $v(t.eof), -1, -1,
+                           bison_parser::bison_default_text_at_read($i(p), $i(tab_names), $i(tab_kind_names), bison`term,
                                                       $i(tab_action), $i(tab_goto), $i(tab_lhs), $i(tab_len), $v(t.nterms), $v(t.nrules),
                                                       bison`states, bison`low, bison`saved, bison`nsaved))
             $b(release)
@@ -1857,7 +1857,7 @@ def private make_resume(spec : BisonSpec; tab_kind_terms : string) : array<Expre
     return <- qmacro_block_to_array() {
         if ($i(p).pending) {
             $i(p).pending = false
-            bison`term = bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
+            bison`term = bison_parser::bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
             bison`low = bison`sp
         }
     }
@@ -1872,7 +1872,7 @@ def private make_accept(spec : BisonSpec; root_stack : string; var pending : arr
     var release_failed <- make_release()
     return <- qmacro_block_to_array() {
         if ($i(p).failed) {
-            bison_failed_at_accept($i(p))
+            bison_parser::bison_failed_at_accept($i(p))
             $b(release_failed)
             return <- bison`none
         }
@@ -2357,7 +2357,7 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
         && int_table_global("{f}`bison`len", cols.len, at, errors)
         && int_table_global("{f}`bison`defred", t.defred, at, errors)
         && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
-        && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_cell_set"))
+        && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_parser::bison_cell_set"))
 }
 
 //! with `state_items = "name"` the private global `name`: per state, its kernel items in words

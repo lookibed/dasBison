@@ -19,6 +19,7 @@ require daslib/enum_trait
 require math
 require _compile_issues
 require _bison_run
+require _helper_clash
 
 enum CTok {
     NUM = 256
@@ -4452,7 +4453,7 @@ def test_int_tables_are_one_string(t : T?) {
     for (f in ["uf", "ch"]) {
         for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
             let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
-            let head = col == "no_default" ? "bison_cell_set(bison_int_table(" : "bison_int_table("
+            let head = col == "no_default" ? "bison_parser::bison_cell_set(bison_parser::bison_int_table(" : "bison_parser::bison_int_table("
             t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
             t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
         }
@@ -5124,6 +5125,19 @@ def test_unnamed_value_finalized_once(t : T?) {
     t |> equal(after[int(BisonCount.token_reads)] - before[int(BisonCount.token_reads)], 0l, "an unnamed token is not read")
     uv_counts(@@uv_hooked, "1 1", 3)
     t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
+}
+
+[test(description = "a call the driver makes to a helper of bison_parser reaches that helper whatever the grammar's module defines: _helper_clash defines bison_drop_slot, bison_grow, bison_free_stack, bison_terminal, bison_lexer_failed, bison_error_at and bison_term_name with signatures the calls match, and its grammar parses, refuses and finalizes every value exactly once, the module's own functions never called")]
+def test_helpers_resolve_to_bison(t : T?) {
+    let before = clash_counts()
+    t |> equal(clash_run("# 1 + 2"), "3")
+    t |> equal(clash_run("# 1 +"), "0 0:0: unexpected end of input, expected one of: NUM")
+    t |> equal(clash_run("# 1 !"), "0 bad byte")
+    t |> equal(clash_run("# 1 + 2"), "3")
+    let after = clash_counts()
+    t |> equal(after.x - before.x, 8, "values made, nested parses among them")
+    t |> equal(after.y - before.y, 8, "values finalized")
+    t |> equal(after.z - before.z, 0, "calls of the grammar module's own functions")
 }
 
 // unnamed values of every owning kind: a tuple, a variant, a table and a string
