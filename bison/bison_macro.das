@@ -55,13 +55,13 @@ struct private BisonSpec {
     kind_count : int                //!< one past the largest kind of the token enum
 }
 
-//! with `counters = true`, the statement that adds one to counter `c` of the parse context; none
-//! otherwise, so the driver of a grammar without counters is the one it would be without the option
+//! with `counters = true`, the statement that adds one to counter `c` of the parse context, at `at`; none
+//! otherwise, so the driver of a grammar without counters is the one it would be without the option.
+//! A driver tick takes no `at`: the template it is spliced into gives it the template's position.
 [arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
-def private tick(spec : BisonSpec; c : BisonCount) : array<ExpressionPtr> {
+def private tick(spec : BisonSpec; c : BisonCount; at : LineInfo = LineInfo()) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!spec.counters)
-    let at = LineInfo()
     var counts = new ExprField(at = at, value = var_node("bison`s", at), name := "counts")
     var cell = new ExprAt(at = at, subexpr = counts, index = new ExprConstInt(at = at, value = int(c)))
     var inc : ExpressionPtr = new ExprOp1(at = at, op := "++", subexpr = cell)
@@ -83,7 +83,7 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
                            right = call_node("length", [var_node(stack, at)], at))
     }
     var grow = new ExprBlock(at = at)
-    grow.list |> append_all <| tick(spec, BisonCount.stack_grows)
+    grow.list |> append_all <| tick(spec, BisonCount.stack_grows, at)
     grow.list |> push <| call_node("bison_grow", [var_node(stack, at), clone_expression(index)], at)
     var keep : ExpressionPtr
     if (move) {
@@ -1102,7 +1102,7 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         let s = prod.rhs[j]
         continue if (find_index(vals.values[i], j) < 0)
         let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
-        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads)
+        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         var slot = new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
@@ -1118,21 +1118,21 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
     let rl & = unsafe(spec.rules[i])
     let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
-    var drops <- [for (a in args); drop_value(qmacro($i(a)))]
+    var drops <- [for (a in args); drop_value(var_node(a, at))]
     if (rl.action == null) {
         if (!vals.rule_yields[lhs]) {
             reduce |> push_from(drops)
         } else {
             let a = args[0]
-            reduce |> push_from <| tick(spec, BisonCount.value_writes)
-            reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro($i(a)), true)
+            reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
+            reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node(a, at), true)
         }
     } elif (rl.yields && rl.refuses) {
         let p = spec.param
         var call = action_call(spec, i, args, false, at, null)
-        reduce |> push_from <| tick(spec, BisonCount.action_calls)
+        reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
         reduce |> push <| local_node("bison`r", call, false, false, at)
-        var drop_r = drop_value(qmacro(bison`r))
+        var drop_r = drop_value(var_node("bison`r", at))
         reduce |> push_from(drops)
         reduce |> push <| qmacro_expr() {
             if ($i(p).failed) {
@@ -1140,18 +1140,18 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
                 return true
             }
         }
-        reduce |> push_from <| tick(spec, BisonCount.value_writes)
-        reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
+        reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
+        reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node("bison`r", at), true)
     } elif (rl.yields) {
         var call = action_call(spec, i, args, false, at, null)
-        reduce |> push_from <| tick(spec, BisonCount.action_calls)
-        reduce |> push_from <| tick(spec, BisonCount.value_writes)
+        reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
+        reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
         reduce |> push <| local_node("bison`r", call, false, false, at)
         reduce |> push_from(drops)
-        reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
+        reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node("bison`r", at), true)
     } else {
         var call = action_call(spec, i, args, false, at, null)
-        reduce |> push_from <| tick(spec, BisonCount.action_calls)
+        reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
         reduce |> push(call)
         reduce |> push_from(drops)
     }
