@@ -75,10 +75,11 @@ result.
 Each action becomes a private function `<name>`bison`act`<i>(var p : Parser; args...)`, its result
 type the block's or inferred, its parameters the arguments the block's body names. Its arguments are
 `var`: the value is moved out of its slot and belongs to the action, which can grow a list it was
-handed and return it. An argument the body never names is no parameter: the reduce reads nothing for
-it and finalizes its value (`ARCHITECTURE_STACKS.md#value-slots`), and a never-called function
-`<name>`bison`act`<i>`unnamed` taking those arguments as declared is called on their slots inside a
-`typeinfo`, so a declared type that is not the value's fails at the rule as for a named one. The parameter and the
+handed and return it. An argument the body never names is no parameter: the reduce does not read a
+copyable value for it and moves a value the driver finalizes out and deletes it
+(`ARCHITECTURE_STACKS.md#value-slots`); its declared type is one more check of the type gate
+(`#values`), so a type that is not the value's fails at the rule as for a named one, and a declared
+reference fails in the macro. The parameter and the
 arguments are generated variables - the grammar fixes their number and the macro their `var` - so
 the argument lints skip them, while the body is linted as the user wrote it. The block's body runs
 in that function, so `p` - the parser function's parameter, under its own name - is in scope and

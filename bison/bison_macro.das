@@ -115,23 +115,6 @@ def private call_node(name : string; var args : array<ExpressionPtr>; at : LineI
     return call
 }
 
-//! the finalization of the value in the stack slot `slot`, moved out first so the slot holds a default
-//! and the next write over it finalizes nothing twice; for a type that cannot be copied and whose
-//! delete frees only what the value owns - no statement survives inference for any other type, so
-//! nothing is read
-[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
-def private drop_slot(slot : ExpressionPtr) : ExpressionPtr {
-    let at = slot.at
-    var copies = new ExprOp1(at = at, op := "!", subexpr = new ExprTypeInfo(at = at, trait := "can_copy", subexpr = clone_expression(slot)))
-    var owns = new ExprTypeInfo(at = at, trait := "is_safe_to_delete", subexpr = clone_expression(slot))
-    var free = new ExprBlock(at = at)
-    free.list |> push <| local_node("bison`gone", clone_expression(slot), false, true, at)
-    free.list |> push <| new ExprDelete(at = at, subexpr = var_node("bison`gone", at))
-    var gate = new ExprIfThenElse(at = at, cond = new ExprOp2(at = at, op := "&&", left = copies, right = owns), if_true = free)
-    gate.if_flags.isStatic = true
-    return gate
-}
-
 //! the finalization of the value `value` names, for a type that cannot be copied and whose delete
 //! frees only what the value owns; no statement survives inference for any other type
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
@@ -480,9 +463,13 @@ def private check_action(var spec : BisonSpec; vals : BisonValues; lhs, i : int)
         fail_at(spec, "{rule_name(spec, i)}: the action takes {nargs} arguments, the right-hand side carries {nvalues} values (named tokens and rules that yield)", r.site)
         return
     }
-    for (a in r.action.arguments) {
+    for (a, named in r.action.arguments, r.named) {
         if (a._type == null || a._type.isAuto) {
             fail_at(spec, "{rule_name(spec, i)}: argument '{a.name}' needs a type", r.site)
+            return
+        }
+        if (!named && a._type.flags.ref) {
+            fail_at(spec, "{rule_name(spec, i)}: argument '{a.name}' is declared a reference; an action's argument is the value itself, moved out of its slot", r.site)
             return
         }
     }
@@ -652,7 +639,6 @@ def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.s
 def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
                        var errors : das_string) : bool {
     let r & = unsafe(spec.rules[i])
-    return false if (!add_unnamed_types(spec, i, parser_type, errors))
     var leave : ExpressionPtr
     if (r.refuses) {
         let declared = r.action.returnType != null && !r.action.returnType.isAuto
@@ -662,44 +648,6 @@ def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
         leave = action_leave(spec, i, parser_type)
     }
     return add_action_fn(spec, i, action_name(spec, i), parser_type, leave, errors)
-}
-
-//! the name of the never-called function whose parameters are production `i`'s action arguments
-//! the action's body does not name, typed as declared
-def private unnamed_types_name(spec : BisonSpec; i : int) : string => "{spec.tables}`bison`act`{i}`unnamed"
-
-//! with an action argument the body does not name, `unnamed_types_name`: the parser and each such
-//! argument as a const reference of its declared type, so the reduce's typing call of it on the slots
-//! (a `typeinfo`, never run, no read) fails the compile at the rule as the action's own call does for a
-//! named one
-[arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
-def private add_unnamed_types(spec : BisonSpec; i : int; parser_type : TypeDeclPtr; var errors : das_string) : bool {
-    let r & = unsafe(spec.rules[i])
-    return true if (r.action == null || find_index(r.named, false) < 0)
-    let at = r.site.at
-    var fn <- new Function(at = at, atDecl = at, name := unnamed_types_name(spec, i), flags = FunctionFlags.privateFunction)
-    var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
-    pvar.flags.generated = true
-    fn.arguments |> emplace(pvar)
-    for (a, named in r.action.arguments, r.named) {
-        continue if (named)
-        var arg <- clone_variable(a)
-        arg._type.flags.constant = true
-        arg._type.flags.ref = true
-        arg.flags.generated = true
-        fn.arguments |> emplace(arg)
-    }
-    fn.result = new TypeDecl(at = at, baseType = Type.tBool)
-    var body = new ExprBlock(at = at)
-    body.list |> emplace_new <| new ExprReturn(at = at, subexpr = new ExprConstBool(at = at, value = true))
-    fn.body = body
-    fn.flags.generated = true
-    force_generated(fn.body, true)
-    if (!(compiling_module() |> add_function(fn))) {
-        errors := "can't add the typing function of {rule_name(spec, i)}"
-        return false
-    }
-    return true
 }
 
 //! the name of the never-called copy of production `i`'s action whose result type a refusal of
@@ -1111,6 +1059,9 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
         let k = vals.rule_action[lhs]
+        if (rl.action != null) {
+            add_unnamed_checks(spec, g, vals, i, tp, out, joined)
+        }
         continue if (k < 0 || k == i)
         let at = rl.site.at
         var theirs = action_call(spec, k, none, true, at, tp)
@@ -1149,6 +1100,50 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
     return <- out
 }
 
+//! `cond` asserted at `at` with `msg`, and joined once into the checks' conjunction
+def private add_check(var out : TypeChecks; var joined : table<string>; var cond : ExpressionPtr; msg : string; at : LineInfo) {
+    var check = qmacro(static_assert($e(cond), $v(msg)))
+    check.at = at
+    out.asserts |> push(check)
+    let key = describe(cond)
+    return if (joined |> key_exists(key))
+    joined |> insert(key)
+    if (out.agree == null) {
+        out.agree = cond
+    } else {
+        out.agree = new ExprOp3(at = at, op := "?", subexpr = out.agree, left = cond, right = new ExprConstBool(at = at, value = false))
+    }
+}
+
+//! a check per action argument of production `i` the body does not name: its declared type is the
+//! type of the value it takes, as the action's own call checks a named one
+[arch(at="../ARCHITECTURE_MACRO.md#values")]
+def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int; tp : TypeDeclPtr;
+                               var out : TypeChecks; var joined : table<string>) {
+    let rl & = unsafe(spec.rules[i])
+    let none : array<string>
+    let at = rl.site.at
+    return if (length(rl.action.arguments) != length(vals.values[i]))
+    for (a, named, j in rl.action.arguments, rl.named, vals.values[i]) {
+        continue if (named)
+        let s = g.builder.prods[i].rhs[j]
+        var value : ExpressionPtr
+        if (sym_is_rule(s)) {
+            value = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, tp)
+        } else {
+            var mk = new ExprMakeStruct(at = at, makeType <- clone_type(tp))
+            mk.makeStructFlags.useInitializer = true
+            mk.makeStructFlags.alwaysUseInitializer = true
+            value = qmacro($e(mk).lexer.tok)
+        }
+        var decl <- clone_type(a._type)
+        decl.flags.constant = false
+        let msg = "[bison] {rule_name(spec, i)}: argument '{a.name}' is declared {describe(decl)}, the value it takes is of another type"
+        var cond = qmacro(typeinfo stripped_typename(type<$t(decl)>) == typeinfo stripped_typename($e(value)))
+        add_check(out, joined, cond, msg, at)
+    }
+}
+
 //! the private constant `checks.flag`, the checks' conjunction, which every gate reads by name: a
 //! gate holds one variable, not a copy of every check
 [arch(at="../ARCHITECTURE_MACRO.md#values")]
@@ -1175,6 +1170,15 @@ def private local_node(name : string; var init : ExpressionPtr; ref, move : bool
     return e
 }
 
+//! whether a value of the declared type `t` may be one the driver finalizes: anything but a basic
+//! value type, a string, a pointer or a function value - those are copyable, and a reduce reads none
+//! of them for an argument the action does not name
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def private may_finalize(t : TypeDecl const?) : bool {
+    return !(t.isWorkhorseType || t.baseType == Type.tString || t.baseType == Type.tPointer
+        || t.baseType == Type.tFunction || t.baseType == Type.tLambda || t.baseType == Type.tBlock)
+}
+
 //! whether production `i`'s reduce moves the value at right-hand-side position `j` out for its
 //! action: a value position whose action argument the action's body names, or the one value a rule
 //! without an action passes on
@@ -1195,7 +1199,6 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
                        pass_args : bool; at : LineInfo) : array<ExpressionPtr> {
     var reads : array<ExpressionPtr>
     return <- reads if (!pass_args)
-    var unnamed : array<ExpressionPtr>
     let nrhs = length(prod.rhs)
     for (k in range(nrhs)) {
         let j = nrhs - 1 - k
@@ -1206,24 +1209,14 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
         if (!takes_value(spec, vals, i, j)) {
-            unnamed |> push <| clone_expression(slot)
-            reads |> push <| drop_slot(slot)
+            let arg = find_index(vals.values[i], j)
+            if (sym_is_rule(s) && may_finalize(spec.rules[i].action.arguments[arg]._type)) {
+                reads |> push <| call_node("bison_drop_slot", [var_node(from, at), clone_expression(slot.index)], at)
+            }
             continue
         }
         reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         reads |> push <| local_node("bison`a{j}", slot, false, true, at)
-    }
-    if (!empty(unnamed)) {
-        var check = new ExprCall(at = at, name := unnamed_types_name(spec, i))
-        check.arguments |> emplace_new <| var_node(spec.param, at)
-        let nu = length(unnamed)
-        for (k in range(nu)) {
-            check.arguments |> push <| clone_expression(unnamed[nu - 1 - k])
-        }
-        var gate = new ExprIfThenElse(at = at, cond = new ExprTypeInfo(at = at, trait := "is_ref", subexpr = check),
-                                      if_true = new ExprBlock(at = at))
-        gate.if_flags.isStatic = true
-        reads |> push(gate)
     }
     return <- reads
 }

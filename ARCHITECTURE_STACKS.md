@@ -36,10 +36,11 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 (`#unit-reduce`), and a shifted token in slot `k` of the token stack - bison's value stack beside its
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
-local, so the slot is left holding the type's default; an argument the action's body never names is
-not moved out and not passed - the action's function has no such parameter (`named_arguments`) - and
-a value of a type the driver finalizes is moved out and deleted before the action runs, any other is
-not read at all (`#value-drops`, `test_reduce_loads_named_values`); it writes its value in slot `depth` of its rule's
+local, so the slot is left holding the type's default. An argument the action's body never names is
+not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
+a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
+is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
+`test_reduce_loads_named_values`). It writes its value in slot `depth` of its rule's
 stack after the action returns, the right-hand side's reads all done. A symbol no action takes - a
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
@@ -162,7 +163,8 @@ refusal over the context rewrites, so a hook copies what it keeps past its retur
 `int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
 loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
-state writes, token writes and the token reads of actions, value reads and writes, read-time
+state writes, token writes and the token reads of actions, the values moved out for an action and
+value writes (a value moved out only to be finalized is no value read), read-time
 states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
 (`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
 every counting statement is absent - `tick` returns no statement - and the driver is the one the

@@ -72,6 +72,17 @@ enum BisonCount {
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
 typedef BisonCounts = int64[21]
 
+//! The finalization of slot `i` of `stack` for an action argument the action does not name: a
+//! value of a type that cannot be copied and whose `delete` frees only what it owns is moved out,
+//! so the slot holds a default, and deleted; any other value is not touched and the call is empty.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops"), unused_argument(stack, i)]
+def bison_drop_slot(var stack : array<auto(T)>; i : int) {
+    static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
+        var gone <- stack[i]
+        delete gone
+    }
+}
+
 //! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
 //! within it, which allocates nothing, else to twice its length at least. The driver writes a
 //! stack's slot in place and calls this only when the slot is past the length.
