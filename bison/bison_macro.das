@@ -882,7 +882,9 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
     args |> reserve(length(args) + length(tables))
     for (tab in tables) {
         let global = tab.global
-        var arg <- new Variable(at = at, name := table_ref(tab.col), _type <- qmacro_type(type<typedecl($i(global))>))
+        var ttype <- qmacro_type(type<typedecl($i(global))>)
+        ttype.flags.constant = true
+        var arg <- new Variable(at = at, name := table_ref(tab.col), _type <- ttype)
         drive.arguments |> emplace(arg)
         args |> push <| qmacro($i(global))
     }
@@ -902,7 +904,11 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
     }
     force_generated(with_body, true)
     with_fn.body = with_body
-    if (!(compiling_module() |> add_function(drive)) || !(compiling_module() |> add_function(with_fn))) {
+    if (!(compiling_module() |> add_function(drive))) {
+        errors := "can't add {dname}"
+        return false
+    }
+    if (!(compiling_module() |> add_function(with_fn))) {
         errors := "can't add {context_parse_name(spec)}"
         return false
     }

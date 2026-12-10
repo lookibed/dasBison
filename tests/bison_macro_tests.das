@@ -4302,13 +4302,26 @@ def test_reduce_reads_its_production(t : T?) {
     t |> equal(count(got.text, "bison`tab`reduce[bison`prod]"), 1)
 }
 
-//! the global variables named inside the `while` loops of the expressions it visits, and the tables
-//! (`bison`tab`<col>`) named there other than as the function's arguments
+//! the global variables named inside the `while` loops of the expressions it visits, the tables
+//! (`bison`tab`<col>`) named there other than as the function's arguments, and the locals anywhere whose
+//! initializer names a table argument or a global while the local is a reference, an array, a table or a
+//! pointer - an alias or a copy a read could go through instead of the argument
 class private LoopGlobals : AstVisitor {
     loops : int
     seen : int
     names : array<string>
     tables : array<string>
+    holders : array<string>
+    aliases : array<string>
+    def override preVisitExprLetVariableInit(expr : ExprLet?; arg : VariablePtr; init : ExpressionPtr) : void {
+        let t = arg._type
+        let holds = t.flags.ref || t.baseType == Type.tArray || t.baseType == Type.tTable || t.baseType == Type.tPointer
+        holders |> push(holds ? string(arg.name) : "")
+    }
+    def override visitExprLetVariableInit(expr : ExprLet?; arg : VariablePtr; var init : ExpressionPtr) : ExpressionPtr {
+        holders |> pop()
+        return init
+    }
     def override preVisitExprWhile(expr : ExprWhile?) : void {
         loops++
         seen++
@@ -4318,20 +4331,26 @@ class private LoopGlobals : AstVisitor {
         return expr
     }
     def override preVisitExprVar(expr : ExprVar?) : void {
-        return if (loops == 0)
-        if (!expr.varFlags.local && !expr.varFlags.argument && !expr.varFlags._block) {
-            names |> push(string(expr.name))
+        let name = string(expr.name)
+        let global = !expr.varFlags.local && !expr.varFlags.argument && !expr.varFlags._block
+        if (!empty(holders) && !empty(back(holders)) && (global || (expr.varFlags.argument && starts_with(name, "bison`tab`")))) {
+            aliases |> push("{back(holders)} <- {name}")
         }
-        if (starts_with(string(expr.name), "bison`tab`") && !expr.varFlags.argument) {
-            tables |> push(string(expr.name))
+        return if (loops == 0)
+        if (global) {
+            names |> push(name)
+        }
+        if (starts_with(name, "bison`tab`") && !expr.varFlags.argument) {
+            tables |> push(name)
         }
     }
 }
 
 //! the globals the loops of the compiled function `func` of the module `text` name, the tables they
-//! read other than as arguments and the number of loops; the issues when it does not compile
-def private loop_globals(text, func : string) : tuple<names : array<string>; tables : array<string>; loops : int; issues : string> {
-    var names, tables : array<string>
+//! read other than as arguments, the locals that alias or copy a table and the number of loops; the
+//! issues when it does not compile
+def private loop_globals(text, func : string) : tuple<names : array<string>; tables : array<string>; aliases : array<string>; loops : int; issues : string> {
+    var names, tables, aliases : array<string>
     var loops = 0
     let issues = compiled_body("loop_globals.das", text, func) $(body) {
         var walker = new LoopGlobals()
@@ -4340,12 +4359,13 @@ def private loop_globals(text, func : string) : tuple<names : array<string>; tab
         }
         names |> push_from(walker.names)
         tables |> push_from(walker.tables)
+        aliases |> push_from(walker.aliases)
         loops = walker.seen
         unsafe {
             delete walker
         }
     }
-    return (names <- names, tables <- tables, loops = loops, issues = issues)
+    return (names <- names, tables <- tables, aliases <- aliases, loops = loops, issues = issues)
 }
 
 //! `dispatch_module`'s `uf` with every table read the driver can emit: a `%nonassoc` cell, a
@@ -4354,13 +4374,14 @@ let private LOOP_TABLES_HOOKS = ("def lg_kind(p : Parser) : int \{\n    return p
     + "[unused_argument(p, r, expected)]\ndef lg_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n"
     + "    return BisonAnswer()\n\}\n")
 
-[test(description = "the driver reads its tables as the drive function's arguments: the while loop of the drive and of its counted twin's names no global variable and reads every table as an argument - a plain grammar, and one with a %nonassoc cell, a reclassify hook, an on_error hook and end_before")]
+[test(description = "the driver reads its tables as the drive function's arguments: the while loop of the drive and of its counted twin's names no global variable and no table under a name other than its argument, and no local of the drive is a reference, array, table or pointer initialized from a table argument or a global - a plain grammar, and one with a %nonassoc cell, a reclassify hook, an on_error hook and end_before")]
 def test_driver_loop_reads_no_global(t : T?) {
     let plain = loop_globals(dispatch_module(3), "uf`bison`drive")
     t |> equal(plain.issues, "")
     t |> success(plain.loops > 0, "the driver's loop walked")
     t |> equal(plain.names, default<array<string>>)
     t |> equal(plain.tables, default<array<string>>)
+    t |> equal(plain.aliases, default<array<string>>)
     var full = replace(dispatch_module(3), "[bison(tokens = Tok, lexer = lx)]\ndef uf",
                        "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, counted = \"uf_counted\", reclassify = lg_kind, on_error = lg_hook, end_before = true)]\ndef uf")
     full = replace(full, "rule(\"[+()]\")", "rule(\"[+<()]\")")
@@ -4372,6 +4393,7 @@ def test_driver_loop_reads_no_global(t : T?) {
         t |> success(got.loops > 0, "{func}'s loop walked")
         t |> equal(got.names, default<array<string>>, func)
         t |> equal(got.tables, default<array<string>>, func)
+        t |> equal(got.aliases, default<array<string>>, func)
     }
     let driver = walk_driver(3, "uf`bison`drive")
     for (col in ["action", "defred", "defaulted", "kind_terms", "len", "lhs", "goto", "reduce"]) {
