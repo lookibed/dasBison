@@ -102,9 +102,10 @@ the public struct `<func>`Stacks`, a field per stack (`add_stack_context`) and t
 `bison`busy`. A value stack's element type is `typedecl` of its class's least rule's first action
 called on `default<P>`, so each field has the type the action returns, with no boxing; the macro
 runs before inference, so it cannot tell two classes of one type apart and gives each its own field.
-The macro emits `<func>_with(var p : P; var bison`s : <func>`Stacks)`, the driver, and makes the
-annotated `<func>(p)` call it on a private global context (`add_context_parse`), so `@@func` stays
-one function. `make_<func>_stacks(n)` makes a context with every stack reserved to `n` entries: the
+The macro emits `<func>_with(var p : P; var bison`s : <func>`Stacks)`, which calls the driver - the
+private `<func>`bison`drive`, which takes the tables too (`ARCHITECTURE_MACRO.md#macro-driver`) - and
+makes the annotated `<func>(p)` call it on a private global context (`add_context_parse`), so `@@func`
+stays one function. `make_<func>_stacks(n)` makes a context with every stack reserved to `n` entries: the
 length stays 0, and the first writes grow each stack to its capacity without allocating
 (`#stack-tops`). With an `on_error` hook the context also holds the refusal record the hook is
 handed (`bison`refusal`, `ARCHITECTURE_ERRORS.md#error-hook`), never reserved: each refusal
