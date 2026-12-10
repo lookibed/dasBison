@@ -652,6 +652,7 @@ def private stack_name(vals : BisonValues; r : int) : string => "bison`v`{vals.s
 def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
                        var errors : das_string) : bool {
     let r & = unsafe(spec.rules[i])
+    return false if (!add_unnamed_types(spec, i, parser_type, errors))
     var leave : ExpressionPtr
     if (r.refuses) {
         let declared = r.action.returnType != null && !r.action.returnType.isAuto
@@ -661,6 +662,44 @@ def private add_action(spec : BisonSpec; i : int; parser_type : TypeDeclPtr;
         leave = action_leave(spec, i, parser_type)
     }
     return add_action_fn(spec, i, action_name(spec, i), parser_type, leave, errors)
+}
+
+//! the name of the never-called function whose parameters are production `i`'s action arguments
+//! the action's body does not name, typed as declared
+def private unnamed_types_name(spec : BisonSpec; i : int) : string => "{spec.tables}`bison`act`{i}`unnamed"
+
+//! with an action argument the body does not name, `unnamed_types_name`: the parser and each such
+//! argument as a const reference of its declared type, so the reduce's typing call of it on the slots
+//! (a `typeinfo`, never run, no read) fails the compile at the rule as the action's own call does for a
+//! named one
+[arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
+def private add_unnamed_types(spec : BisonSpec; i : int; parser_type : TypeDeclPtr; var errors : das_string) : bool {
+    let r & = unsafe(spec.rules[i])
+    return true if (r.action == null || find_index(r.named, false) < 0)
+    let at = r.site.at
+    var fn <- new Function(at = at, atDecl = at, name := unnamed_types_name(spec, i), flags = FunctionFlags.privateFunction)
+    var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
+    pvar.flags.generated = true
+    fn.arguments |> emplace(pvar)
+    for (a, named in r.action.arguments, r.named) {
+        continue if (named)
+        var arg <- clone_variable(a)
+        arg._type.flags.constant = true
+        arg._type.flags.ref = true
+        arg.flags.generated = true
+        fn.arguments |> emplace(arg)
+    }
+    fn.result = new TypeDecl(at = at, baseType = Type.tBool)
+    var body = new ExprBlock(at = at)
+    body.list |> emplace_new <| new ExprReturn(at = at, subexpr = new ExprConstBool(at = at, value = true))
+    fn.body = body
+    fn.flags |= FunctionFlags.generated
+    force_generated(fn.body, true)
+    if (!(compiling_module() |> add_function(fn))) {
+        errors := "can't add the typing function of {rule_name(spec, i)}"
+        return false
+    }
+    return true
 }
 
 //! the name of the never-called copy of production `i`'s action whose result type a refusal of
@@ -1156,6 +1195,7 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
                        pass_args : bool; at : LineInfo) : array<ExpressionPtr> {
     var reads : array<ExpressionPtr>
     return <- reads if (!pass_args)
+    var unnamed : array<ExpressionPtr>
     let nrhs = length(prod.rhs)
     for (k in range(nrhs)) {
         let j = nrhs - 1 - k
@@ -1166,11 +1206,24 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
         if (!takes_value(spec, vals, i, j)) {
+            unnamed |> push <| clone_expression(slot)
             reads |> push <| drop_slot(slot)
             continue
         }
         reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         reads |> push <| local_node("bison`a{j}", slot, false, true, at)
+    }
+    if (!empty(unnamed)) {
+        var check = new ExprCall(at = at, name := unnamed_types_name(spec, i))
+        check.arguments |> emplace_new <| var_node(spec.param, at)
+        let nu = length(unnamed)
+        for (k in range(nu)) {
+            check.arguments |> push <| clone_expression(unnamed[nu - 1 - k])
+        }
+        var gate = new ExprIfThenElse(at = at, cond = new ExprTypeInfo(at = at, trait := "is_ref", subexpr = check),
+                                      if_true = new ExprBlock(at = at))
+        gate.if_flags.isStatic = true
+        reads |> push(gate)
     }
     return <- reads
 }

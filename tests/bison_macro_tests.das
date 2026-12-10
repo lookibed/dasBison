@@ -4567,11 +4567,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
-//! the bound of `test_nodes_per_rule_bounded`: under 405 nodes a checked production makes, in the parse,
+//! the bound of `test_nodes_per_rule_bounded`: 399 nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
 //! stacks read as the context's fields; the census grammar never names its token, so the count holds
-//! the unnamed token's finalization in both reduce functions and not its read; the smallest statement
-//! put back as a template adds 20 at the least
+//! the unnamed token's typing call and its finalization in both reduce functions and the typing
+//! function, and not its read; the smallest statement put back as a template adds 20 at the least
 let private NODES_PER_RULE = 405
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
@@ -5161,6 +5161,17 @@ def test_unnamed_values_heap_flat(t : T?) {
         let b10 = uk_bytes(src, 10)
         t |> equal(uk_bytes(src, 20), b10, src)
         t |> equal(b10, 0ul, src)
+    }
+}
+
+[test(description = "an action argument's declared type is checked whether or not the body names it: a string declared for an int value fails the compile at the rule's line with the mismatched argument, named and unnamed")]
+def test_unnamed_argument_type_checked(t : T?) {
+    let head = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"
+    for (action in ["$(a : string; n : FlexToken) => 2", "$(a : string; n : FlexToken) => length(a)"]) {
+        let issues = compile_issues("argtype.das", grammar_module(head + "    rule(\"e\", \"e NUM\") <| {action}\n"))
+        t |> has_issue(issues, "invalid argument 'a' (1). expecting 'string")
+        t |> has_issue(issues, "argtype.das:16:")
+        t |> success(count(issues, "error[") >= 1, issues)
     }
 }
 
