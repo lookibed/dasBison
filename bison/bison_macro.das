@@ -2291,16 +2291,11 @@ def private check_token(func : FunctionPtr; var errors : das_string) : bool {
     return true
 }
 
-//! the driver as `<func>_with`, the annotated function's body as its call, and the reduce functions
+//! the driver as `<func>_with`, the annotated function's body as its call, and the reduce functions;
+//! the driver asserts `checks` and every run is gated on its flag
 def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues; lexer : string;
-                      var func : FunctionPtr; var errors : das_string) : bool {
+                      var checks : TypeChecks; var func : FunctionPtr; var errors : das_string) : bool {
     let parser <- clone_variable(func.arguments[0])
-    var checks <- make_type_checks(spec, g, vals, parser._type)
-    if (spec.tables != spec.func_name) {
-        checks.asserts |> clear()
-    } elif (!add_types_agree(checks, func.at, errors)) {
-        return false
-    }
     let gates = TypeChecks(flag = checks.flag)
     return false if (!add_context_parse(spec, vals, t, func, make_driver(spec, g, t, vals, checks, lexer, func.result, func.at), errors))
     return add_reduces(spec, g, vals, gates, parser, func.at, errors)
@@ -2312,7 +2307,7 @@ def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : 
 //! called before the annotated function's body is rewritten, while the rules' action blocks live
 [arch(at="../ARCHITECTURE_STACKS.md#op-counters")]
 def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t : LalrTables; vals : BisonValues;
-                        lexer : string; func : FunctionPtr; var errors : das_string) : bool {
+                        lexer : string; flag : string; func : FunctionPtr; var errors : das_string) : bool {
     return true if (empty(name))
     var twin <- clone_function(func)
     twin.name := name
@@ -2321,7 +2316,8 @@ def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t 
     let own_counters = spec.counters
     spec.func_name = name
     spec.counters = true
-    let ok = add_parse(spec, g, t, vals, lexer, twin, errors)
+    var gates = TypeChecks(flag = flag)
+    let ok = add_parse(spec, g, t, vals, lexer, gates, twin, errors)
     spec.func_name = own
     spec.counters = own_counters
     return false if (!ok)
@@ -2330,6 +2326,16 @@ def private add_counted(var spec : BisonSpec; name : string; g : TextGrammar; t 
         return false
     }
     return true
+}
+
+//! the type checks, built once, with the gate's constant; then the counted twin, which asserts none of
+//! them and is gated on the constant, and the annotated function's parse
+def private add_parses(var spec : BisonSpec; counted : string; g : TextGrammar; t : LalrTables; vals : BisonValues;
+                       lexer : string; var func : FunctionPtr; var errors : das_string) : bool {
+    var checks <- make_type_checks(spec, g, vals, func.arguments[0]._type)
+    return false if (!add_types_agree(checks, func.at, errors))
+    return (add_counted(spec, counted, g, t, vals, lexer, checks.flag, func, errors)
+        && add_parse(spec, g, t, vals, lexer, checks, func, errors))
 }
 
 //! the annotated function takes one argument, a parser struct - not a generic, since the struct types
@@ -2402,7 +2408,6 @@ class BisonMacro : AstFunctionAnnotation {
         spec.stacks <- driver_stacks(spec, vals)
         spec.stack_reserve = ba.stack_reserve
         spec.counters = ba.counters
-        return (add_counted(spec, ba.counted, g, res.tables, vals, lexer, func, errors)
-            && add_parse(spec, g, res.tables, vals, lexer, func, errors))
+        return add_parses(spec, ba.counted, g, res.tables, vals, lexer, func, errors)
     }
 }
