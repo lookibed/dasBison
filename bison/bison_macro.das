@@ -61,50 +61,71 @@ struct private BisonSpec {
 def private tick(spec : BisonSpec; c : BisonCount) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!spec.counters)
-    let k = int(c)
-    return <- qmacro_block_to_array() {
-        bison`s.counts[$v(k)]++
-    }
+    let at = LineInfo()
+    var counts = new ExprField(at = at, value = var_node("bison`s", at), name := "counts")
+    var cell = new ExprAt(at = at, subexpr = counts, index = new ExprConstInt(at = at, value = int(c)))
+    var inc : ExpressionPtr = new ExprOp1(at = at, op := "++", subexpr = cell)
+    return <- [inc]
 }
 
 //! the write of `value` into slot `index` of the kept stack `stack`, in place; a slot past the
 //! stack's length grows it first, the cold path (`bison_grow`). With `move` the value is moved in.
 //! Slot 0, a parse's start, is past the length only of an empty stack.
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
-def private slot_write(spec : BisonSpec; stack : string; index, value : ExpressionPtr; move : bool) : array<ExpressionPtr> {
-    var grows <- tick(spec, BisonCount.stack_grows)
+def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; var value : ExpressionPtr; move : bool) : array<ExpressionPtr> {
+    let at = value.at
     let first = index is ExprConstInt && (index as ExprConstInt).value == 0
-    var past = first ? qmacro(empty($i(stack))) : qmacro($e(index) >= length($i(stack)))
+    var past : ExpressionPtr
+    if (first) {
+        past = call_node("empty", [var_node(stack, at)], at)
+    } else {
+        past = new ExprOp2(at = at, op := ">=", left = clone_expression(index),
+                           right = call_node("length", [var_node(stack, at)], at))
+    }
+    var grow = new ExprBlock(at = at)
+    grow.list |> append_all <| tick(spec, BisonCount.stack_grows)
+    grow.list |> push <| call_node("bison_grow", [var_node(stack, at), clone_expression(index)], at)
+    var keep : ExpressionPtr
     if (move) {
-        var drop = drop_value(qmacro($i(stack)[$e(index)]))
-        return <- qmacro_block_to_array() {
-            if ($e(past)) {
-                $b(grows)
-                bison_grow($i(stack), $e(index))
-            } else {
-                $e(drop)
-            }
-            $i(stack)[$e(index)] <- $e(value)
-        }
+        var other = new ExprBlock(at = at)
+        other.list |> push <| drop_value(new ExprAt(at = at, subexpr = var_node(stack, at), index = clone_expression(index)))
+        keep = other
     }
-    return <- qmacro_block_to_array() {
-        if ($e(past)) {
-            $b(grows)
-            bison_grow($i(stack), $e(index))
-        }
-        $i(stack)[$e(index)] = $e(value)
+    var target = new ExprAt(at = at, subexpr = var_node(stack, at), index = clone_expression(index))
+    var write : ExpressionPtr
+    if (move) {
+        write = new ExprMove(at = at, op := "<-", left = target, right = value)
+    } else {
+        write = new ExprCopy(at = at, op := "=", left = target, right = value)
     }
+    var gate : ExpressionPtr = new ExprIfThenElse(at = at, cond = past, if_true = grow, if_false = keep)
+    return <- [gate, write]
+}
+
+//! a read of the variable `name`, as one node
+def private var_node(name : string; at : LineInfo) : ExpressionPtr => new ExprVar(at = at, name := name)
+
+//! a call of `name` on `args`, as one node
+def private call_node(name : string; var args : array<ExpressionPtr>; at : LineInfo) : ExpressionPtr {
+    var call = new ExprCall(at = at, name := name)
+    for (a in args) {
+        call.arguments |> push(a)
+    }
+    return call
 }
 
 //! the finalization of the value `value` names, for a type that cannot be copied and whose delete
 //! frees only what the value owns; no statement survives inference for any other type
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def private drop_value(value : ExpressionPtr) : ExpressionPtr {
-    return <- qmacro_expr() {
-        static_if (!typeinfo can_copy($e(value)) && typeinfo is_safe_to_delete($e(value))) {
-            delete $e(value)
-        }
-    }
+    let at = value.at
+    var copies = new ExprOp1(at = at, op := "!", subexpr = new ExprTypeInfo(at = at, trait := "can_copy", subexpr = clone_expression(value)))
+    var owns = new ExprTypeInfo(at = at, trait := "is_safe_to_delete", subexpr = clone_expression(value))
+    var free = new ExprBlock(at = at)
+    free.list |> push <| new ExprDelete(at = at, subexpr = clone_expression(value))
+    var gate = new ExprIfThenElse(at = at, cond = new ExprOp2(at = at, op := "&&", left = copies, right = owns), if_true = free)
+    gate.if_flags.isStatic = true
+    return gate
 }
 
 //! a failure the compile reports at the call it belongs to; the first one wins
@@ -931,7 +952,7 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
 //! marked in use and the stacks the driver names become local references to its fields, written in
 //! place - no stack is moved or cleared, the parse resets its integer tops
 [arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
-def private make_stacks(spec : BisonSpec; root_stack : string) : array<ExpressionPtr> {
+def private make_stacks(spec : BisonSpec; root_stack : string; at : LineInfo) : array<ExpressionPtr> {
     let p = spec.param
     let fname = context_parse_name(spec)
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
@@ -968,7 +989,7 @@ def private make_stacks(spec : BisonSpec; root_stack : string) : array<Expressio
         bison`s.bison`busy = true
     }
     let own <- [for (name in spec.stacks); name; where !starts_with(name, "bison`v`") || name == root_stack]
-    out |> push_from <| stack_refs(own)
+    out |> push_from <| stack_refs(own, at)
     return <- out
 }
 
@@ -1053,12 +1074,26 @@ def private add_types_agree(checks : TypeChecks; at : LineInfo; var errors : das
     return true
 }
 
+//! `var name = init` - with `move` `var name <- init`, with `ref` `var name & = init` - as one node
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private local_node(name : string; var init : ExpressionPtr; ref, move : bool; at : LineInfo) : ExpressionPtr {
+    var tp = new TypeDecl(at = at, baseType = Type.autoinfer)
+    tp.flags.ref = ref
+    tp.flags.removeConstant = !ref
+    tp.flags.removeRef = !ref
+    var v = new Variable(at = at, name := name, _type = tp, init = init)
+    v.flags.init_via_move = move
+    var e = new ExprLet(at = at, atInit = at)
+    e.variables |> emplace(v)
+    return e
+}
+
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
 //! takes moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`; a symbol
 //! no action takes is left in its slot, which the next write over it drops
 [arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
 def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; i : int;
-                       pass_args : bool) : array<ExpressionPtr> {
+                       pass_args : bool; at : LineInfo) : array<ExpressionPtr> {
     var reads : array<ExpressionPtr>
     return <- reads if (!pass_args)
     let nrhs = length(prod.rhs)
@@ -1068,10 +1103,10 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         continue if (find_index(vals.values[i], j) < 0)
         let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
         reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads)
-        let aname = "bison`a{j}"
-        reads |> push <| qmacro_expr() {
-            var $i(aname) <- $i(from)[bison`depth + $v(j)]
-        }
+        var slot = new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
+            index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
+                                right = new ExprConstInt(at = at, value = j)))
+        reads |> push <| local_node("bison`a{j}", slot, false, true, at)
     }
     return <- reads
 }
@@ -1096,9 +1131,7 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         let p = spec.param
         var call = action_call(spec, i, args, false, at, null)
         reduce |> push_from <| tick(spec, BisonCount.action_calls)
-        reduce |> push <| qmacro_expr() {
-            var bison`r = $e(call)
-        }
+        reduce |> push <| local_node("bison`r", call, false, false, at)
         var drop_r = drop_value(qmacro(bison`r))
         reduce |> push_from(drops)
         reduce |> push <| qmacro_expr() {
@@ -1113,9 +1146,7 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
         var call = action_call(spec, i, args, false, at, null)
         reduce |> push_from <| tick(spec, BisonCount.action_calls)
         reduce |> push_from <| tick(spec, BisonCount.value_writes)
-        reduce |> push <| qmacro_expr() {
-            var bison`r = $e(call)
-        }
+        reduce |> push <| local_node("bison`r", call, false, false, at)
         reduce |> push_from(drops)
         reduce |> push_from <| slot_write(spec, lhs_stack, qmacro(bison`depth), qmacro(bison`r), true)
     } else {
@@ -1135,7 +1166,7 @@ def private make_values(spec : BisonSpec; vals : BisonValues; prod : Production;
     return <- none if (vals.unit_free[i])
     let rl & = unsafe(spec.rules[i])
     let pass_args = rl.action == null || !empty(rl.action.arguments)
-    var out <- make_reads(spec, vals, prod, i, pass_args)
+    var out <- make_reads(spec, vals, prod, i, pass_args, at)
     let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
     out |> push_from <| make_reduce(spec, vals, i, prod.lhs, args, at)
     return <- out
@@ -1168,13 +1199,11 @@ def private context_type(spec : BisonSpec) : TypeDeclPtr {
 
 //! the stacks of the context as local references, under the names the driver's code uses
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private stack_refs(names : array<string>) : array<ExpressionPtr> {
+def private stack_refs(names : array<string>; at : LineInfo) : array<ExpressionPtr> {
     var out : array<ExpressionPtr>
     out |> reserve(length(names))
     for (name in names) {
-        var e = qmacro_expr() {
-            var $i(name) & = bison`s.$f(name)
-        }
+        var e = local_node(name, new ExprField(at = at, value = new ExprVar(at = at, name := "bison`s"), name := name), true, false, at)
         e.genFlags.alwaysSafe = true
         out |> push(e)
     }
@@ -1235,18 +1264,27 @@ def private reduce_answer(spec : BisonSpec; i : int) : array<ExpressionPtr> {
     }
 }
 
+//! `static_if (flag) { yes } else { no }` as one node, the statements of `yes` and `no` moved into
+//! its blocks
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private static_gate(flag : string; var yes, no : array<ExpressionPtr>; at : LineInfo) : array<ExpressionPtr> {
+    var yes_blk = new ExprBlock(at = at)
+    yes_blk.list |> append_all(yes)
+    var no_blk = new ExprBlock(at = at)
+    no_blk.list |> append_all(no)
+    var gate = new ExprIfThenElse(at = at, cond = new ExprVar(at = at, name := flag), if_true = yes_blk, if_false = no_blk)
+    gate.if_flags.isStatic = true
+    var out : array<ExpressionPtr>
+    out |> push(gate)
+    return <- out
+}
+
 //! a reduce function's work under a `static_if` on the type checks' conjunction, as the driver's
 //! run is (`gated_run`); with a refusing action in the grammar the other branch answers no refusal
-def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array<ExpressionPtr>) : array<ExpressionPtr> {
+def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array<ExpressionPtr>; at : LineInfo) : array<ExpressionPtr> {
     return <- work if (empty(checks.flag))
     var fallback <- reduce_answer(spec, -1)
-    return <- qmacro_block_to_array() {
-        static_if ($i(checks.flag)) {
-            $b(work)
-        } else {
-            $b(fallback)
-        }
-    }
+    return <- static_gate(checks.flag, work, fallback, at)
 }
 
 //! production `i`'s reduce work as the private function `reduce_name`: read the right-hand side's
@@ -1256,10 +1294,10 @@ def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array
 def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; checks : TypeChecks; i : int;
                        var param : VariablePtr; var values : array<ExpressionPtr>; var errors : das_string) : bool {
     let at = spec.rules[i].site.at
-    var work <- stack_refs(reduce_stacks(spec, g, vals, i))
+    var work <- stack_refs(reduce_stacks(spec, g, vals, i), at)
     work |> push_from(values)
     work |> push_from <| reduce_answer(spec, i)
-    var gated <- gated_reduce(spec, checks, work)
+    var gated <- gated_reduce(spec, checks, work, at)
     var fn <- new Function(at = at, atDecl = at, name := reduce_name(spec, i), flags = FunctionFlags.privateFunction)
     param.flags.generated = true
     fn.arguments |> emplace(param)
@@ -1849,15 +1887,12 @@ def private make_shift(spec : BisonSpec; var at : array<ExpressionPtr>; var subs
 
 //! the driver's run, under a `static_if` on the type checks' conjunction when there are checks, so a
 //! class whose types disagree is reported by its check alone (`ARCHITECTURE_STACKS.md#unit-reduce`)
-def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>) : array<ExpressionPtr> {
+def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>; at : LineInfo) : array<ExpressionPtr> {
     return <- run if (empty(checks.flag))
-    return <- qmacro_block_to_array() {
-        static_if ($i(checks.flag)) {
-            $b(run)
-        } else {
-            return <- bison`none
-        }
+    var none <- qmacro_block_to_array() {
+        return <- bison`none
     }
+    return <- static_gate(checks.flag, run, none, at)
 }
 
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
@@ -1872,7 +1907,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let tab_len = table_ref("len")
     let tab_defred = table_ref("defred")
     let root_stack = stack_name(vals, g.root)
-    var stacks <- make_stacks(spec, root_stack)
+    var stacks <- make_stacks(spec, root_stack, at)
     var positions <- make_positions(spec)
     var retag <- make_retag(p, spec.reclassify, tab_kind_terms, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)
@@ -1936,7 +1971,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     blk.list |> append_all(subst.decl)
     blk.list |> append_all(stacks)
     blk.list |> append_all(checks.asserts)
-    blk.list |> append_all(gated_run(checks, run))
+    blk.list |> append_all(gated_run(checks, run, at))
     var body : ExpressionPtr = blk
     force_generated(body, true)
     return body

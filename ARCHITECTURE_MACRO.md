@@ -210,6 +210,14 @@ Every node of the driver is marked generated and the action functions are not, s
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.
 
+The statements of a production's reduce function - its stack references, its reads, the action's
+result local, the slot write, the drops, the counters' ticks and the type gate around them - are
+built as AST nodes, not as `qmacro` templates. Every node a macro makes is a gc node of the module,
+kept until the module's compile ends, and a template instantiation leaves its quote's copy and a
+copy of every subtree spliced into it beside the code it returns; per production, in the parse and
+in its counted twin, that copy was most of what a grammar's compile held. `test_nodes_per_rule_bounded`
+bounds the nodes `[bison]` makes per production.
+
 ## The reclassify hook {#reclassify-hook}
 
 `[bison(reclassify = fn)]` names `def fn(p : P) : int`, `P` the parser type: the hook re-decides

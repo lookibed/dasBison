@@ -4567,6 +4567,40 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
+//! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
+//! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
+//! with the difference - every node the macro allocated, kept or dropped, since none is collected
+//! before the module's compile ends
+//! the bound of `test_nodes_per_rule_bounded`: 411 nodes a production with counters built as nodes, 1151 with
+//! every per-production statement a template copy
+let private NODES_PER_RULE = 450
+
+let private NODE_CENSUS = (name = "node_census.das",
+    text = ("options gen2\nmodule node_census public\nrequire daslib/ast_boost\nvar private before = 0ul\n"
+        + "[function_macro(name=\"nodes_mark\")]\nclass NodesMark : AstFunctionAnnotation \{\n"
+        + "    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool \{\n"
+        + "        before = gc_active_root_count()\n        return true\n    \}\n\}\n"
+        + "[function_macro(name=\"nodes_made\")]\nclass NodesMade : AstFunctionAnnotation \{\n"
+        + "    def override apply(var func : FunctionPtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool \{\n"
+        + "        errors := \"nodes \{int(gc_active_root_count() - before)\} \"\n        return false\n    \}\n\}\n"))
+
+//! `census_module(n)` with `counted`, its `[bison]` between the node census's two annotations
+def private node_census_module(n : int) : string {
+    let src = replace(census_module(n), "require reduce_census\n", "require node_census\n")
+    return replace(replace(src, "[bison(", "[nodes_mark, bison("), "lexer = lx), emitted_reduces]",
+                   "lexer = lx, counted = \"calc_counted\"), nodes_made]")
+}
+
+[test(description = "the AST nodes [bison] makes per production stay bounded: a production's reduce code in the parse and in its counted twin is built as nodes, not template copies that every node of the module's compile keeps allocated")]
+def test_nodes_per_rule_bounded(t : T?) {
+    let small = compile_issues("nodes8.das", node_census_module(8), [NODE_CENSUS])
+    let large = compile_issues("nodes16.das", node_census_module(16), [NODE_CENSUS])
+    let a = number_after(small, "nodes")
+    let b = number_after(large, "nodes")
+    t |> success(a > 0 && b > a, "{small}\n{large}")
+    t |> success((b - a) / 8 <= NODES_PER_RULE, "8 rules: {a} nodes, 16 rules: {b} nodes, {(b - a) / 8} a rule")
+}
+
 [test(description = "equal type checks are joined once: two token pass-throughs into one rule make one check in the gate's constant, while the driver still asserts each")]
 def test_equal_checks_joined_once(t : T?) {
     let head = "require reduce_census\nenum Tok \{\n    NUM = 256\n    ID\n\}\n"
