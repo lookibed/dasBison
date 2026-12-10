@@ -73,8 +73,13 @@ yields no value runs its actions for their effect. The root yields, and its valu
 result.
 
 Each action becomes a private function `<name>`bison`act`<i>(var p : Parser; args...)`, its result
-type the block's or inferred. Its arguments are `var`: the value is popped off its stack and
-belongs to the action, which can grow a list it was handed and return it. The parameter and the
+type the block's or inferred, its parameters the arguments the block's body names. Its arguments are
+`var`: the value is moved out of its slot and belongs to the action, which can grow a list it was
+handed and return it. An argument the body never names is no parameter: the reduce does not read a
+copyable value for it and moves a value the driver finalizes out and deletes it
+(`ARCHITECTURE_STACKS.md#value-slots`); its declared type is one more check of the type gate
+(`#values`), so a type that is not the value's fails at the rule as for a named one, and a declared
+reference fails in the macro. The parameter and the
 arguments are generated variables - the grammar fixes their number and the macro their `var` - so
 the argument lints skip them, while the body is linted as the user wrote it. The block's body runs
 in that function, so `p` - the parser function's parameter, under its own name - is in scope and
@@ -175,10 +180,10 @@ of this module or of a module that requires it may parse before that `[init]` ru
 the macro's own functions, placed where the `[bison]` function stands in the module: daslang
 initializes a module's globals in declaration order, so a global of the grammar's module declared
 above the `[bison]` function finds them empty and cannot parse, one declared below it can.
-The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
-refusal record and the root's value stack - as local references into the context it works on in
-place (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
-production. The tables it reads are const arguments of the function it runs in, `<f>`bison`drive`,
+The driver and every reduce function read and write each stack as a field of the context argument
+they work on in place, `bison`s.<stack>` (`stack_fields`, `ARCHITECTURE_STACKS.md#macro-stacks`), and
+bind none to a local; a read at a local index is one fused interpreter node off the argument
+(`test_stacks_read_off_context`). The tables it reads are const arguments of the function it runs in, `<f>`bison`drive`,
 which `<f>_with` calls with the globals once per parse, after filling the reduce table; the drive
 names no global and no local copy or reference of a table (`test_driver_loop_reads_no_global`). A
 global of a module without `solid_context` is looked up by its mangled name at every interpreted

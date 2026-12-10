@@ -4567,9 +4567,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
     t |> success(b <= 2 * a, "8 rules: {a} bytes, 16 rules: {b} bytes")
 }
 
-//! the bound of `test_nodes_per_rule_bounded`: 359 nodes a checked production makes, in the parse,
-//! its counted twin and the type checks, with every per-production statement built as a node; the
-//! smallest of those statements put back as a template makes 379, every statement a template 1151
+//! the bound of `test_nodes_per_rule_bounded`: the nodes a checked production makes, in the parse,
+//! its counted twin and the type checks, with every per-production statement built as a node and the
+//! stacks read as the context's fields - 359 when the action names its token, 334 when it does not (no
+//! read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the smallest
+//! statement put back as a template adds 20 at the least
 let private NODES_PER_RULE = 365
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
@@ -4594,15 +4596,17 @@ def private node_census_module(n : int) : string {
 
 [test(description = "the AST nodes [bison] makes per production stay bounded: a production's reduce code in the parse and in its counted twin is built as nodes, not template copies that every node of the module's compile keeps allocated")]
 def test_nodes_per_rule_bounded(t : T?) {
-    let small = compile_issues("nodes8.das", node_census_module(8), [NODE_CENSUS])
-    let large = compile_issues("nodes16.das", node_census_module(16), [NODE_CENSUS])
-    let a = number_after(small, "nodes")
-    let b = number_after(large, "nodes")
-    t |> success(a > 0 && b > a, "{small}\n{large}")
-    t |> success((b - a) / 8 <= NODES_PER_RULE, ("8 rules: {a} nodes, 16 rules: {b} nodes, {(b - a) / 8} a rule, bound {NODES_PER_RULE}: "
-        + "the nodes [bison] makes per checked production - its reduce code in the parse and in the counted twin, and its type check - "
-        + "every one allocated until the module's compile ends. Over the bound, a per-production statement is likely built by a qmacro "
-        + "template again; a change that emits more code per production on purpose raises the bound to its new count, with the reason, in the same commit"))
+    for (shape in ["=> a + ", "=> t.line + a + "]) {
+        let small = compile_issues("nodes8.das", replace(node_census_module(8), "=> a + ", shape), [NODE_CENSUS])
+        let large = compile_issues("nodes16.das", replace(node_census_module(16), "=> a + ", shape), [NODE_CENSUS])
+        let a = number_after(small, "nodes")
+        let b = number_after(large, "nodes")
+        t |> success(a > 0 && b > a, "{small}\n{large}")
+        t |> success((b - a) / 8 <= NODES_PER_RULE, ("{shape}: 8 rules: {a} nodes, 16 rules: {b} nodes, {(b - a) / 8} a rule, bound {NODES_PER_RULE}: "
+            + "the nodes [bison] makes per checked production - its reduce code in the parse and in the counted twin, and its type check - "
+            + "every one allocated until the module's compile ends. Over the bound, a per-production statement is likely built by a qmacro "
+            + "template again; a change that emits more code per production on purpose raises the bound to its new count, with the reason, in the same commit"))
+    }
 }
 
 [test(description = "equal type checks are joined once: two token pass-throughs into one rule make one check in the gate's constant, while the driver still asserts each")]
@@ -4623,7 +4627,7 @@ def test_reduce_gate_is_one_name(t : T?) {
         + "    rule(\"e\", \"s\")\n    rule(\"s\", \"'x'\") <| $() => 5\n")
     let src = replace(bison_module("require reduce_census\n{TOK_ENUM}", body), "lexer = lx)]", "lexer = lx), emitted_reduces]")
     let issues = compile_issues("census.das", src, [REDUCE_CENSUS])
-    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names, 4 joined checks")
+    t |> has_issue(issues, "census: 5 reduce functions, 0 type checks, 5 gate names, 5 joined checks")
     let wrong = replace(body, "=> a - 1", "=> \"one\"")
     let failed = compile_issues("census2.das", grammar_module(wrong))
     t |> has_issue(failed, "rule(\"e\", \"e '-' NUM\"): the action returns another type than the one of rule(\"e\", \"NUM\")")
@@ -4789,8 +4793,35 @@ def test_stacks_in_place(t : T?) {
         }
         t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
     }
-    t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
+    t |> success(count(driver.text, "<- bison`s") == count(driver.text, "<- bison`s.") && find(driver.text, "bison`s <-") < 0, "the context moved")
     t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
+}
+
+[test(description = "the driver and a reduce function read and write every stack as a field of the context argument - one interpreter node per read at a local index - and bind no stack to a local: each stack name in their code follows `bison`s.` or, in the nested branch, `bison`fresh.`")]
+def test_stacks_read_off_context(t : T?) {
+    let driver = walk_driver(2, "uf`bison`drive")
+    t |> equal(driver.issues, "")
+    let reduce = walk_driver(2, "uf`bison`red`1")
+    t |> equal(reduce.issues, "")
+    for (text in [driver.text, reduce.text]) {
+        for (name in ["bison`states", "bison`toks", "bison`saved", "bison`v`"]) {
+            let named = count(text, name)
+            let fields = count(text, "bison`s.{name}") + count(text, "bison`fresh.{name}")
+            t |> equal(named, fields, "{name} named outside the context's fields in {text}")
+        }
+    }
+    t |> success(count(driver.text, "bison`s.bison`states[") > 0, driver.text)
+    t |> success(count(reduce.text, "bison`s.bison`v`") > 0, reduce.text)
+}
+
+[test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
+def test_reduce_loads_named_values(t : T?) {
+    let unnamed = walk_driver(2, "uf`bison`red`3")
+    t |> equal(unnamed.issues, "")
+    t |> equal(count(unnamed.text, "bison`toks"), 0, unnamed.text)
+    t |> equal(count(unnamed.text, "bison`a0"), 0, unnamed.text)
+    let named = walk_driver(2, "uf`bison`red`1")
+    t |> equal(count(named.text, "<- bison`s.bison`v`"), 2, named.text)
 }
 
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and
@@ -4838,6 +4869,42 @@ def test_counts_exclude_nested(t : T?) {
     t |> equal(after[int(BisonCount.accepts)] - before[int(BisonCount.accepts)], 1l)
     t |> equal(after[int(BisonCount.shifts)] - before[int(BisonCount.shifts)], 3l)
     t |> equal(after[int(BisonCount.lexer_calls)] - before[int(BisonCount.lexer_calls)], 4l)
+}
+
+var private gr_inner : AlParser
+
+//! `src` parsed by `gr_calc` on a kept parser, from inside an action of a running `gr_calc` parse
+def gr_nested(src : string) : int {
+    al_open(gr_inner, src)
+    return gr_calc(gr_inner)
+}
+
+// `al_calc` with every stack reserved to one entry, so a parse grows its stacks while reductions run,
+// its `@` parsed by a nested parse of itself
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 1)]
+def gr_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' f") <| $(a, b : int) => a * b
+    rule("t", "f")
+    rule("f", "NUM") <| $(n : AlToken) => n.value
+    rule("f", "'(' e ')'")
+    rule("f", "'@'") <| $() => gr_nested(p.nested)
+}
+
+[test(description = "stacks read as the context's fields stay right across a grow: with every stack reserved to one entry, a deep parse grows its stacks between the reduces of nested parentheses, and a parse started from an action grows its own fresh context while the outer parse holds its slots; both values are right")]
+def test_stacks_grow_mid_parse(t : T?) {
+    var p : AlParser
+    al_open(p, "((((1 + 2) * (3 + @))))")
+    p.nested = "(((4 * (5 + 6))))"
+    let before = gr_calc_counts()
+    t |> equal(gr_calc(p), 141)
+    t |> success(!p.failed, p.err)
+    let after = gr_calc_counts()
+    t |> success(after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)] > 0l, "the outer parse grew its stacks")
+    al_open(p, "(((1 + 2) * 3) + @) * 2")
+    p.nested = "((7))"
+    t |> equal(gr_calc(p), 32)
 }
 
 [test(description = "every function the generated code calls is public in bison_parser or bison_macro: a grammar using every annotation argument at once - an on_error hook, a refusing action, end_before, positions, reclassify, counters, counted, stack_reserve, state_items, a default-reduction mode - compiles in a module that requires bison_macro alone")]
@@ -4964,6 +5031,162 @@ def test_left_values_heap_flat(t : T?) {
             t |> equal(b10, 0ul, src)
         }
     }
+}
+
+var private uv_made = 0
+var private uv_fin = 0
+
+//! a value whose finalizer counts the live values it finalizes; `delete` runs it and does not reset `id`
+struct UvFin {
+    data : array<int>
+    id : int
+}
+
+def finalize(var f : UvFin) {
+    if (f.id != 0) {
+        uv_fin++
+    }
+    delete f.data
+}
+
+//! takes the refused token as `+`
+[unused_argument(p, r, expected)]
+def uv_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer(kind = '+')
+
+// actions that take a finalized value and never name it, on every way a reduce or a parse can end: `+`
+// accepts, `*` names it, `-` refuses from the action, `/` panics in the action, `1 1` is refused with the
+// value on the stack
+[bison(tokens = CTok, lexer = calc_lex, counted = "uv_counted")]
+def uv_calc(var p : Parser) : int {
+    rule("s", "f '+'") <| $(a : UvFin) => 1
+    rule("s", "f '*'") <| $(a : UvFin) => a.id
+    rule("s", "f '-'") <| $(a : UvFin) : int {
+        bison_refuse(p, "refused")
+        return 0
+    }
+    rule("s", "f '/'") <| $(a : UvFin) : int {
+        if (uv_made > 0) {
+            panic("boom")
+        }
+        return 0
+    }
+    rule("f", "NUM") <| $(n : FlexToken) : UvFin {
+        uv_made++
+        return <- UvFin(data = [1, 2], id = uv_made)
+    }
+}
+
+// `uv_calc`'s rules with an on_error hook that takes a refused token as `+`
+[bison(tokens = CTok, lexer = calc_lex, on_error = uv_hook)]
+def uv_hooked(var p : Parser) : int {
+    rule("s", "f '+'") <| $(a : UvFin) => 1
+    rule("f", "NUM") <| $(n : FlexToken) : UvFin {
+        uv_made++
+        return <- UvFin(data = [1, 2], id = uv_made)
+    }
+}
+
+//! the values made and finalized over `n` parses of `src` by `parse`, a panic recovered and the
+//! context released
+def uv_counts(parse : function<(var p : Parser) : int>; src : string; n : int) : int2 {
+    let made = uv_made
+    let fin = uv_fin
+    for (_ in range(n)) {
+        var p : Parser
+        parser_open(p, src, "uv.txt")
+        try {
+            invoke(parse, p)
+        } recover {
+            uv_calc_release()
+        }
+        unsafe {
+            delete p
+        }
+    }
+    return int2(uv_made - made, uv_fin - fin)
+}
+
+[test(description = "a value an action takes and does not name is finalized exactly once: after a warm-up, 10 parses make 10 values and finalize 10 - accepted, refused by the action, panicking in the action, refused with the value on the stack (the next parse's write finalizes it), and recovered by an on_error hook that takes the refused token as `+`")]
+def test_unnamed_value_finalized_once(t : T?) {
+    for (src in ["1 +", "1 *", "1 -", "1 /", "1 1"]) {
+        uv_counts(@@uv_calc, src, 3)
+        t |> equal(uv_counts(@@uv_calc, src, 10), int2(10, 10), src)
+    }
+    uv_counts(@@uv_calc, "1 1", 1)
+    uv_counts(@@uv_calc, "1 +", 1)
+    t |> equal(uv_made - uv_fin, 0, "an accepted parse leaves no unnamed value live: it is finalized at its reduce, not at a later write over its slot")
+    var q : Parser
+    parser_open(q, "1 +", "uv.txt")
+    let before = uv_counted_counts()
+    t |> equal(uv_counted(q), 1)
+    let after = uv_counted_counts()
+    t |> equal(after[int(BisonCount.value_reads)] - before[int(BisonCount.value_reads)], 0l, "a value moved out only to be finalized is not a value read")
+    t |> equal(after[int(BisonCount.token_reads)] - before[int(BisonCount.token_reads)], 0l, "an unnamed token is not read")
+    uv_counts(@@uv_hooked, "1 1", 3)
+    t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
+}
+
+// unnamed values of every owning kind: a tuple, a variant, a table and a string
+[bison(tokens = CTok, lexer = calc_lex)]
+def uk_calc(var p : Parser) : int {
+    rule("s", "'(' tu") <| $(x : tuple<a : array<int>; b : string>) => 1
+    rule("s", "'^' va") <| $(x : variant<a : array<int>; b : int>) => 2
+    rule("s", "'<' ta") <| $(x : table<string; int>) => 3
+    rule("s", "'+' st") <| $(x : string) => 4
+    rule("s", "'-' tu") <| $(x : tuple<a : array<int>; b : string>) : int {
+        bison_refuse(p, "no")
+        return 0
+    }
+    rule("tu", "NUM") <| $(n : FlexToken) : tuple<a : array<int>; b : string> {
+        return <- (a = [1, 2, 3, 4, 5, 6, 7, 8], b = "x{n.kind}")
+    }
+    rule("va", "NUM") <| $(n : FlexToken) : variant<a : array<int>; b : int> {
+        return <- variant<a : array<int>; b : int>(a <- [1, 2, 3, 4, 5, 6, 7, 8])
+    }
+    rule("ta", "NUM") <| $(n : FlexToken) : table<string; int> {
+        return <- { "a" => 1, "b" => 2 }
+    }
+    rule("st", "NUM") <| $(n : FlexToken) => "s{n.kind}"
+}
+
+//! the live heap bytes `n` parses of `src` by `uk_calc` leave
+def uk_bytes(src : string; n : int) : uint64 {
+    let before = heap_bytes_allocated()
+    for (_ in range(n)) {
+        var p : Parser
+        parser_open(p, src, "uk.txt")
+        uk_calc(p)
+        unsafe {
+            delete p
+        }
+    }
+    return heap_bytes_allocated() - before
+}
+
+[test(description = "unnamed values of every owning kind leave the heap flat: after a warm-up, 20 parses leave what 10 leave, 0 - a tuple, a variant, a table and a string taken and not named, accepted, refused by the action, and refused with the value on the stack")]
+def test_unnamed_values_heap_flat(t : T?) {
+    for (src in ["( 1", "^ 1", "< 1", "+ 1", "- 1", "( 1 1"]) {
+        uk_bytes(src, 3)
+        let b10 = uk_bytes(src, 10)
+        t |> equal(uk_bytes(src, 20), b10, src)
+        t |> equal(b10, 0ul, src)
+    }
+}
+
+[test(description = "an action argument's declared type is checked whether or not the body names it: a string declared for an int value fails the compile at the rule's line with the mismatched argument, named and unnamed")]
+def test_unnamed_argument_type_checked(t : T?) {
+    let head = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1\n"
+    let shapes <- [
+        (action = "$(a : string; n : FlexToken) => 2", text = "argument 'a' is declared string, the value it takes is of another type"),
+        (action = "$(a : string; n : FlexToken) => length(a)", text = "invalid argument 'a' (1). expecting 'string"),
+        (action = "$(a : int const&; n : FlexToken) => 2", text = "argument 'a' is declared a reference")]
+    for (shape in shapes) {
+        let issues = compile_issues("argtype.das", grammar_module(head + "    rule(\"e\", \"e NUM\") <| {shape.action}\n"))
+        t |> has_issue(issues, shape.text)
+        t |> has_issue(issues, "argtype.das:16:")
+    }
+    let right = compile_issues("argtype2.das", grammar_module(head + "    rule(\"e\", \"e NUM\") <| $(a : int; n : FlexToken) => 2\n"))
+    t |> equal(right, "")
 }
 
 enum FlTok {

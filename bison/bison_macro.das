@@ -30,6 +30,7 @@ struct private BisonRule {
     action : ExprBlock?             //!< the action's block, null when the rule has none
     yields : bool                   //!< the action returns a value
     refuses : bool                  //!< the action calls `bison_refuse`
+    named : array<bool>             //!< per argument of the action: its body names it
 }
 
 struct private BisonSpec {
@@ -319,6 +320,34 @@ def private const_string(e : Expression const?) : tuple<ok : bool; value : strin
     return (ok = true, value = string((e as ExprConstString).value))
 }
 
+//! the names of the variables the code it visits reads
+class private NameScan : AstVisitor {
+    names : table<string>
+    def override preVisitExprVar(expr : ExprVar?) {
+        names |> insert(string(expr.name))
+    }
+}
+
+//! per argument of `blk`, whether its body names it; an argument no statement names is not loaded
+//! from its slot and not passed to the action
+[arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
+def private named_arguments(var blk : ExprBlock?) : array<bool> {
+    var scan = new NameScan()
+    make_visitor(*scan) $(adapter) {
+        for (s in blk.list) {
+            visit_expression(s, adapter)
+        }
+        for (s in blk.finalList) {
+            visit_expression(s, adapter)
+        }
+    }
+    var named <- [for (a in blk.arguments); key_exists(scan.names, string(a.name))]
+    unsafe {
+        delete scan
+    }
+    return <- named
+}
+
 def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
     let nargs = length(call.arguments)
     let lhs = nargs >= 2 ? const_string(call.arguments[0]) : (ok = false, value = "")
@@ -333,6 +362,7 @@ def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
         r.action = call.arguments[2] |> unquote_block
         r.yields = block_yields(r.action)
         r.refuses = block_refuses(spec, r.action)
+        r.named <- named_arguments(r.action)
         spec.refuses ||= r.refuses
     }
     spec.rules |> emplace(r)
@@ -433,9 +463,13 @@ def private check_action(var spec : BisonSpec; vals : BisonValues; lhs, i : int)
         fail_at(spec, "{rule_name(spec, i)}: the action takes {nargs} arguments, the right-hand side carries {nvalues} values (named tokens and rules that yield)", r.site)
         return
     }
-    for (a in r.action.arguments) {
+    for (a, named in r.action.arguments, r.named) {
         if (a._type == null || a._type.isAuto) {
             fail_at(spec, "{rule_name(spec, i)}: argument '{a.name}' needs a type", r.site)
+            return
+        }
+        if (!named && a._type.flags.ref) {
+            fail_at(spec, "{rule_name(spec, i)}: argument '{a.name}' is declared a reference; an action's argument is the value itself, moved out of its slot", r.site)
             return
         }
     }
@@ -661,7 +695,8 @@ def private add_action_fn(spec : BisonSpec; i : int; name : string; parser_type 
     var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
     pvar.flags.generated = true
     fn.arguments |> emplace(pvar)
-    for (a in r.action.arguments) {
+    for (a, named in r.action.arguments, r.named) {
+        continue if (!named)
         var arg <- clone_variable(a)
         arg._type.flags.constant = false
         arg._type.flags.removeConstant = true
@@ -708,7 +743,8 @@ def private action_call(spec : BisonSpec; i : int; args : array<string>; for_typ
             call.arguments |> emplace_new <| new ExprVar(at = at, name := a)
         }
     } else {
-        for (a in spec.rules[i].action.arguments) {
+        for (a, named in spec.rules[i].action.arguments, spec.rules[i].named) {
+            continue if (!named)
             var tp <- clone_type(a._type)
             tp.flags.constant = false
             tp.flags.ref = false
@@ -909,6 +945,7 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
         drive.arguments |> emplace(arg)
         args |> push <| qmacro($i(global))
     }
+    stack_fields(spec, body)
     drive.body = body
     let g_reduce = reduce_table(spec)
     let fill = reduce_fill(spec)
@@ -949,10 +986,10 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
 
 //! a parse's start on its context: a context in use - a parse started inside an action of a running
 //! one over it - is left alone and the parse runs on a fresh context of its own; else the context is
-//! marked in use and the stacks the driver names become local references to its fields, written in
+//! marked in use; the driver names its stacks as the context's fields (`stack_fields`), written in
 //! place - no stack is moved or cleared, the parse resets its integer tops
 [arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
-def private make_stacks(spec : BisonSpec; root_stack : string; at : LineInfo) : array<ExpressionPtr> {
+def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     let p = spec.param
     let fname = context_parse_name(spec)
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
@@ -988,8 +1025,6 @@ def private make_stacks(spec : BisonSpec; root_stack : string; at : LineInfo) : 
         }
         bison`s.bison`busy = true
     }
-    let own <- [for (name in spec.stacks); name; where !starts_with(name, "bison`v`") || name == root_stack]
-    out |> push_from <| stack_refs(own, at)
     return <- out
 }
 
@@ -1024,6 +1059,9 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
     for (i, rl in count(), spec.rules) {
         let lhs = g.builder.prods[i].lhs
         let k = vals.rule_action[lhs]
+        if (rl.action != null) {
+            add_unnamed_checks(spec, g, vals, i, tp, out, joined)
+        }
         continue if (k < 0 || k == i)
         let at = rl.site.at
         var theirs = action_call(spec, k, none, true, at, tp)
@@ -1062,6 +1100,50 @@ def private make_type_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValu
     return <- out
 }
 
+//! `cond` asserted at `at` with `msg`, and joined once into the checks' conjunction
+def private add_check(var out : TypeChecks; var joined : table<string>; var cond : ExpressionPtr; msg : string; at : LineInfo) {
+    var check = qmacro(static_assert($e(cond), $v(msg)))
+    check.at = at
+    out.asserts |> push(check)
+    let key = describe(cond)
+    return if (joined |> key_exists(key))
+    joined |> insert(key)
+    if (out.agree == null) {
+        out.agree = cond
+    } else {
+        out.agree = new ExprOp3(at = at, op := "?", subexpr = out.agree, left = cond, right = new ExprConstBool(at = at, value = false))
+    }
+}
+
+//! a check per action argument of production `i` the body does not name: its declared type is the
+//! type of the value it takes, as the action's own call checks a named one
+[arch(at="../ARCHITECTURE_MACRO.md#values")]
+def private add_unnamed_checks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int; tp : TypeDeclPtr;
+                               var out : TypeChecks; var joined : table<string>) {
+    let rl & = unsafe(spec.rules[i])
+    let none : array<string>
+    let at = rl.site.at
+    return if (length(rl.action.arguments) != length(vals.values[i]))
+    for (a, named, j in rl.action.arguments, rl.named, vals.values[i]) {
+        continue if (named)
+        let s = g.builder.prods[i].rhs[j]
+        var value : ExpressionPtr
+        if (sym_is_rule(s)) {
+            value = action_call(spec, vals.rule_action[sym_rule_of(s)], none, true, at, tp)
+        } else {
+            var mk = new ExprMakeStruct(at = at, makeType <- clone_type(tp))
+            mk.makeStructFlags.useInitializer = true
+            mk.makeStructFlags.alwaysUseInitializer = true
+            value = qmacro($e(mk).lexer.tok)
+        }
+        var decl <- clone_type(a._type)
+        decl.flags.constant = false
+        let msg = "[bison] {rule_name(spec, i)}: argument '{a.name}' is declared {describe(decl)}, the value it takes is of another type"
+        var cond = qmacro(typeinfo stripped_typename(type<$t(decl)>) == typeinfo stripped_typename($e(value)))
+        add_check(out, joined, cond, msg, at)
+    }
+}
+
 //! the private constant `checks.flag`, the checks' conjunction, which every gate reads by name: a
 //! gate holds one variable, not a copy of every check
 [arch(at="../ARCHITECTURE_MACRO.md#values")]
@@ -1088,9 +1170,30 @@ def private local_node(name : string; var init : ExpressionPtr; ref, move : bool
     return e
 }
 
+//! whether a value of the declared type `t` may be one the driver finalizes: anything but a basic
+//! value type, a string, a pointer or a function value - those are copyable, and a reduce reads none
+//! of them for an argument the action does not name
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def private may_finalize(t : TypeDecl const?) : bool {
+    return !(t.isWorkhorseType || t.baseType == Type.tString || t.baseType == Type.tPointer
+        || t.baseType == Type.tFunction || t.baseType == Type.tLambda || t.baseType == Type.tBlock)
+}
+
+//! whether production `i`'s reduce moves the value at right-hand-side position `j` out for its
+//! action: a value position whose action argument the action's body names, or the one value a rule
+//! without an action passes on
+def private takes_value(spec : BisonSpec; vals : BisonValues; i, j : int) : bool {
+    let k = find_index(vals.values[i], j)
+    return false if (k < 0)
+    let rl & = unsafe(spec.rules[i])
+    return rl.action == null || rl.named[k]
+}
+
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
-//! takes moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`; a symbol
-//! no action takes is left in its slot, which the next write over it drops
+//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`;
+//! a value it takes and does not name stays in its slot and is finalized there, as a moved-out one
+//! the action did not move on is; a symbol no action takes is left in its slot, which the next write
+//! over it drops
 [arch(at="../ARCHITECTURE_STACKS.md#value-slots")]
 def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; i : int;
                        pass_args : bool; at : LineInfo) : array<ExpressionPtr> {
@@ -1102,10 +1205,17 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         let s = prod.rhs[j]
         continue if (find_index(vals.values[i], j) < 0)
         let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
-        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         var slot = new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
             index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
                                 right = new ExprConstInt(at = at, value = j)))
+        if (!takes_value(spec, vals, i, j)) {
+            let arg = find_index(vals.values[i], j)
+            if (sym_is_rule(s) && may_finalize(spec.rules[i].action.arguments[arg]._type)) {
+                reads |> push <| call_node("bison_drop_slot", [var_node(from, at), clone_expression(slot.index)], at)
+            }
+            continue
+        }
+        reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
         reads |> push <| local_node("bison`a{j}", slot, false, true, at)
     }
     return <- reads
@@ -1167,7 +1277,7 @@ def private make_values(spec : BisonSpec; vals : BisonValues; prod : Production;
     let rl & = unsafe(spec.rules[i])
     let pass_args = rl.action == null || !empty(rl.action.arguments)
     var out <- make_reads(spec, vals, prod, i, pass_args, at)
-    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args]
+    let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args && takes_value(spec, vals, i, j)]
     out |> push_from <| make_reduce(spec, vals, i, prod.lhs, args, at)
     return <- out
 }
@@ -1197,17 +1307,28 @@ def private context_type(spec : BisonSpec) : TypeDeclPtr {
     return <- new TypeDecl(baseType = Type.tStructure, structType = st)
 }
 
-//! the stacks of the context as local references, under the names the driver's code uses
-[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private stack_refs(names : array<string>; at : LineInfo) : array<ExpressionPtr> {
-    var out : array<ExpressionPtr>
-    out |> reserve(length(names))
-    for (name in names) {
-        var e = local_node(name, new ExprField(at = at, value = new ExprVar(at = at, name := "bison`s"), name := name), true, false, at)
-        e.genFlags.alwaysSafe = true
-        out |> push(e)
+//! rewrites every name of a stack in the code it visits into the field of the context argument
+//! `bison`s` the stack is, so a stack read or write is one node off the argument
+class private StackFields : AstVisitor {
+    names : array<string>
+    def override visitExprVar(var expr : ExprVar?) : Expression? {
+        let name = string(expr.name)
+        return expr if (find_index(names, name) < 0)
+        expr.name := "bison`s"
+        return new ExprField(at = expr.at, value = expr, name := name)
     }
-    return <- out
+}
+
+//! the stacks `code` names, read and written as fields of the context argument in place
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private stack_fields(spec : BisonSpec; var code : Expression?) {
+    var vis = new StackFields(names := spec.stacks)
+    make_visitor(*vis) $(adapter) {
+        visit_expression(code, adapter)
+    }
+    unsafe {
+        delete vis
+    }
 }
 
 //! the argument of the drive the driver reads the table `col` through (`driver_tables`)
@@ -1229,23 +1350,6 @@ def private driver_tables(spec : BisonSpec; t : LalrTables) : array<tuple<col : 
         tables |> push((col = "acts", global = acts_table(spec)))
     }
     return <- tables
-}
-
-//! the stacks production `i`'s reduce work names: the stack of each value or token its action
-//! takes, the stack of its rule when the rule yields
-def private reduce_stacks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int) : array<string> {
-    let prod & = unsafe(g.builder.prods[i])
-    let rl & = unsafe(spec.rules[i])
-    let pass_args = rl.action == null || !empty(rl.action.arguments)
-    var out : array<string>
-    for (s, j in prod.rhs, count()) {
-        continue if (!pass_args || find_index(vals.values[i], j) < 0)
-        let name = !sym_is_rule(s) ? "bison`toks" : stack_name(vals, sym_rule_of(s))
-        out |> push(name) if (find_index(out, name) < 0)
-    }
-    let lhs_stack = stack_name(vals, prod.lhs)
-    out |> push(lhs_stack) if (vals.rule_yields[prod.lhs] && find_index(out, lhs_stack) < 0)
-    return <- out
 }
 
 //! the end of production `i`'s reduce function when some action refuses: whether its own did;
@@ -1291,11 +1395,10 @@ def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array
 //! values out of their slots, run the action or pass the one value on, write the result; with some refusing action it
 //! answers whether this one refused. Its body runs under the type checks' gate, as the driver's.
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; checks : TypeChecks; i : int;
+def private add_reduce(spec : BisonSpec; checks : TypeChecks; i : int;
                        var param : VariablePtr; var values : array<ExpressionPtr>; var errors : das_string) : bool {
     let at = spec.rules[i].site.at
-    var work <- stack_refs(reduce_stacks(spec, g, vals, i), at)
-    work |> push_from(values)
+    var work <- values
     work |> push_from <| reduce_answer(spec, i)
     var gated <- gated_reduce(spec, checks, work, at)
     var fn <- new Function(at = at, atDecl = at, name := reduce_name(spec, i), flags = FunctionFlags.privateFunction)
@@ -1311,6 +1414,7 @@ def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; ch
     var blk = new ExprBlock(at = at)
     blk.list |> append_all(gated)
     var body : ExpressionPtr = blk
+    stack_fields(spec, body)
     force_generated(body, true)
     fn.body = body
     if (!(compiling_module() |> add_function(fn))) {
@@ -1344,7 +1448,7 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; c
             continue
         }
         var param <- clone_variable(parser)
-        return false if (!add_reduce(spec, g, vals, checks, i, param, work, errors))
+        return false if (!add_reduce(spec, checks, i, param, work, errors))
         fns.values |> emplace_new <| new ExprAddr(at = at, target := reduce_name(spec, i))
     }
     let n = length(fns.values)
@@ -1907,7 +2011,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let tab_len = table_ref("len")
     let tab_defred = table_ref("defred")
     let root_stack = stack_name(vals, g.root)
-    var stacks <- make_stacks(spec, root_stack, at)
+    var stacks <- make_stacks(spec)
     var positions <- make_positions(spec)
     var retag <- make_retag(p, spec.reclassify, tab_kind_terms, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)
