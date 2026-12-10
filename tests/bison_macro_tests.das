@@ -4789,8 +4789,25 @@ def test_stacks_in_place(t : T?) {
         }
         t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
     }
-    t |> success(find(driver.text, "<- bison`s") < 0 && find(driver.text, "bison`s <-") < 0, "the context moved")
+    t |> success(count(driver.text, "<- bison`s") == count(driver.text, "<- bison`s.") && find(driver.text, "bison`s <-") < 0, "the context moved")
     t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
+}
+
+[test(description = "the driver and a reduce function read and write every stack as a field of the context argument - one interpreter node per read at a local index - and bind no stack to a local: each stack name in their code follows `bison`s.` or, in the nested branch, `bison`fresh.`")]
+def test_stacks_read_off_context(t : T?) {
+    let driver = walk_driver(2, "uf`bison`drive")
+    t |> equal(driver.issues, "")
+    let reduce = walk_driver(2, "uf`bison`red`1")
+    t |> equal(reduce.issues, "")
+    for (text in [driver.text, reduce.text]) {
+        for (name in ["bison`states", "bison`toks", "bison`saved", "bison`v`"]) {
+            let named = count(text, name)
+            let fields = count(text, "bison`s.{name}") + count(text, "bison`fresh.{name}")
+            t |> equal(named, fields, "{name} named outside the context's fields in {text}")
+        }
+    }
+    t |> success(count(driver.text, "bison`s.bison`states[") > 0, driver.text)
+    t |> success(count(reduce.text, "bison`s.bison`v`") > 0, reduce.text)
 }
 
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and

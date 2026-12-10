@@ -175,10 +175,10 @@ of this module or of a module that requires it may parse before that `[init]` ru
 the macro's own functions, placed where the `[bison]` function stands in the module: daslang
 initializes a module's globals in declaration order, so a global of the grammar's module declared
 above the `[bison]` function finds them empty and cannot parse, one declared below it can.
-The driver names the stacks it uses itself - states, tokens, read-time states, positions, the
-refusal record and the root's value stack - as local references into the context it works on in
-place (`ARCHITECTURE_STACKS.md#macro-stacks`); a reduce function names only the stacks of its own
-production. The tables it reads are const arguments of the function it runs in, `<f>`bison`drive`,
+The driver and every reduce function read and write each stack as a field of the context argument
+they work on in place, `bison`s.<stack>` (`stack_fields`, `ARCHITECTURE_STACKS.md#macro-stacks`), and
+bind none to a local; a read at a local index is one fused interpreter node off the argument
+(`test_stacks_read_off_context`). The tables it reads are const arguments of the function it runs in, `<f>`bison`drive`,
 which `<f>_with` calls with the globals once per parse, after filling the reduce table; the drive
 names no global and no local copy or reference of a table (`test_driver_loop_reads_no_global`). A
 global of a module without `solid_context` is looked up by its mangled name at every interpreted

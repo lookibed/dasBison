@@ -909,6 +909,7 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
         drive.arguments |> emplace(arg)
         args |> push <| qmacro($i(global))
     }
+    stack_fields(spec, body)
     drive.body = body
     let g_reduce = reduce_table(spec)
     let fill = reduce_fill(spec)
@@ -949,10 +950,10 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
 
 //! a parse's start on its context: a context in use - a parse started inside an action of a running
 //! one over it - is left alone and the parse runs on a fresh context of its own; else the context is
-//! marked in use and the stacks the driver names become local references to its fields, written in
+//! marked in use; the driver names its stacks as the context's fields (`stack_fields`), written in
 //! place - no stack is moved or cleared, the parse resets its integer tops
 [arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
-def private make_stacks(spec : BisonSpec; root_stack : string; at : LineInfo) : array<ExpressionPtr> {
+def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
     let p = spec.param
     let fname = context_parse_name(spec)
     var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
@@ -988,8 +989,6 @@ def private make_stacks(spec : BisonSpec; root_stack : string; at : LineInfo) : 
         }
         bison`s.bison`busy = true
     }
-    let own <- [for (name in spec.stacks); name; where !starts_with(name, "bison`v`") || name == root_stack]
-    out |> push_from <| stack_refs(own, at)
     return <- out
 }
 
@@ -1197,17 +1196,28 @@ def private context_type(spec : BisonSpec) : TypeDeclPtr {
     return <- new TypeDecl(baseType = Type.tStructure, structType = st)
 }
 
-//! the stacks of the context as local references, under the names the driver's code uses
-[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private stack_refs(names : array<string>; at : LineInfo) : array<ExpressionPtr> {
-    var out : array<ExpressionPtr>
-    out |> reserve(length(names))
-    for (name in names) {
-        var e = local_node(name, new ExprField(at = at, value = new ExprVar(at = at, name := "bison`s"), name := name), true, false, at)
-        e.genFlags.alwaysSafe = true
-        out |> push(e)
+//! rewrites every name of a stack in the code it visits into the field of the context argument
+//! `bison`s` the stack is, so a stack read or write is one node off the argument
+class private StackFields : AstVisitor {
+    names : array<string>
+    def override visitExprVar(var expr : ExprVar?) : Expression? {
+        let name = string(expr.name)
+        return expr if (find_index(names, name) < 0)
+        expr.name := "bison`s"
+        return new ExprField(at = expr.at, value = expr, name := name)
     }
-    return <- out
+}
+
+//! the stacks `code` names, read and written as fields of the context argument in place
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private stack_fields(spec : BisonSpec; var code : Expression?) {
+    var vis = new StackFields(names := spec.stacks)
+    make_visitor(*vis) $(adapter) {
+        visit_expression(code, adapter)
+    }
+    unsafe {
+        delete vis
+    }
 }
 
 //! the argument of the drive the driver reads the table `col` through (`driver_tables`)
@@ -1229,23 +1239,6 @@ def private driver_tables(spec : BisonSpec; t : LalrTables) : array<tuple<col : 
         tables |> push((col = "acts", global = acts_table(spec)))
     }
     return <- tables
-}
-
-//! the stacks production `i`'s reduce work names: the stack of each value or token its action
-//! takes, the stack of its rule when the rule yields
-def private reduce_stacks(spec : BisonSpec; g : TextGrammar; vals : BisonValues; i : int) : array<string> {
-    let prod & = unsafe(g.builder.prods[i])
-    let rl & = unsafe(spec.rules[i])
-    let pass_args = rl.action == null || !empty(rl.action.arguments)
-    var out : array<string>
-    for (s, j in prod.rhs, count()) {
-        continue if (!pass_args || find_index(vals.values[i], j) < 0)
-        let name = !sym_is_rule(s) ? "bison`toks" : stack_name(vals, sym_rule_of(s))
-        out |> push(name) if (find_index(out, name) < 0)
-    }
-    let lhs_stack = stack_name(vals, prod.lhs)
-    out |> push(lhs_stack) if (vals.rule_yields[prod.lhs] && find_index(out, lhs_stack) < 0)
-    return <- out
 }
 
 //! the end of production `i`'s reduce function when some action refuses: whether its own did;
@@ -1291,11 +1284,10 @@ def private gated_reduce(spec : BisonSpec; checks : TypeChecks; var work : array
 //! values out of their slots, run the action or pass the one value on, write the result; with some refusing action it
 //! answers whether this one refused. Its body runs under the type checks' gate, as the driver's.
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; checks : TypeChecks; i : int;
+def private add_reduce(spec : BisonSpec; checks : TypeChecks; i : int;
                        var param : VariablePtr; var values : array<ExpressionPtr>; var errors : das_string) : bool {
     let at = spec.rules[i].site.at
-    var work <- stack_refs(reduce_stacks(spec, g, vals, i), at)
-    work |> push_from(values)
+    var work <- values
     work |> push_from <| reduce_answer(spec, i)
     var gated <- gated_reduce(spec, checks, work, at)
     var fn <- new Function(at = at, atDecl = at, name := reduce_name(spec, i), flags = FunctionFlags.privateFunction)
@@ -1311,6 +1303,7 @@ def private add_reduce(spec : BisonSpec; g : TextGrammar; vals : BisonValues; ch
     var blk = new ExprBlock(at = at)
     blk.list |> append_all(gated)
     var body : ExpressionPtr = blk
+    stack_fields(spec, body)
     force_generated(body, true)
     fn.body = body
     if (!(compiling_module() |> add_function(fn))) {
@@ -1344,7 +1337,7 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; c
             continue
         }
         var param <- clone_variable(parser)
-        return false if (!add_reduce(spec, g, vals, checks, i, param, work, errors))
+        return false if (!add_reduce(spec, checks, i, param, work, errors))
         fns.values |> emplace_new <| new ExprAddr(at = at, target := reduce_name(spec, i))
     }
     let n = length(fns.values)
@@ -1907,7 +1900,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let tab_len = table_ref("len")
     let tab_defred = table_ref("defred")
     let root_stack = stack_name(vals, g.root)
-    var stacks <- make_stacks(spec, root_stack, at)
+    var stacks <- make_stacks(spec)
     var positions <- make_positions(spec)
     var retag <- make_retag(p, spec.reclassify, tab_kind_terms, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)

@@ -111,8 +111,8 @@ length stays 0, and the first writes grow each stack to its capacity without all
 handed (`bison`refusal`, `ARCHITECTURE_ERRORS.md#error-hook`), never reserved: each refusal
 rewrites every field.
 
-The driver works on the context where it is: it takes it by reference, names the stacks it uses as
-local references to its fields (`make_stacks`), and starts a parse by writing the start state in
+The driver works on the context where it is: it takes it by reference, reads and writes every stack
+as a field of it (`ARCHITECTURE_MACRO.md#macro-driver`), and starts a parse by writing the start state in
 slot 0 and setting `sp` to 1 and `nsaved` to 0 - a fixed number of stores, however many stacks the
 grammar has. No stack is moved, copied or cleared per parse; what an earlier parse left in the slots
 is stale under the new tops (`#stack-tops`, `#value-slots`). Reuse needs no declaration and changes
