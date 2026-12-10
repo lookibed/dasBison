@@ -8,6 +8,7 @@ require bison/lalr
 require flex/flex public
 require daslib/strings_boost
 require daslib/rtti
+require daslib/apply
 
 // What a `[bison]` parser runs on: the `Parser` it takes, and the helpers its generated driver
 // calls - a stack's growth, the token kind's terminal, the expected set, the error text.
@@ -83,16 +84,50 @@ def bison_drop_slot(var stack : array<auto(T)>; i : int) {
     }
 }
 
-//! The finalization of a rule value the driver drops: a dynamic array or a table through the
-//! builtin finalizer, whatever `finalize` the grammar's module defines for it; a value of any
-//! other type through `delete`, which calls the `finalize` its type has in the grammar's module.
+//! The finalization of a rule value the driver drops, walked by its type: a dynamic array, a table
+//! (its values), a fixed array, a tuple or a variant has each member that needs a delete dropped
+//! the same way and an array's or a table's buffer freed by the builtin free, so no `finalize` the
+//! grammar's module defines for a builtin container is called at any depth; a value of any other
+//! type - a struct, an iterator - goes through `delete`, which calls the `finalize` its type has in
+//! the grammar's module.
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def bison_drop_value(var value : auto(T)&) {
-    static_if (typeinfo is_array(type<T>) || typeinfo is_table(type<T>)) {
-        builtin::finalize(value)
-    } else {
+    static_if (typeinfo is_dim(type<T>)) {
+        static_if (typeinfo need_delete(value[0])) {
+            for (e in value) {
+                bison_parser::bison_drop_value(e)
+            }
+        }
+    } static_elif (typeinfo is_array(type<T>)) {
+        static_if (typeinfo need_delete(value[0])) {
+            for (e in value) {
+                bison_parser::bison_drop_value(e)
+            }
+        }
+        unsafe(__builtin_array_free(value, typeinfo sizeof(value[0])))
+    } static_elif (typeinfo is_table(type<T>)) {
+        bison_parser::bison_drop_table(value)
+    } static_elif (typeinfo is_tuple(type<T>) || typeinfo is_variant(type<T>)) {
+        apply(value) $(name, field) {
+            static_if (typeinfo need_delete(field)) {
+                bison_parser::bison_drop_value(field)
+            }
+        }
+    } static_elif (typeinfo need_delete(type<T>)) {
         delete value
     }
+}
+
+//! A table rule value dropped by `bison_drop_value`: its values walked, its buffer freed by the
+//! builtin free; a key is a value no delete reaches.
+[arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
+def bison_drop_table(var value : table<auto(K); auto(V)>) {
+    static_if (typeinfo need_delete(type<V>)) {
+        for (v in values(value)) {
+            bison_parser::bison_drop_value(v)
+        }
+    }
+    unsafe(__builtin_table_free(value, typeinfo sizeof(type<K>), typeinfo sizeof(type<V>)))
 }
 
 //! A slot write's cold path: `stack` grown so slot `i` exists - to its capacity when the slot is
@@ -110,7 +145,7 @@ def bison_grow(var stack : array<auto>; i : int) {
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops"), cold_path]
 def bison_free_stack(var stack : array<auto(T)>) {
     static_if (!typeinfo can_copy(type<T>) && typeinfo is_safe_to_delete(type<T>)) {
-        builtin::finalize(stack)
+        bison_parser::bison_drop_value(stack)
     } else {
         stack |> clear()
         unsafe(builtin::finalize(stack))

@@ -151,6 +151,16 @@ def private bison_drop_slot(var stack : array<ClashFin>; i : int) {
     g_user++
 }
 
+[unused_argument(value)]
+def private bison_drop_value(var value : ClashFin) {
+    g_user++
+}
+
+[unused_argument(value)]
+def private bison_drop_table(var value : table<int; ClashFin>) {
+    g_user++
+}
+
 def private bison_grow(var stack : array<int>; i : int) {
     g_user++
     stack |> resize(i + 1)
