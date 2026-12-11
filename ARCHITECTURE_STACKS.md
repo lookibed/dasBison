@@ -18,21 +18,45 @@ the read-time top steps once per state it keeps. A write is a store; a slot past
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The stacks a shift writes - states, tokens, positions - share one guard: the
-local `room`, the shortest of their lengths - of all three with positions, of the state and token stacks
-without - set at every parse's start and after every grow; a panic between two grows of one cold path
-leaves the stacks unequal on a context a later parse reuses, so no stack's term is left out
-(`test_room_after_cut_grow`). A shift tests `sp` against it and a reduce `depth`, one compare of two locals; `sp <= room` holds after every
-shift and reduce, so a reduce of one symbol or more never takes the guard. Its cold path grows every
-shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
-stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
-by a few from per-write guards - and sets `room` again; it is entered once per growth event
-(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). A reduce
-function's value write in slot `depth` of its rule's stack is guarded by that stack's own `length()`
-unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an indexed read
-that slot's existence makes good - so that write is a drop and a move with no test
-(`test_reduce_write_guard_only_unread`); the value stacks stay outside `room`, which would grow every
-value stack to the parse's depth and have a nested parse's fresh context finalize each default slot. The helpers the driver calls only when a parse fails - the default error,
+same context grows none. The stacks a shift writes - states, tokens, positions - and every value stack
+whose values are of a type the driver never finalizes (a basic value, a string, a raw pointer, a function
+value - the `may_finalize` answer the in-place arguments of `#value-slots` use; `room_stacks`) share one
+guard: the local `room`, the shortest of their lengths. The macro decides membership once per stack,
+before inference, from the types written for the stack's class (`class_types`): each result an action of a
+rule of the class declares and each argument an action declares for a value of such a rule. The stack
+joins when there is at least one and all are one type as written; a value of another type than the
+stack's fails the compile, at the type gate's check or at the reduce function's move into the slot, so an
+agreeing declaration is the stack's type. A class with no declaration, with two that differ as written, or
+whose type is a reference, a smart pointer, a struct, a tuple, a variant or a container stays out. An
+alias declared before the grammar's function is its target type here, so a class written only as that
+alias joins or stays out as its target does; an alias declared after the function is an unknown name and
+stays out, and so does a class written both as an alias and as its target, two spellings that differ. A shift tests
+`sp` against `room` and a reduce `depth` before it calls the reduce function, one compare of two locals;
+`sp <= room` holds after every shift and reduce, so a reduce of one symbol or more never takes the guard,
+and an empty one has its slot `depth == sp` grown before its value is written. Past the room both call
+one cold function per driver (`room_grow_name`), which grows every room stack the slot is past - a
+reduce's the token stack and the room's value stacks of other classes too, which that reduce does not
+write, so a stack can grow at an earlier slot than its own write would ask and the grow count of a parse
+differs from per-write guards - and answers the shortest length, each stack's term in it, after keeping
+it in the context's field `bison`room`. A parse's start reads `room` from that field, one read: the field
+is written only after every grow of the cold function and stacks only grow, so it never exceeds a room
+stack's length - a panic between two grows leaves the stacks unequal and the field at its last value,
+and a new or user-reserved context holds 0 (`test_room_after_cut_grow`). The room's terms are emitted once
+per driver, not at every gate, so a grammar's compile does not grow with the gates. The cold function is
+entered once per growth event (`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`,
+`test_room_reset_after_grow`). A reduce function's value write in slot `depth` of a stack in the room is a
+drop and a move with no test (`test_value_stacks_in_room`). Such a stack grows with the shift's stacks to
+the parse's depth, so its slots above those its class's reduces wrote hold defaults: its length counts
+slots, not values held, as for every stack (`test_refusal_writes_no_value`). That is the room's trade: a
+value stack in the room holds as many slots as the state stack, so a context's memory for such a stack
+follows the deepest parse rather than the deepest write of its class, and a context reserved deeper than
+its parses allocates nothing for it. An action that releases its own context (the misuse of
+`#value-slots`) clears only the in-use mark, and a parse it then starts on that context only grows the
+stacks, so `room` stays at most their lengths.
+A value stack outside the room keeps a guard by its own
+`length()` unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an
+indexed read that slot's existence makes good - so that write is a drop and a move with no test
+(`test_reduce_write_guard_only_unread`). The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
