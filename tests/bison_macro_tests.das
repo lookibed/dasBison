@@ -2772,14 +2772,17 @@ def test_counted_refusal(t : T?) {
     t |> equal(refused.writes - good.writes, 0l)
 }
 
-[test(description = "a refusing action's result is not written: on a fresh context the value stack its rule's value would be written to stays empty")]
+[test(description = "a refusing action's result is not written: on a fresh context every slot of the value stack its rule's value would be written to holds the default, not the action's 7")]
 def test_refusal_writes_no_value(t : T?) {
     var ctx <- make_ra_calc_stacks(0)
     var p : Parser
     parser_open(p, "^", "")
     ra_calc_with(p, ctx)
     t |> success(p.failed)
-    t |> equal(length(ctx.bison`v`0), 0)
+    t |> success(!empty(ctx.bison`v`0), "the int stack grows with the room")
+    for (v in ctx.bison`v`0) {
+        t |> equal(v, 0)
+    }
     parser_open(p, "4", "")
     t |> equal(ra_calc_with(p, ctx), 4)
     t |> success(length(ctx.bison`v`0) > 1, "the same stack takes a value written")
@@ -4516,13 +4519,57 @@ def test_unit_reduce_has_no_function(t : T?) {
     t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth] <- bison`r") >= 0, sum.text)
 }
 
-[test(description = "a reduce function guards its value write by the stack's length only when it moved no value out of that stack: e: e '+' t and t: '(' e ')' read a slot of the stack they write, at the reduce's depth or above, and write with no guard; top: e and t: NUM read none of it and keep the guard")]
-def test_reduce_write_guard_only_unread(t : T?) {
-    for (fn, guards in ["uf`bison`red`1", "uf`bison`red`4", "uf`bison`red`0", "uf`bison`red`3"], [0, 0, 1, 1]) {
+//! `dispatch_module(2)` with the grammar `ua`, `uf`'s rules over `array<int>` values below an `int` `top`:
+//! a value stack of a type that needs a delete, which stays outside the room
+def private array_values_module : string {
+    let ua = ("[bison(tokens = Tok, lexer = lx)]\ndef ua(var p : Parser) : int \{\n"
+        + "    rule(\"top\", \"e\") <| $(a : array<int>) => length(a)\n"
+        + "    rule(\"e\", \"e '+' t\") <| $(var a, b : array<int>) : array<int> \{\n        a |> push_from(b)\n        return <- a\n    \}\n"
+        + "    rule(\"e\", \"t\")\n"
+        + "    rule(\"t\", \"NUM\") <| $(n : FlexToken) : array<int> \{\n        return <- [1]\n    \}\n"
+        + "    rule(\"t\", \"'(' e ')'\") <| $(var a : array<int>) : array<int> \{\n        return <- a\n    \}\n\}\n")
+    let ui = ("[bison(tokens = Tok, lexer = lx)]\ndef ui(var p : Parser) : int \{\n"
+        + "    rule(\"top\", \"e\") <| $(a : int) : int => a * 2\n"
+        + "    rule(\"e\", \"e '+' t\") <| $(a, b : int) : int => a + b\n"
+        + "    rule(\"e\", \"t\")\n"
+        + "    rule(\"t\", \"NUM\") <| $(n : FlexToken) : int => 1\n"
+        + "    rule(\"t\", \"'(' e ')'\") <| $(a : int) : int => a\n\}\n")
+    return dispatch_module(2) + ua + ui
+}
+
+//! the text of the function `func` of `array_values_module()`, "" when the module declares none
+def private walk_array_values(func : string) : tuple<text : string; issues : string> {
+    var text = ""
+    let issues = compiled_body("array_values.das", array_values_module(), func) $(body) {
+        text = describe(body)
+    }
+    return (text = text, issues = issues)
+}
+
+[test(description = "a reduce function writes with no guard a value of a type the driver never finalizes, as an action declares it for the value's rule - a result (ui, every action declaring int) or an argument (uf, whose results are left to inference and whose arguments are int): their reduce functions write slot depth with no bison_grow; top: e of ua, an int result left to inference that no argument takes, keeps the guard")]
+def test_value_stacks_in_room(t : T?) {
+    for (fn in ["ui`bison`red`0", "ui`bison`red`1", "ui`bison`red`3", "ui`bison`red`4"]) {
+        let got = walk_array_values(fn)
+        t |> equal(got.issues, "")
+        t |> equal(count(got.text, "bison_grow"), 0, "{fn}: {got.text}")
+        t |> equal(count(got.text, "bison`depth] <- bison`r"), 1, "{fn}: {got.text}")
+    }
+    for (fn in ["uf`bison`red`1", "uf`bison`red`3", "uf`bison`red`4"]) {
         let got = walk_driver(2, fn)
         t |> equal(got.issues, "")
+        t |> equal(count(got.text, "bison_grow"), 0, "{fn}: {got.text}")
+    }
+    let inferred = walk_array_values("ua`bison`red`0")
+    t |> equal(inferred.issues, "")
+    t |> equal(count(inferred.text, "bison_grow"), 1, inferred.text)
+}
+
+[test(description = "a reduce function guards its write of a value of a type that needs a delete by the stack's length only when it moved no value out of that stack: over array values e: e '+' t and t: '(' e ')' read a slot of the stack they write, at the reduce's depth or above, and write with no guard; t: NUM reads none of it and keeps the guard")]
+def test_reduce_write_guard_only_unread(t : T?) {
+    for (fn, guards in ["ua`bison`red`1", "ua`bison`red`4", "ua`bison`red`3"], [0, 0, 1]) {
+        let got = walk_array_values(fn)
+        t |> equal(got.issues, "")
         t |> equal(count(got.text, "bison_grow"), guards, "{fn}: {got.text}")
-        t |> equal(count(got.text, "length("), guards, "{fn}: {got.text}")
         t |> equal(count(got.text, "bison`depth] <- bison`r"), 1, "{fn}: {got.text}")
     }
 }
@@ -4798,11 +4845,11 @@ def test_driver_hot_path_lint(t : T?) {
     }
 }
 
-[test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow - and the driver marks the context in use and releases it")]
+[test(description = "the driver works on its context in place: the generated driver and a reduce function name no push, pop, emplace, clear or resize of an array and no move of the context - a write past a stack's length calls the cold bison_grow: the driver's for the room's stacks, a reduce function's for a value stack of a type that needs a delete, none for one of a type that needs none - and the driver marks the context in use and releases it")]
 def test_stacks_in_place(t : T?) {
     let driver = walk_driver(2, "uf`bison`drive")
     t |> equal(driver.issues, "")
-    let reduce = walk_driver(2, "uf`bison`red`3")
+    let reduce = walk_array_values("ua`bison`red`3")
     t |> equal(reduce.issues, "")
     for (text in [driver.text, reduce.text]) {
         for (op in ["push", "pop", "emplace", "clear", "resize", "bison_pop"]) {
@@ -4810,6 +4857,9 @@ def test_stacks_in_place(t : T?) {
         }
         t |> success(find(text, "bison_grow") >= 0, "the slot write's cold path")
     }
+    let in_room = walk_array_values("ui`bison`red`3")
+    t |> equal(in_room.issues, "")
+    t |> success(find(in_room.text, "bison_grow") < 0, "no cold path in a reduce over a declared int stack: {in_room.text}")
     t |> success(count(driver.text, "<- bison`s") == count(driver.text, "<- bison`s.") && find(driver.text, "bison`s <-") < 0, "the context moved")
     t |> success(find(driver.text, "bison`busy") >= 0, "the in-use mark")
 }
@@ -5120,10 +5170,10 @@ def private gz_growth(src : string; reserve : int; positions : bool) : tuple<gro
 def test_room_reset_after_grow(t : T?) {
     let src = repeat("(", 60) + "1 ? 2 # 3 + 4" + repeat(")", 60)
     let plain = repeat("(", 60) + "1 + 2 * 3" + repeat(")", 60)
-    // entries = the growth events: each grows the shift's stacks to their next doubling, once per doubling
+    // entries = the growth events: each grows the room's stacks to their next doubling, once per doubling
     // from the reserve to the parse's depth - 5 from one entry, 6 from two and from three; grows count each
-    // stack grown, two or three per event
-    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [25l, 24l, 24l], [17l, 17l, 17l]) {
+    // stack grown - the shift's and the int value stacks - per event
+    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [31l, 32l, 32l], [19l, 20l, 20l]) {
         let pos = gz_growth(src, reserve, true)
         let bare = gz_growth(plain, reserve, false)
         t |> equal(pos.resets, entries, "reserve {reserve}, positions: cold-path entries")

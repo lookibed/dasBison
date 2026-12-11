@@ -50,6 +50,7 @@ struct private BisonSpec {
     positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
     hook_positions : bool           //!< the refusal record carries the read-time positions: the position stack and an `on_error` hook, unless `positions = false`
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
+    room : array<string>            //!< the value stacks in the shift's room (`room_stacks`)
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
     counters : bool                 //!< `counters = true`: the driver adds up `BisonCount` in its context's `counts`
     end_before : bool               //!< `end_before = true`: a token the end of input can stand for ends the parse before it
@@ -106,37 +107,75 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
 //! the stacks a shift writes in slot `sp`: the state and token stacks, with positions the position stack
 def private shift_stacks(spec : BisonSpec) : array<string> => <- spec.positions ? ["bison`states", "bison`toks", "bison`at"] : ["bison`states", "bison`toks"]
 
-//! `bison`room` set to the shortest length of the shift's stacks, each one: a panic between two grows
-//! of a cold path leaves them unequal on a context a later parse reuses
+//! the name of the cold function that grows the room's stacks and answers the room
+def private room_grow_name(spec : BisonSpec) : string => "{spec.func_name}`bison`room_grow"
+
+//! the cold function `room_grow_name`: every stack of the room - the shift's and `spec.room` - whose
+//! length slot `bison`i` is past grown (`bison_grow`), then the shortest of their lengths, each one: a
+//! panic between two grows leaves them unequal on a context a later parse reuses. One function per
+//! driver, so the room's terms are emitted once, not at every gate
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
-def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
-    var sets : array<ExpressionPtr>
-    for (i, stack in count(), shift_stacks(spec)) {
-        var len = call_node("$::length", [var_node(stack, at)], at)
-        if (i == 0) {
-            sets |> push <| new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
-        } else {
-            var less = new ExprOp2(at = at, op := "<", left = clone_expression(len), right = var_node("bison`room", at))
-            var set = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
-            sets |> push <| new ExprIfThenElse(at = at, cond = less, if_true = set)
-        }
+def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_string) : bool {
+    var blk = new ExprBlock(at = at)
+    let index = var_node("bison`i", at)
+    var stacks <- shift_stacks(spec)
+    stacks |> push_from(spec.room)
+    for (stack in stacks) {
+        var gate <- slot_write(spec, stack, index, new ExprConstInt(at = at, value = 0), false)
+        blk.list |> push(gate[0])
     }
-    return <- sets
+    blk.list |> push <| local_node("bison`room", call_node("$::length", [var_node("bison`states", at)], at), false, false, at)
+    for (i, stack in count(), stacks) {
+        continue if (i == 0)
+        blk.list |> push <| room_less(stack, at)
+    }
+    blk.list |> push <| new ExprReturn(at = at, subexpr = var_node("bison`room", at))
+    var fn <- new Function(at = at, atDecl = at, name := room_grow_name(spec), flags = FunctionFlags.privateFunction)
+    var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec))
+    ctx.flags.generated = true
+    fn.arguments |> emplace(ctx)
+    var idx <- new Variable(at = at, name := "bison`i", _type <- new TypeDecl(at = at, baseType = Type.tInt))
+    idx.flags.generated = true
+    fn.arguments |> emplace(idx)
+    fn.result = new TypeDecl(at = at, baseType = Type.tInt)
+    var body : ExpressionPtr = blk
+    stack_fields(spec, body)
+    force_generated(body, true)
+    fn.body = body
+    fn |> append_annotation("$", "cold_path")
+    if (!(compiling_module() |> add_function(fn))) {
+        errors := "can't add the function {room_grow_name(spec)}"
+        return false
+    }
+    return true
 }
 
-//! the one guard of the writes in slot `index` of the shift's stacks: `bison`room`, the shortest of
-//! their lengths, a local set at every parse's start; past it, the cold path grows each shift stack the slot is
-//! past - a reduce's too, the token stack among them - and sets the room again
+//! `bison`room` set at a parse's start: the room grow function at slot -1, which grows nothing
+def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
+    var call = call_node(room_grow_name(spec), [var_node("bison`s", at), new ExprConstInt(at = at, value = -1)], at)
+    var set : ExpressionPtr = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = call)
+    return <- [set]
+}
+
+//! `bison`room` lowered to the length of `stack` when that is shorter
+def private room_less(stack : string; at : LineInfo) : ExpressionPtr {
+    var len = call_node("$::length", [var_node(stack, at)], at)
+    var less = new ExprOp2(at = at, op := "<", left = clone_expression(len), right = var_node("bison`room", at))
+    var set = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
+    return new ExprIfThenElse(at = at, cond = less, if_true = set)
+}
+
+//! the one guard of the writes in slot `index` of the room's stacks: `bison`room`, the shortest of
+//! their lengths, a local set at every parse's start; past it, the cold function `room_grow_name`
+//! grows each room stack the slot is past - a reduce's too, the token stack among them - and answers
+//! the room again
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private room_gate(spec : BisonSpec; index : ExpressionPtr) : ExpressionPtr {
     let at = index.at
     var grow = new ExprBlock(at = at)
     grow.list |> append_all <| tick(spec, BisonCount.room_resets, at)
-    for (stack in shift_stacks(spec)) {
-        var gate <- slot_write(spec, stack, index, new ExprConstInt(at = at, value = 0), false)
-        grow.list |> push(gate[0])
-    }
-    grow.list |> append_all <| room_set(spec, at)
+    var call = call_node(room_grow_name(spec), [var_node("bison`s", at), clone_expression(index)], at)
+    grow.list |> push <| new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = call)
     var past = new ExprOp2(at = at, op := ">=", left = clone_expression(index), right = var_node("bison`room", at))
     return new ExprIfThenElse(at = at, cond = past, if_true = grow)
 }
@@ -158,12 +197,13 @@ def private slot_move(stack : string; index : ExpressionPtr; var value : Express
     return <- [drop, write]
 }
 
-//! the write of production `i`'s value into slot `bison`depth` of `stack`: guarded unless the
-//! reduce reads a slot of that stack at or above it (`read_own`)
+//! the write of production `i`'s value into slot `bison`depth` of `stack`: unguarded when the stack
+//! is in the room (`room_stacks`) or the reduce reads a slot of that stack at or above it (`read_own`),
+//! guarded otherwise
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private value_write(spec : BisonSpec; stack : string; read_own : bool; var value : ExpressionPtr) : array<ExpressionPtr> {
     let at = value.at
-    return <- slot_move(stack, var_node("bison`depth", at), value) if (read_own)
+    return <- slot_move(stack, var_node("bison`depth", at), value) if (read_own || find_index(spec.room, stack) >= 0)
     return <- slot_write(spec, stack, var_node("bison`depth", at), value, true)
 }
 
@@ -882,6 +922,41 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
         out |> push(stack_name(vals, r))
     }
     return <- out
+}
+
+//! the value stacks in the shift's room: those whose values are of a type the driver never finalizes
+//! (`may_finalize` false), as the macro reads it before inference from a type the type gate holds the
+//! stack's values to - a result an action of the stack's rule declares, or an argument some action
+//! declares for a value of that rule; a stack with neither, or whose type is a reference, stays out
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
+def private room_stacks(spec : BisonSpec; g : TextGrammar; vals : BisonValues) : array<string> {
+    var out : array<string>
+    for (r, k in count(), vals.rule_action) {
+        continue if (k < 0 || vals.stack_of[r] != r)
+        let decl = gated_type(spec, g, vals, r)
+        continue if (decl == null || decl.flags.ref || may_finalize(decl))
+        out |> push(stack_name(vals, r))
+    }
+    return <- out
+}
+
+//! the first type the type gate holds the values of rule `r` to, as written: a result an action of `r`
+//! declares, else an argument an action declares at a right-hand-side position of `r`; null when none
+def private gated_type(spec : BisonSpec; g : TextGrammar; vals : BisonValues; r : int) : TypeDecl const? {
+    for (i, rl in count(), spec.rules) {
+        continue if (g.builder.prods[i].lhs != r || rl.action == null)
+        let res = rl.action.returnType
+        return res if (res != null && !res.isAuto)
+    }
+    for (i, rl in count(), spec.rules) {
+        continue if (rl.action == null)
+        for (k, j in count(), vals.values[i]) {
+            let s = g.builder.prods[i].rhs[j]
+            continue if (!sym_is_rule(s) || sym_rule_of(s) != r || k >= length(rl.action.arguments))
+            return rl.action.arguments[k]._type
+        }
+    }
+    return null
 }
 
 //! the public struct a parse's kept stacks live in, one field per stack
@@ -1709,8 +1784,9 @@ def private make_reduce_call(spec : BisonSpec; t : LalrTables) : array<Expressio
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_reduce_step(spec : BisonSpec; t : LalrTables; var retag : array<ExpressionPtr>) : array<ExpressionPtr> {
     let tab_acts = table_ref("acts")
-    var dispatch <- make_reduce_call(spec, t)
+    var dispatch : array<ExpressionPtr>
     dispatch |> push <| room_gate(spec, qmacro(bison`depth))
+    dispatch |> push_from <| make_reduce_call(spec, t)
     dispatch |> push_from <| make_reduce_at(spec, t.eof)
     dispatch |> push_from <| make_goto(spec, t)
     if (!empty(retag)) {
@@ -2614,7 +2690,8 @@ def private add_parse(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : 
                       var checks : TypeChecks; var func : FunctionPtr; var errors : das_string) : bool {
     let parser <- clone_variable(func.arguments[0])
     let gates = TypeChecks(flag = checks.flag)
-    return false if (!add_context_parse(spec, vals, t, func, make_driver(spec, g, t, vals, checks, lexer, func.result, func.at), errors))
+    var driver = make_driver(spec, g, t, vals, checks, lexer, func.result, func.at)
+    return false if (!add_context_parse(spec, vals, t, func, driver, errors) || !add_room_grow(spec, func.at, errors))
     return add_reduces(spec, g, vals, gates, parser, func.at, errors)
 }
 
@@ -2723,6 +2800,7 @@ class BisonMacro : AstFunctionAnnotation {
             return false if (!add_action(spec, i, func.arguments[0]._type, errors))
         }
         spec.stacks <- driver_stacks(spec, vals)
+        spec.room <- room_stacks(spec, g, vals)
         spec.stack_reserve = ba.stack_reserve
         spec.counters = ba.counters
         return add_parses(spec, ba.counted, g, res.tables, vals, lexer, func, errors)
