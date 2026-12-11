@@ -19,10 +19,14 @@ grows the stack first through `bison_grow`, the one `[cold_path]` call - to its 
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
 same context grows none. The stacks a shift writes - states, tokens, positions - share one guard: the
-local `room`, the shortest of their lengths, against which a shift tests `sp` and a reduce `depth`, one
-compare of two locals; `sp <= room` holds after every shift and reduce, so a reduce of one symbol or more
-never takes the guard, and its cold path grows each stack the slot is past and sets `room` again
-(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`). The helpers the driver calls only when a parse fails - the default error,
+local `room`, the shorter length of the state and token stacks (the position stack is written and grown
+at the same slots as the state stack from the same reserve, so its length is the state stack's), against
+which a shift tests `sp` and a reduce `depth`, one compare of two locals; `sp <= room` holds after every
+shift and reduce, so a reduce of one symbol or more never takes the guard. Its cold path grows every
+shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
+stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
+by a few from per-write guards - and sets `room` again; each entry grows at least one stack
+(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
@@ -206,7 +210,7 @@ loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, r
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
 state writes, token writes and the token reads of actions, the values moved out for an action and
 value writes (a value moved out only to be finalized is no value read), read-time
-states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+states kept, slot writes that grow a stack, refusals and accepts, entries into the shared guard's cold path. The counts are exact and do not depend on the machine, so a test pins them
 (`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
 every counting statement is absent - `tick` returns no statement - and the driver is the one the
 grammar has without the option. Counters are for counting, not for timing: a counted driver runs

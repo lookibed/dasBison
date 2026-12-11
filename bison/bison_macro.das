@@ -106,10 +106,12 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
 //! the stacks a shift writes in slot `sp`: the state and token stacks, with positions the position stack
 def private shift_stacks(spec : BisonSpec) : array<string> => <- spec.positions ? ["bison`states", "bison`toks", "bison`at"] : ["bison`states", "bison`toks"]
 
-//! `bison`room` set to the shortest length of the shift's stacks
-def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
+//! `bison`room` set to the shorter length of the state and token stacks: the position stack grows
+//! with the state stack, at the same slots from the same reserve, so its length is the state stack's
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
+def private room_set(at : LineInfo) : array<ExpressionPtr> {
     var sets : array<ExpressionPtr>
-    for (i, stack in count(), shift_stacks(spec)) {
+    for (i, stack in count(), ["bison`states", "bison`toks"]) {
         var len = call_node("$::length", [var_node(stack, at)], at)
         if (i == 0) {
             sets |> push <| new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
@@ -122,17 +124,19 @@ def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
     return <- sets
 }
 
-//! the one guard of the writes in slot `index` of the shift's stacks: `bison`room`, the shortest of
-//! their lengths, a local; past it, the cold path grows each stack the slot is past and sets the room again
+//! the one guard of the writes in slot `index` of the shift's stacks: `bison`room`, the shorter length
+//! of the state and token stacks, a local; past it, the cold path grows each shift stack the slot is
+//! past - a reduce's too, the token stack among them - and sets the room again
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private room_gate(spec : BisonSpec; index : ExpressionPtr) : ExpressionPtr {
     let at = index.at
     var grow = new ExprBlock(at = at)
+    grow.list |> append_all <| tick(spec, BisonCount.room_resets, at)
     for (stack in shift_stacks(spec)) {
         var gate <- slot_write(spec, stack, index, new ExprConstInt(at = at, value = 0), false)
         grow.list |> push(gate[0])
     }
-    grow.list |> append_all <| room_set(spec, at)
+    grow.list |> append_all <| room_set(at)
     var past = new ExprOp2(at = at, op := ">=", left = clone_expression(index), right = var_node("bison`room", at))
     return new ExprIfThenElse(at = at, cond = past, if_true = grow)
 }
@@ -2156,7 +2160,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var shift <- make_shift(spec, positions.shift, subst.shift, c)
     var accept <- make_accept(spec, root_stack, subst.accept)
     var start <- slot_write(spec, "bison`states", qmacro(0), qmacro(0), false)
-    var room <- room_set(spec, at)
+    var room <- room_set(at)
     var run <- qmacro_block_to_array() {
         $b(start)
         var bison`sp = 1

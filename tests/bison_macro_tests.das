@@ -5062,6 +5062,57 @@ def gz_calc(var p : AlParser) : int {
     rule("opt", "") <| $() => 0
 }
 
+// `gz_calc` without the nested parse, its stacks reserved to two and to three entries
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 2, positions = true, reclassify = gz_kind, on_error = gz_hook)]
+def gz2_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
+    rule("t", "'(' e ')'")
+    rule("opt", "") <| $() => 0
+}
+
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 3, positions = true, reclassify = gz_kind, on_error = gz_hook)]
+def gz3_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
+    rule("t", "'(' e ')'")
+    rule("opt", "") <| $() => 0
+}
+
+//! the growth counters of a parse of `src` on a fresh context reserved to `reserve` entries, by the
+//! grammar of that reserve: (stack grows, room resets)
+def private gz_growth(src : string; reserve : int) : tuple<grows : int64; resets : int64> {
+    var p : AlParser
+    al_open(p, src)
+    p.nested = "5"
+    let g = int(BisonCount.stack_grows)
+    let r = int(BisonCount.room_resets)
+    if (reserve == 1) {
+        var inscope ctx <- make_gz_calc_stacks(1)
+        gz_calc_with(p, ctx)
+        return (grows = ctx.counts[g], resets = ctx.counts[r])
+    } elif (reserve == 2) {
+        var inscope ctx <- make_gz2_calc_stacks(2)
+        gz2_calc_with(p, ctx)
+        return (grows = ctx.counts[g], resets = ctx.counts[r])
+    }
+    var inscope ctx <- make_gz3_calc_stacks(3)
+    gz3_calc_with(p, ctx)
+    return (grows = ctx.counts[g], resets = ctx.counts[r])
+}
+
+[test(description = "the shared guard's cold path is taken only to grow a stack, and the room is set again after it: on a parse 60 parentheses deep on a fresh context reserved to one, two and three entries, the cold path's entries are no more than the stack grows, and the grows are pinned")]
+def test_room_reset_after_grow(t : T?) {
+    let src = repeat("(", 60) + "1 ? 2 # 3 + 4" + repeat(")", 60)
+    for (reserve, want in [1, 2, 3], [25l, 24l, 24l]) {
+        let got = gz_growth(src, reserve)
+        t |> success(got.resets > 0l && got.resets <= got.grows, "reserve {reserve}: {got.resets} cold-path entries, {got.grows} grows")
+        t |> equal(got.grows, want, "reserve {reserve}")
+    }
+}
+
 [test(description = "the shift's stacks grow under one guard from one reserved entry: a parse 60 parentheses deep with empty reduces after every number, a nested parse from an action, a reclassified and a substituted token, and positions kept, grows its stacks many times and gives the value of the same sum written flat")]
 def test_stacks_grow_deep(t : T?) {
     var p : AlParser
