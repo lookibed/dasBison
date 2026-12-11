@@ -4975,7 +4975,7 @@ class private GrowGuards : AstVisitor {
     }
 }
 
-[test(description = "a shift and a reduce guard their slot writes in the state, token and position stacks by one compare of two locals, the slot against the shortest of the stacks' lengths: the drive tests a stack's length outside that guard only for the read-time states and positions it keeps")]
+[test(description = "a shift and a reduce guard their slot writes in the state, token and position stacks by one compare of two locals, the slot against the shortest of the stacks' lengths, and the read-time states and positions a reduce keeps take no guard: the drive tests no stack's length outside that guard")]
 def test_driver_one_guard_per_shift(t : T?) {
     for (positions in [false, true]) {
         var src = dispatch_module(3)
@@ -4998,7 +4998,7 @@ def test_driver_one_guard_per_shift(t : T?) {
         }
         t |> equal(issues, "")
         t |> equal(rooms, 2, "positions {positions}")
-        t |> success(!empty(bare) && empty([for (g in bare); g; where !starts_with(g, "(bison`nsaved >= ")]), "positions {positions}: {bare}")
+        t |> equal(bare, default<array<string>>, "positions {positions}")
     }
 }
 
@@ -5187,8 +5187,8 @@ def test_room_reset_after_grow(t : T?) {
     let plain = repeat("(", 60) + "1 + 2 * 3" + repeat(")", 60)
     // entries = the growth events: each grows the room's stacks to their next doubling, once per doubling
     // from the reserve to the parse's depth - 5 from one entry, 6 from two and from three; grows count each
-    // stack grown - the shift's and the int value stacks - per event
-    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [31l, 32l, 32l], [19l, 20l, 20l]) {
+    // stack grown - the shift's, the read-time ones and the int value stacks - per event
+    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [37l, 42l, 42l], [21l, 24l, 24l]) {
         let pos = gz_growth(src, reserve, true)
         let bare = gz_growth(plain, reserve, false)
         t |> equal(pos.resets, entries, "reserve {reserve}, positions: cold-path entries")
@@ -5196,6 +5196,24 @@ def test_room_reset_after_grow(t : T?) {
         t |> equal(bare.resets, entries, "reserve {reserve}, no positions: cold-path entries")
         t |> equal(bare.grows, bare_grows, "reserve {reserve}, no positions: grows")
     }
+}
+
+//! a right-recursive list: its reduces run after the end of input is read, so a parse keeps as many
+//! read-time states as the list is long
+[bison(tokens = AlTok, lexer = al_scan, counters = true)]
+def rk_sum(var p : AlParser) : int {
+    rule("l", "NUM l") <| $(n : AlToken; s : int) => n.value + s
+    rule("l", "NUM") <| $(n : AlToken) => n.value
+}
+
+[test(description = "the read-time states a reduce chain keeps are written in slots the room holds: a right-recursive list of 300 numbers on a context reserved to one entry keeps 300 states after its one read of the end of input, and the parse gives the sum")]
+def test_keep_in_room(t : T?) {
+    var p : AlParser
+    al_open(p, repeat("1 ", 299) + "2")
+    var inscope ctx <- make_rk_sum_stacks(1)
+    t |> equal(rk_sum_with(p, ctx), 301)
+    t |> success(!p.failed, p.err)
+    t |> equal(ctx.counts[int(BisonCount.saved_writes)], 300l)
 }
 
 var private tn_inner : AlParser

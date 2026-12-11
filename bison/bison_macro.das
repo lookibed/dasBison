@@ -107,6 +107,9 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
 //! the stacks a shift writes in slot `sp`: the state and token stacks, with positions the position stack
 def private shift_stacks(spec : BisonSpec) : array<string> => <- spec.positions ? ["bison`states", "bison`toks", "bison`at"] : ["bison`states", "bison`toks"]
 
+//! the stacks a reduce keeps the read-time states in: `saved`, with the hook's read-time positions `saved_at`
+def private keep_stacks(spec : BisonSpec) : array<string> => <- spec.hook_positions ? ["bison`saved", "bison`saved_at"] : ["bison`saved"]
+
 //! the name of the cold function that grows the room's stacks and answers the room
 def private room_grow_name(spec : BisonSpec) : string => "{spec.func_name}`bison`room_grow"
 
@@ -120,7 +123,7 @@ def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_stri
     var blk = new ExprBlock(at = at)
     let index = var_node("bison`i", at)
     var stacks <- shift_stacks(spec)
-    stacks |> push_from(spec.room)
+    stacks |> push_from(keep_stacks(spec), spec.room)
     for (stack in stacks) {
         var gate <- slot_write(spec, stack, index, new ExprConstInt(at = at, value = 0), false)
         blk.list |> push(gate[0])
@@ -2082,7 +2085,7 @@ struct private PositionCode {
 def private make_keep_at(spec : BisonSpec) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!spec.hook_positions)
-    return <- slot_write(spec, "bison`saved_at", qmacro(bison`nsaved), qmacro(bison`at[bison`low]), false)
+    return <- [slot_store("bison`saved_at", qmacro(bison`nsaved), qmacro(bison`at[bison`low]))]
 }
 
 [arch(at="../ARCHITECTURE_ERRORS.md#stack-positions")]
@@ -2184,11 +2187,11 @@ def private make_accept(spec : BisonSpec; root_stack : string; var pending : arr
 }
 
 //! before a reduce cuts the stacks to `depth`: the read-time states and positions the cut removes
-//! kept in `saved[0 .. nsaved)`, as `lr_keep_popped` keeps them
+//! kept in `saved[0 .. nsaved)`, as `lr_keep_popped` keeps them, each write in a slot the room holds
 [arch(at="../ARCHITECTURE.md#driver")]
 def private make_keep(spec : BisonSpec; var keep_at : array<ExpressionPtr>) : array<ExpressionPtr> {
     var writes <- tick(spec, BisonCount.saved_writes)
-    var write <- slot_write(spec, "bison`saved", qmacro(bison`nsaved), qmacro(bison`states[bison`low]), false)
+    var write <- [slot_store("bison`saved", qmacro(bison`nsaved), qmacro(bison`states[bison`low]))]
     return <- qmacro_block_to_array() {
         while (bison`low > bison`depth) {
             $b(writes)
