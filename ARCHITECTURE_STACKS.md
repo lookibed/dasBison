@@ -72,9 +72,11 @@ daslang's own finalizer lookup - the one `delete` makes - and holds when it find
 the generated one, for the struct and every struct inside it, and nothing inside is an iterator, a
 block, a lambda or a pointer the delete would free. The walk drops each field the generated finalizer
 deletes (one that needs a delete, is not constant, not `@do_not_delete`, not a captured reference;
-iterators first) the same way (`typeinfo bison_walk::bison_field_drops`, a module both `bison_parser`
-and `bison_macro` require) and zeroes the struct as `delete` leaves it, so a container field calls no
-`finalize` of the module and a `@do_not_delete` field keeps what it holds. Any other struct is
+iterators first) the same way (`typeinfo bison_walk::bison_field_drops`, a module `bison_parser`
+requires publicly, so `bison_macro` gets it through `bison_parser`) and zeroes the struct as `delete`
+leaves it, so a container field calls no `finalize` of the module and a `@do_not_delete` field keeps
+what it holds. The trait is also false for a struct with no heap inside, with a constant field, with a
+handled type that is not POD, and for a class - each deleted as on main. Any other struct is
 deleted, so a `finalize` `delete` finds runs once per value, however it is spelled
 (`test_struct_finalize_lookup`); that includes a struct without one of its own that holds a struct
 with one or an iterator, whose generated finalizer, compiled in the grammar's module, still finalizes
