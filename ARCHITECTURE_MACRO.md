@@ -228,10 +228,11 @@ such values (`bison_free_stack`), is walked by its type in `bison_drop_value`, w
 `finalize` for a builtin container at any depth (`ARCHITECTURE_STACKS.md#value-drops`); a helper
 generic over the parser keeps no container local, handing the held token's kind to a function of
 `bison_parser` (`bison_default_text_at_read_of`) that frees its own. Two spellings stay the
-language's: the walk's `delete` of a struct or an iterator, which calls the `finalize` the type has
-in the grammar's module - the user's for a user's type, and the generated one, finalizing a
-container field by the module's `finalize`, for a struct without one - and `invoke` of the reduce
-table's entry.
+language's: the walk's `delete` of an iterator, a lambda or a struct with a `finalize` of its own,
+which calls the `finalize` the type has in the grammar's module, and `invoke` of the reduce table's
+entry. The walk asks `typeinfo is_pod_delete`, daslang's own finalizer lookup, whether a struct is
+walked; its field drops are the `typeinfo` macro `bison_walk::bison_field_drops`, in a module
+`bison_parser` requires, and call `bison_parser::bison_drop_value`.
 Every node of the driver is marked generated and the action functions are not, so the style
 lints over the user's module read each action as the user's code - its complexity, its length -
 and skip the skeleton.

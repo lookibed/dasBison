@@ -9,6 +9,7 @@ require flex/flex public
 require daslib/strings_boost
 require daslib/rtti
 require daslib/apply
+require bison/bison_walk public
 
 // What a `[bison]` parser runs on: the `Parser` it takes, and the helpers its generated driver
 // calls - a stack's growth, the token kind's terminal, the expected set, the error text.
@@ -85,11 +86,12 @@ def bison_drop_slot(var stack : array<auto(T)>; i : int) {
 }
 
 //! The finalization of a rule value the driver drops, walked by its type: a dynamic array, a table
-//! (its values), a fixed array, a tuple or a variant has each member that needs a delete dropped
-//! the same way and an array's or a table's buffer freed by the builtin free, so no `finalize` the
-//! grammar's module defines for a builtin container is called at any depth; a value of any other
-//! type - a struct, an iterator - goes through `delete`, which calls the `finalize` its type has in
-//! the grammar's module.
+//! (its values), a fixed array, a tuple, a variant, or a struct `typeinfo is_pod_delete` holds for -
+//! daslang's own finalizer lookup finds none but the generated one, for it and every struct inside
+//! it, and nothing inside is an iterator, a lambda or a pointer the delete would free - has each
+//! member that needs a delete dropped the same way and an array's or a table's buffer freed by the
+//! builtin free, so no `finalize` the grammar's module defines for a builtin container is called at
+//! any depth; a value of any other type goes through `delete`, which calls the `finalize` its type has.
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def bison_drop_value(var value : auto(T)&) {
     static_if (typeinfo is_dim(type<T>)) {
@@ -113,6 +115,9 @@ def bison_drop_value(var value : auto(T)&) {
                 bison_parser::bison_drop_value(field)
             }
         }
+    } static_elif (typeinfo is_struct(type<T>) && typeinfo is_pod_delete(type<T>)) {
+        typeinfo bison_walk::bison_field_drops(value)
+        memzero(value)
     } static_elif (typeinfo need_delete(type<T>)) {
         delete value
     }
