@@ -31,7 +31,8 @@ struct private BisonRule {
     yields : bool                   //!< the action returns a value
     refuses : bool                  //!< the action calls `bison_refuse`
     named : array<bool>             //!< per argument of the action: its body names it
-    field_reads : array<bool>       //!< per argument of the action: its body only reads its fields (`reads_fields_only`)
+    field_reads : array<bool>       //!< per argument of the action: its body only copies its fields out (`reads_fields_only`)
+    token_in_place : array<bool>    //!< per argument of the action: a token passed in its slot, a const parameter
 }
 
 struct private BisonSpec {
@@ -801,11 +802,12 @@ def private add_action_fn(spec : BisonSpec; i : int; name : string; parser_type 
     var pvar <- new Variable(at = at, name := spec.param, _type <- clone_type(parser_type))
     pvar.flags.generated = true
     fn.arguments |> emplace(pvar)
-    for (a, named in r.action.arguments, r.named) {
+    for (k, a, named in count(), r.action.arguments, r.named) {
         continue if (!named)
         var arg <- clone_variable(a)
-        arg._type.flags.constant = false
-        arg._type.flags.removeConstant = true
+        let in_place = k < length(r.token_in_place) && r.token_in_place[k]
+        arg._type.flags.constant = in_place
+        arg._type.flags.removeConstant = !in_place
         arg.flags.generated = true
         fn.arguments |> emplace(arg)
     }
@@ -1296,9 +1298,8 @@ def private takes_value(spec : BisonSpec; vals : BisonValues; i, j : int) : bool
     return rl.action == null || rl.named[k]
 }
 
-//! the uses of the variable `name` in the code it visits: `ok` while each is a read of one of its fields
-//! as a value - an operand, a condition, a returned value, a by-value `let` or the right
-//! side of an assignment - outside any block or lambda the code makes
+//! the uses of the variable `name` in the code it visits: `ok` while each is `name.<field>` in a position
+//! that can only copy the field's value out (`copies_out`); every node the walk passes is on `path`
 class private FieldReads : AstVisitor {
     name : string
     path : array<Expression?>
@@ -1310,39 +1311,64 @@ class private FieldReads : AstVisitor {
         path |> pop()
         return expr
     }
+    def override preVisitExprStringBuilder(var expr : ExprStringBuilder?) : void {
+        path |> push(expr)
+    }
+    def override visitExprStringBuilder(var expr : ExprStringBuilder?) : ExpressionPtr {
+        path |> pop()
+        return expr
+    }
     def override preVisitExprVar(expr : ExprVar?) : void {
         return if (expr.name != name)
-        ok = ok && field_read(path)
+        ok = ok && copies_out(path)
     }
 }
 
-//! whether the variable on top of `path`, its ancestors below it, is read as a field's value
-def private field_read(path : array<Expression?>) : bool {
+//! the operators whose operands are read as values: arithmetic, comparison, logic, bits
+let private VALUE_OPS <- {"+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=", "&&", "||", "^^", "&", "|", "^",
+                          "<<", ">>", "<<<", ">>>", "!", "~"}
+
+//! whether the variable on top of `path` is `name.<field>` whose parent can only copy the field's value
+//! out - an operand of a value operator, the right side of `=`, a copy-initialized `let` / `var`, an index,
+//! the condition of an `if` or a `while` or `?:`, a string builder's element, a `return` by copy - with no
+//! block, lambda, generator or `unsafe` around it; any other parent, a node kind included that this list
+//! does not name, is not a read
+def private copies_out(path : array<Expression?>) : bool {
     let n = length(path)
-    return false if (n < 3 || !(path[n - 2] is ExprField))
+    return false if (n < 3 || !(path[n - 2] is ExprField) || (path[n - 2] as ExprField).value != path[n - 1])
     for (e in path) {
-        return false if (e is ExprMakeBlock)
+        return false if (e is ExprMakeBlock || e is ExprMakeGenerator || e is ExprUnsafe)
     }
     let field = path[n - 2]
     let up = path[n - 3]
     if (up is ExprOp2) {
-        let op = string((up as ExprOp2).op)
-        return !ends_with(op, "=") || op == "==" || op == "!=" || op == "<=" || op == ">="
+        return key_exists(VALUE_OPS, string((up as ExprOp2).op))
     } elif (up is ExprOp1) {
-        let op = string((up as ExprOp1).op)
-        return op != "++" && op != "--" && op != "+++" && op != "---"
+        return key_exists(VALUE_OPS, string((up as ExprOp1).op))
+    } elif (up is ExprOp3) {
+        return (up as ExprOp3).subexpr == field
     } elif (up is ExprCopy) {
         return (up as ExprCopy).right == field
     } elif (up is ExprLet) {
         for (v in (up as ExprLet).variables) {
-            return false if (v._type == null || v._type.flags.ref)
+            continue if (v.init != field)
+            return v._type != null && !v._type.flags.ref && !v.flags.init_via_move && !v.flags.init_via_clone
         }
-        return true
+        return false
+    } elif (up is ExprAt) {
+        return (up as ExprAt).index == field
+    } elif (up is ExprIfThenElse) {
+        return (up as ExprIfThenElse).cond == field
+    } elif (up is ExprWhile) {
+        return (up as ExprWhile).cond == field
+    } elif (up is ExprReturn) {
+        let ret = up as ExprReturn
+        return !ret.returnFlags.moveSemantics && !ret.returnFlags.returnReference
     }
-    return up is ExprOp3 || up is ExprReturn || up is ExprIfThenElse
+    return up is ExprStringBuilder
 }
 
-//! whether the body of `blk` uses its argument `name` only to read its fields' values (`FieldReads`)
+//! whether the body of `blk` uses its argument `name` only to copy its fields' values out (`FieldReads`)
 def private reads_fields_only(var blk : ExprBlock?; name : string) : bool {
     var scan = new FieldReads(name = name)
     make_visitor(*scan) $(adapter) {
@@ -1362,14 +1388,16 @@ def private reads_fields_only(var blk : ExprBlock?; name : string) : bool {
 
 //! whether production `i`'s action takes the symbol at right-hand-side position `j` in its slot instead
 //! of having it moved out into a local: a token it does not declare `var` and whose fields its body only
-//! reads (`reads_fields_only`) - the action's parameter is a writable reference to the slot - or a value
-//! of a declared type the driver never finalizes (`may_finalize`), which the call copies into its parameter
+//! copies out (`reads_fields_only`) - the action's parameter is a const reference to the slot - or a value
+//! of a declared type the driver never finalizes (`may_finalize`), which the call copies into its
+//! parameter; an argument declared as a reference is always moved
 def private read_in_place(spec : BisonSpec; vals : BisonValues; prod : Production; i, j : int) : bool {
     let rl & = unsafe(spec.rules[i])
     return false if (rl.action == null)
     let k = find_index(vals.values[i], j)
     return false if (k < 0 || k >= length(rl.action.arguments))
     let decl = rl.action.arguments[k]._type
+    return false if (decl.flags.ref)
     return !may_finalize(decl) if (sym_is_rule(prod.rhs[j]))
     return decl.flags.constant && rl.field_reads[k]
 }
@@ -2785,6 +2813,11 @@ class BisonMacro : AstFunctionAnnotation {
             return false
         }
         return false if (!add_tables(spec, g, res.tables, func.at, errors))
+        for (i in range(length(spec.rules))) {
+            continue if (spec.rules[i].action == null)
+            let prod & = unsafe(g.builder.prods[i])
+            spec.rules[i].token_in_place <- [for (j in vals.values[i]); !sym_is_rule(prod.rhs[j]) && read_in_place(spec, vals, prod, i, j)]
+        }
         for (i, r in count(), spec.rules) {
             continue if (r.action == null)
             return false if (!add_action(spec, i, func.arguments[0]._type, errors))

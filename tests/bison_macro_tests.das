@@ -5166,11 +5166,69 @@ def test_token_written_by_action(t : T?) {
     t |> success(!p.failed, p.err)
 }
 
+//! a grammar whose action writes an int value argument passed in its slot and returns another value
+[bison(tokens = AlTok, lexer = al_scan)]
+def vw_calc(var p : AlParser) : int {
+    rule("e", "e '+' u") <| $(a, b : int) => a + b
+    rule("e", "u")
+    rule("u", "'(' w ')'") <| $(x : int) : int {
+        x = 99
+        return x + 1
+    }
+    rule("w", "NUM") <| $(n : AlToken) => n.value
+}
+
+[test(description = "an int value passed in its slot reaches the action as a copy: the action of u: '(' w ')' writes 99 into its argument and returns 100 each time, so (1) + (5) gives 200, and the slot of the second w's value keeps the 5 it held")]
+def test_value_in_place_is_a_copy(t : T?) {
+    var inscope ctx <- make_vw_calc_stacks(4)
+    var p : AlParser
+    al_open(p, "(1) + (5)")
+    t |> equal(vw_calc_with(p, ctx), 200)
+    t |> success(!p.failed, p.err)
+    t |> equal(ctx.bison`v`2[4], 5, "the slot of the second w's value after the parse (slot 0 is the start state's): {ctx.bison`v`2}")
+}
+
 //! `src` parsed by `tn_calc` from inside its own action
 def tn_nested(src : string) : int {
     al_open(tn_inner, src)
     tn_inner.nested = ""
     return tn_calc(tn_inner)
+}
+
+[test(description = "a token is passed in its slot only when every use of it in the action's body is a field read that can only copy the value out: a move out of a field, a `return <-`, a clone into a field, a reference binding, a lambda capture, a field handed to a `var` parameter, a field under `typeinfo` and a field as a `?:` branch move the token; a field interpolated into a string is a read and passes it in place")]
+def test_token_read_in_place_whitelist(t : T?) {
+    let unit = "$(n : FlexToken) => 1"
+    for (body, moved in ["$(n : FlexToken) : int \{\n        var s <- n.text\n        return length(s) + n.col\n    \}",
+                 "$(n : FlexToken) : int \{\n        return <- n.len\n    \}",
+                 "$(n : FlexToken) : int \{\n        n.text := \"x\"\n        return n.col\n    \}",
+                 "$(n : FlexToken) : int \{\n        var r & = unsafe(n.len)\n        return r\n    \}",
+                 "$(n : FlexToken) : int \{\n        let f = @() : int => n.col\n        return invoke(f)\n    \}",
+                 "$(n : FlexToken) : int \{\n        let s = \"z\{n.col\}\"\n        return length(s)\n    \}",
+                 "$(n : FlexToken) : int \{\n        swap(n.len, n.col)\n        return n.len\n    \}",
+                 "$(n : FlexToken) => int(typeinfo sizeof(n.len)) + n.col",
+                 "$(n : FlexToken) => n.len > 1 ? 2 : n.col"],
+                        [1, 1, 1, 1, 1, 0, 1, 1, 1]) {
+        let src = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| {body}")
+        t |> success(src != dispatch_module(2), body)
+        var text = ""
+        let issues = compiled_body("token_row.das", src, "uf`bison`red`3") $(b) {
+            text = describe(b)
+        }
+        t |> equal(issues, "", body)
+        t |> equal(count(text, "<- bison`s.bison`toks["), moved, "{body}: {text}")
+    }
+}
+
+[test(description = "an action's parameter for a token passed in its slot is const, so a write the body scan missed would be a compile error at the rule; a token moved out keeps a writable parameter")]
+def test_token_in_place_parameter_const(t : T?) {
+    let unit = "$(n : FlexToken) => 1"
+    let read = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
+    let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len = 3\n        return n.len\n    \}")
+    t |> success(read != dispatch_module(2) && written != dispatch_module(2))
+    let in_place = compiled_arg_types("arg_read.das", read, "uf`bison`act`3")
+    let moved = compiled_arg_types("arg_written.das", written, "uf`bison`act`3")
+    t |> success(find(in_place, "FlexToken const") >= 0, in_place)
+    t |> success(find(moved, "FlexToken") >= 0 && find(moved, "FlexToken const") < 0, moved)
 }
 
 [test(description = "a nested parse from an action, which runs on a fresh context while the outer parse holds its own, leaves the outer parse's slots alone: the action of 3@ and 4@ reads its token after a nested parse of 5 + 6, and the sum is 300 + 11 + 400 + 11")]
