@@ -31,6 +31,7 @@ struct private BisonRule {
     yields : bool                   //!< the action returns a value
     refuses : bool                  //!< the action calls `bison_refuse`
     named : array<bool>             //!< per argument of the action: its body names it
+    field_reads : array<bool>       //!< per argument of the action: its body only reads its fields (`reads_fields_only`)
 }
 
 struct private BisonSpec {
@@ -428,6 +429,7 @@ def private collect_rule(var spec : BisonSpec; call : ExprCall?) {
         r.yields = block_yields(r.action)
         r.refuses = block_refuses(spec, r.action)
         r.named <- named_arguments(r.action)
+        r.field_reads <- [for (a in r.action.arguments); reads_fields_only(r.action, string(a.name))]
         spec.refuses ||= r.refuses
     }
     spec.rules |> emplace(r)
@@ -1294,17 +1296,82 @@ def private takes_value(spec : BisonSpec; vals : BisonValues; i, j : int) : bool
     return rl.action == null || rl.named[k]
 }
 
+//! the uses of the variable `name` in the code it visits: `ok` while each is a read of one of its fields
+//! as a value - an operand, a condition, a returned value, a by-value `let` or the right
+//! side of an assignment - outside any block or lambda the code makes
+class private FieldReads : AstVisitor {
+    name : string
+    path : array<Expression?>
+    ok : bool = true
+    def override preVisitExpression(var expr : ExpressionPtr) : void {
+        path |> push(expr)
+    }
+    def override visitExpression(var expr : ExpressionPtr) : ExpressionPtr {
+        path |> pop()
+        return expr
+    }
+    def override preVisitExprVar(expr : ExprVar?) : void {
+        return if (string(expr.name) != name)
+        ok = ok && field_read(path)
+    }
+}
+
+//! whether the variable on top of `path`, its ancestors below it, is read as a field's value
+def private field_read(path : array<Expression?>) : bool {
+    let n = length(path)
+    return false if (n < 3 || !(path[n - 2] is ExprField))
+    for (e in path) {
+        return false if (e is ExprMakeBlock)
+    }
+    let field = path[n - 2]
+    let up = path[n - 3]
+    if (up is ExprOp2) {
+        let op = string((up as ExprOp2).op)
+        return !ends_with(op, "=") || op == "==" || op == "!=" || op == "<=" || op == ">="
+    } elif (up is ExprOp1) {
+        let op = string((up as ExprOp1).op)
+        return op != "++" && op != "--" && op != "+++" && op != "---"
+    } elif (up is ExprCopy) {
+        return (up as ExprCopy).right == field
+    } elif (up is ExprLet) {
+        for (v in (up as ExprLet).variables) {
+            return false if (v._type == null || v._type.flags.ref)
+        }
+        return true
+    }
+    return up is ExprOp3 || up is ExprReturn || up is ExprIfThenElse
+}
+
+//! whether the body of `blk` uses its argument `name` only to read its fields' values (`FieldReads`)
+def private reads_fields_only(var blk : ExprBlock?; name : string) : bool {
+    var scan = new FieldReads(name = name)
+    make_visitor(*scan) $(adapter) {
+        for (s in blk.list) {
+            visit_expression(s, adapter)
+        }
+        for (s in blk.finalList) {
+            visit_expression(s, adapter)
+        }
+    }
+    let ok = scan.ok
+    unsafe {
+        delete scan
+    }
+    return ok
+}
+
 //! whether production `i`'s action takes the symbol at right-hand-side position `j` in its slot instead
-//! of having it moved out into a local: a token it does not declare `var`, which its struct parameter
-//! takes by reference, or a value of a declared type the driver never finalizes (`may_finalize`), which
-//! the call reads as it is; nothing writes either slot before the action returns
+//! of having it moved out into a local: a token it does not declare `var` and whose fields its body only
+//! reads (`reads_fields_only`) - the action's parameter is a writable reference to the slot - or a value
+//! of a declared type the driver never finalizes (`may_finalize`), which the call copies into its parameter
 def private read_in_place(spec : BisonSpec; vals : BisonValues; prod : Production; i, j : int) : bool {
     let rl & = unsafe(spec.rules[i])
     return false if (rl.action == null)
     let k = find_index(vals.values[i], j)
     return false if (k < 0 || k >= length(rl.action.arguments))
     let decl = rl.action.arguments[k]._type
-    return sym_is_rule(prod.rhs[j]) ? !may_finalize(decl) : decl.flags.constant
+    return !may_finalize(decl) if (sym_is_rule(prod.rhs[j]))
+    return decl.flags.constant && rl.field_reads[k]
 }
 
 //! the stack right-hand-side position `j` of `prod` lives in: its rule's value stack or the token stack

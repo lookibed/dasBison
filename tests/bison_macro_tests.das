@@ -5147,6 +5147,25 @@ def tn_calc(var p : AlParser) : int {
     rule("t", "NUM") <| $(n : AlToken) => n.value
 }
 
+//! a grammar whose token action writes a field of the token it does not declare `var`
+[bison(tokens = AlTok, lexer = al_scan)]
+def tw_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : AlToken) : int {
+        n.value += 1000
+        return n.value
+    }
+}
+
+[test(description = "an action that writes a field of a token it does not declare `var` compiles and changes its own copy: 1 + 2 gives 1001 + 1002, as when every token was moved out")]
+def test_token_written_by_action(t : T?) {
+    var p : AlParser
+    al_open(p, "1 + 2")
+    t |> equal(tw_calc(p), 2003)
+    t |> success(!p.failed, p.err)
+}
+
 //! `src` parsed by `tn_calc` from inside its own action
 def tn_nested(src : string) : int {
     al_open(tn_inner, src)
@@ -5154,8 +5173,8 @@ def tn_nested(src : string) : int {
     return tn_calc(tn_inner)
 }
 
-[test(description = "a token the action takes without `var` is passed as its slot, not moved out, and it is still the action's token after the action runs a nested parse: 3@ + 4@ with a nested 5 + 6 gives 300 + 11 + 400 + 11")]
-def test_token_read_in_place_survives_nested(t : T?) {
+[test(description = "a nested parse from an action, which runs on a fresh context while the outer parse holds its own, leaves the outer parse's slots alone: the action of 3@ and 4@ reads its token after a nested parse of 5 + 6, and the sum is 300 + 11 + 400 + 11")]
+def test_nested_parse_leaves_outer_slots(t : T?) {
     var p : AlParser
     al_open(p, "3@ + 4@")
     p.nested = "5 + 6"
@@ -5163,12 +5182,14 @@ def test_token_read_in_place_survives_nested(t : T?) {
     t |> success(!p.failed, p.err)
 }
 
-[test(description = "a reduce passes a token its action takes without `var` as the token's slot and moves no token out; with `var` the token is moved out into a local the action may change")]
+[test(description = "a reduce passes a token its action takes without `var` and whose fields the action's body only reads as the token's slot, and moves no token out; a token declared `var`, or one whose field the body writes, is moved out into a local the action may change, so no write reaches the token stack")]
 def test_token_read_in_place(t : T?) {
     let named = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
     let mutable = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(var n : FlexToken) : int \{\n        n.len++\n        return n.len\n    \}")
-    t |> success(named != dispatch_module(2) && mutable != dispatch_module(2))
-    for (src, moved in [named, mutable], [0, 1]) {
+    let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len += 1000\n        return n.len\n    \}")
+    let read2 = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len * 2 + n.col")
+    t |> success(named != dispatch_module(2) && mutable != dispatch_module(2) && written != dispatch_module(2) && read2 != dispatch_module(2))
+    for (src, moved in [named, mutable, written, read2], [0, 1, 1, 0]) {
         var text = ""
         let issues = compiled_body("token.das", src, "uf`bison`red`3") $(body) {
             text = describe(body)
