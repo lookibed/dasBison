@@ -30,8 +30,9 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   (`quoted_char`, `is_name_start`, `is_name_char`), so a quoted character or a name reads the same
   in a right-hand side and in `%bison~` text. Emits no code.
 - `bison/bison_parser.das` - what a generated parser runs on: `ParserStatus`, `Parser` (the
-  dasFlex parser), `parser_open`, `text(lx, token)`, and the helpers the driver calls (`bison_grow`, `bison_terminal`,
-  `bison_expected`, `bison_default_text_at_read`, `bison_error_at`, `bison_lexer_failed`), the decoder of
+  dasFlex parser), `parser_open`, `text(lx, token)`, and the helpers the driver calls (`bison_grow`,
+  `bison_expected`, `bison_default_text_at_read`, `bison_error_at`, `bison_lexer_failed`), `bison_terminal`, the kind map's rule the
+  driver writes at its sites and the error hook's `bison_substitute` calls, the decoder of
   the packed tables a module's globals start from (`bison_int_table`), an action's
   `bison_refuse`, and the `on_error` hook's `BisonRefusal` and `BisonAnswer`. Builds no tables.
 - `bison/bison_walk.das` - the `typeinfo` macro `bison_field_drops`: the fields of a struct its
