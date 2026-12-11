@@ -30,6 +30,13 @@ position of a reduced symbol is its right-hand side's first, already in the slot
 so a reduce of one symbol or more writes no position at all
 (`ARCHITECTURE_ERRORS.md#stack-positions`).
 
+Every int the driver reads from a table or a stack into a local - the default reduce, the cell's
+action, the rule's length, the goto state - is spelled `int(...)`. A local initialized from an
+element, which is a reference, simulates as a copy through the element's address
+(`CopyRefValueLocAny` over `ArrayAt...`); inference drops the same-type cast and leaves a value, which
+simulates as a typed set over the fused value read (`SetLocAny_TT<int>` over `ArrayAtR2V...`).
+`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy.
+
 ## Values and tokens in their symbol's slot {#value-slots}
 
 The value of the symbol in slot `k` of the state stack lives in slot `k` of its class's value stack

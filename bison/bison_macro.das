@@ -1595,17 +1595,17 @@ def private make_reduce_step(spec : BisonSpec; t : LalrTables; var retag : array
 }
 
 //! the goto after a reduce to the left-hand side of `bison`prod`: the state in the slot of the
-//! right-hand side's first, the stack's top just above it
+//! right-hand side's first and in the top state's local, the stack's top just above it
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private make_goto(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> {
     let tab_goto = table_ref("goto")
     let tab_lhs = table_ref("lhs")
     var reads <- tick(spec, BisonCount.goto_reads)
     var writes <- tick(spec, BisonCount.state_writes)
-    var write <- slot_write(spec, "bison`states", qmacro(bison`depth), qmacro(bison`to), false)
+    var write <- slot_write(spec, "bison`states", qmacro(bison`depth), qmacro(bison`top), false)
     return <- qmacro_block_to_array() {
         $b(reads)
-        let bison`to = $i(tab_goto)[bison`states[bison`depth - 1] * $v(t.nrules) + $i(tab_lhs)[bison`prod]]
+        bison`top = int($i(tab_goto)[bison`states[bison`depth - 1] * $v(t.nrules) + $i(tab_lhs)[bison`prod]])
         $b(writes)
         $b(write)
         bison`sp = bison`depth + 1
@@ -1957,11 +1957,11 @@ def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
     }
 }
 
-//! the loop head after the top state and its default reduce are read: with no token held in a
-//! defaulted state below the bound its reduce (`lr_no_read_action`'s rule), else `read` and the
-//! cell's action or the default reduce (`lr_action`'s rule) - for a kind the grammar does not know,
-//! which has no cell, the default reduce; the `%nonassoc` error cells are looked up only in a grammar
-//! that has one
+//! the loop head on the top state's local: with no token held in a defaulted state below the bound
+//! its default reduce (`lr_no_read_action`'s rule), else `read` and the cell's action or, at an empty
+//! cell, the default reduce (`lr_action`'s rule) - for a kind the grammar does not know, which has no
+//! cell, the default reduce; the default reduce is read only on those three paths; the `%nonassoc`
+//! error cells are looked up only in a grammar that has one
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
     let tab_action = table_ref("action")
@@ -1969,29 +1969,44 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
     let tab_no_default = table_ref("no_default")
     var counted <- tick_defaulted(spec)
     var cells <- tick(spec, BisonCount.action_reads)
-    var may_default = qmacro(bison`act == 0 && bison`def >= 0)
+    var may_default = qmacro(bison`def >= 0)
     if (!empty(t.no_default)) {
         may_default = qmacro($e(may_default) && !($i(tab_no_default) |> builtin::key_exists(bison`cell)))
     }
+    let tab_defred = table_ref("defred")
+    var on_defaulted <- tick(spec, BisonCount.defred_reads)
+    var on_empty <- tick(spec, BisonCount.defred_reads)
+    var on_unknown <- tick(spec, BisonCount.defred_reads)
     return <- qmacro_block_to_array() {
         $b(counted)
         if (bison`term == -1 && $i(tab_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
+            $b(on_defaulted)
+            let bison`def = int($i(tab_defred)[bison`top])
             bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
         } else {
             $b(read)
             if (bison`term >= 0) {
                 $b(cells)
                 let bison`cell = bison`top * $v(t.nterms) + bison`term
-                bison`act = $i(tab_action)[bison`cell]
-                if ($e(may_default)) {
+                bison`act = int($i(tab_action)[bison`cell])
+                if (bison`act == 0) {
+                    $b(on_empty)
+                    let bison`def = int($i(tab_defred)[bison`top])
+                    if ($e(may_default)) {
+                        bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+                    }
+                }
+            } else {
+                $b(on_unknown)
+                let bison`def = int($i(tab_defred)[bison`top])
+                if (bison`def >= 0) {
                     bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
                 }
-            } elif (bison`def >= 0) {
-                bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
             }
         }
     }
 }
+
 
 //! with `counters = true`, the counts the driver loop makes itself; all empty otherwise
 struct private LoopTicks {
@@ -2005,7 +2020,6 @@ struct private LoopTicks {
 
 def private make_loop_ticks(spec : BisonSpec) : LoopTicks {
     var turn <- tick(spec, BisonCount.turns)
-    turn |> push_from <| tick(spec, BisonCount.defred_reads)
     var shift <- tick(spec, BisonCount.shifts)
     shift |> push_from <| tick(spec, BisonCount.token_writes)
     return <- LoopTicks(turn <- turn,
@@ -2018,11 +2032,12 @@ def private make_loop_ticks(spec : BisonSpec) : LoopTicks {
 def private make_shift(spec : BisonSpec; var at : array<ExpressionPtr>; var subst : array<ExpressionPtr>;
                        var c : LoopTicks) : array<ExpressionPtr> {
     let p = spec.param
-    var state <- slot_write(spec, "bison`states", qmacro(bison`sp), qmacro(bison`act - 1), false)
+    var state <- slot_write(spec, "bison`states", qmacro(bison`sp), qmacro(bison`top), false)
     var token <- slot_write(spec, "bison`toks", qmacro(bison`sp), qmacro($i(p).lexer.tok), false)
     return <- qmacro_block_to_array() {
         $b(c.shift)
         $b(c.state_write)
+        bison`top = bison`act - 1
         $b(state)
         $b(token)
         $b(at)
@@ -2054,7 +2069,6 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let tab_kind_terms = table_ref("kind_terms")
     let tab_names = table_ref("names")
     let tab_len = table_ref("len")
-    let tab_defred = table_ref("defred")
     let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec)
     var positions <- make_positions(spec)
@@ -2086,11 +2100,10 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`subbed = false
         var bison`orig = -1
         var bison`orig_kind = 0
+        var bison`top = 0
         $b(resume)
         while (true) {
             $b(c.turn)
-            let bison`top = bison`states[bison`sp - 1]
-            let bison`def = $i(tab_defred)[bison`top]
             var bison`act = 0
             $b(look)
             if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
@@ -2108,7 +2121,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             $b(c.reduce)
             bison`reduces++
             let bison`prod = -1 - bison`act
-            let bison`n = $i(tab_len)[bison`prod]
+            let bison`n = int($i(tab_len)[bison`prod])
             let bison`depth = bison`sp - bison`n
             $b(keep)
             $b(reduce)

@@ -4701,7 +4701,7 @@ def test_operation_counts(t : T?) {
     let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
     t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
     let sum <- {
-        "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "turns" => 4672l, "defred_reads" => 2002l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
         "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
         "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
@@ -4712,7 +4712,7 @@ def test_operation_counts(t : T?) {
     }
     let bad <- al_counts("1 + + 2")
     let refused <- {
-        "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "turns" => 6l, "defred_reads" => 3l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
         "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
         "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
@@ -4817,6 +4817,62 @@ def test_stacks_read_off_context(t : T?) {
     }
     t |> success(count(driver.text, "bison`s.bison`states[") > 0, driver.text)
     t |> success(count(reduce.text, "bison`s.bison`v`") > 0, reduce.text)
+}
+
+//! the int locals of the expressions it visits bound from an element read: as a copy of the element,
+//! a reference read (`copies`), or as a value read (`values`), each with its text
+class private BoundReads : AstVisitor {
+    copies : array<string>
+    values : array<string>
+    def bound(name : string; init : Expression?) : void {
+        return if (!(init is ExprAt) || init._type == null || init._type.baseType != Type.tInt)
+        if (init._type.flags.ref) {
+            copies |> push("{name} = {describe(init)}")
+        } else {
+            values |> push("{name} = {describe(init)}")
+        }
+    }
+    def override preVisitExprLetVariableInit(expr : ExprLet?; arg : VariablePtr; init : ExpressionPtr) : void {
+        bound(string(arg.name), init)
+    }
+    def override preVisitExprCopy(expr : ExprCopy?) : void {
+        if (expr.left is ExprVar) {
+            bound(describe(expr.left), expr.right)
+        }
+    }
+}
+
+//! the element reads the function `func` of `dispatch_module(3)` binds to int locals, by form; the
+//! accept's `bison`root`, once a parse, takes the root's value of whatever type it has
+def private bound_reads(func : string) : tuple<copies : array<string>; values : array<string>; text : string; issues : string> {
+    var copies, values : array<string>
+    var text = ""
+    let issues = compiled_body("bound.das", dispatch_module(3), func) $(body) {
+        text = describe(body)
+        var walker = new BoundReads()
+        make_visitor(*walker) $(adapter) {
+            body |> visit(adapter)
+        }
+        copies |> push_from(walker.copies)
+        values |> push_from(walker.values)
+        unsafe {
+            delete walker
+        }
+    }
+    return (copies <- copies, values <- values, text = text, issues = issues)
+}
+
+[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it")]
+def test_driver_reads_elements_as_values(t : T?) {
+    let got = bound_reads("uf`bison`drive")
+    t |> equal(got.issues, "")
+    var inscope per_turn <- [for (c in got.copies); c; where !starts_with(c, "bison`root = ")]
+    t |> equal(per_turn, default<array<string>>, "{got.copies}")
+    for (name in ["bison`def", "bison`act", "bison`n", "bison`top"]) {
+        t |> success(!empty([for (v in got.values); v; where starts_with(v, "{name} = ")]), "{name} read as a value: {got.values}")
+    }
+    t |> equal(count(got.text, "bison`states[bison`sp - 1]"), 0, got.text)
+    t |> equal(count(got.text, "let bison`def"), 3, got.text)
 }
 
 [test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
