@@ -1311,7 +1311,7 @@ class private FieldReads : AstVisitor {
         return expr
     }
     def override preVisitExprVar(expr : ExprVar?) : void {
-        return if (string(expr.name) != name)
+        return if (expr.name != name)
         ok = ok && field_read(path)
     }
 }
