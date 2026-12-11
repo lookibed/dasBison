@@ -103,6 +103,47 @@ def private slot_write(spec : BisonSpec; stack : string; index : ExpressionPtr; 
     return <- [gate, write]
 }
 
+//! the stacks a shift writes in slot `sp`: the state and token stacks, with positions the position stack
+def private shift_stacks(spec : BisonSpec) : array<string> => <- spec.positions ? ["bison`states", "bison`toks", "bison`at"] : ["bison`states", "bison`toks"]
+
+//! `bison`room` set to the shortest length of the shift's stacks
+def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
+    var sets : array<ExpressionPtr>
+    for (i, stack in count(), shift_stacks(spec)) {
+        var len = call_node("$::length", [var_node(stack, at)], at)
+        if (i == 0) {
+            sets |> push <| new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
+        } else {
+            var less = new ExprOp2(at = at, op := "<", left = clone_expression(len), right = var_node("bison`room", at))
+            var set = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = len)
+            sets |> push <| new ExprIfThenElse(at = at, cond = less, if_true = set)
+        }
+    }
+    return <- sets
+}
+
+//! the one guard of the writes in slot `index` of the shift's stacks: `bison`room`, the shortest of
+//! their lengths, a local; past it, the cold path grows each stack the slot is past and sets the room again
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
+def private room_gate(spec : BisonSpec; index : ExpressionPtr) : ExpressionPtr {
+    let at = index.at
+    var grow = new ExprBlock(at = at)
+    for (stack in shift_stacks(spec)) {
+        var gate <- slot_write(spec, stack, index, new ExprConstInt(at = at, value = 0), false)
+        grow.list |> push(gate[0])
+    }
+    grow.list |> append_all <| room_set(spec, at)
+    var past = new ExprOp2(at = at, op := ">=", left = clone_expression(index), right = var_node("bison`room", at))
+    return new ExprIfThenElse(at = at, cond = past, if_true = grow)
+}
+
+//! the write of `value` into slot `index` of `stack` with no guard: a slot `room_gate` holds
+def private slot_store(stack : string; index : ExpressionPtr; var value : ExpressionPtr) : ExpressionPtr {
+    let at = value.at
+    var target = new ExprAt(at = at, subexpr = var_node(stack, at), index = clone_expression(index))
+    return new ExprCopy(at = at, op := "=", left = target, right = value)
+}
+
 //! a read of the variable `name`, as one node
 def private var_node(name : string; at : LineInfo) : ExpressionPtr => new ExprVar(at = at, name := name)
 
@@ -1582,6 +1623,7 @@ def private make_reduce_call(spec : BisonSpec; t : LalrTables) : array<Expressio
 def private make_reduce_step(spec : BisonSpec; t : LalrTables; var retag : array<ExpressionPtr>) : array<ExpressionPtr> {
     let tab_acts = table_ref("acts")
     var dispatch <- make_reduce_call(spec, t)
+    dispatch |> push <| room_gate(spec, qmacro(bison`depth))
     dispatch |> push_from <| make_reduce_at(spec, t.eof)
     dispatch |> push_from <| make_goto(spec, t)
     if (!empty(retag)) {
@@ -1602,12 +1644,12 @@ def private make_goto(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> {
     let tab_lhs = table_ref("lhs")
     var reads <- tick(spec, BisonCount.goto_reads)
     var writes <- tick(spec, BisonCount.state_writes)
-    var write <- slot_write(spec, "bison`states", qmacro(bison`depth), qmacro(bison`top), false)
+    var write = slot_store("bison`states", qmacro(bison`depth), qmacro(bison`top))
     return <- qmacro_block_to_array() {
         $b(reads)
         bison`top = int($i(tab_goto)[bison`states[bison`depth - 1] * $v(t.nrules) + $i(tab_lhs)[bison`prod]])
         $b(writes)
-        $b(write)
+        $e(write)
         bison`sp = bison`depth + 1
     }
 }
@@ -1620,11 +1662,11 @@ def private make_reduce_at(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (!spec.positions)
     let p = spec.param
-    var write <- slot_write(spec, "bison`at", qmacro(bison`depth), qmacro(bison`pos), false)
+    var write = slot_store("bison`at", qmacro(bison`depth), qmacro(bison`pos))
     return <- qmacro_block_to_array() {
         if (bison`n == 0) {
             let bison`pos = bison_parser::bison_rhs_at(bison`at, bison`depth, 0, 0, $i(p), bison`term != -1 && bison`term != $v(eof))
-            $b(write)
+            $e(write)
         }
     }
 }
@@ -1840,7 +1882,7 @@ def private make_positions(spec : BisonSpec) : PositionCode {
     var shift <- qmacro_block_to_array() {
         let bison`pos = bison_parser::BisonPos(line = $i(p).lexer.tok.line, col = $i(p).lexer.tok.col, file = $i(p).lexer.file)
     }
-    shift |> push_from <| slot_write(spec, "bison`at", qmacro(bison`sp), qmacro(bison`pos), false)
+    shift |> push <| slot_store("bison`at", qmacro(bison`sp), qmacro(bison`pos))
     return <- PositionCode(init <- init, shift <- shift, keep <- make_keep_at(spec))
 }
 
@@ -2032,14 +2074,16 @@ def private make_loop_ticks(spec : BisonSpec) : LoopTicks {
 def private make_shift(spec : BisonSpec; var at : array<ExpressionPtr>; var subst : array<ExpressionPtr>;
                        var c : LoopTicks) : array<ExpressionPtr> {
     let p = spec.param
-    var state <- slot_write(spec, "bison`states", qmacro(bison`sp), qmacro(bison`top), false)
-    var token <- slot_write(spec, "bison`toks", qmacro(bison`sp), qmacro($i(p).lexer.tok), false)
+    var room = room_gate(spec, qmacro(bison`sp))
+    var state = slot_store("bison`states", qmacro(bison`sp), qmacro(bison`top))
+    var token = slot_store("bison`toks", qmacro(bison`sp), qmacro($i(p).lexer.tok))
     return <- qmacro_block_to_array() {
         $b(c.shift)
         $b(c.state_write)
         bison`top = bison`act - 1
-        $b(state)
-        $b(token)
+        $e(room)
+        $e(state)
+        $e(token)
         $b(at)
         bison`sp++
         bison`term = -1
@@ -2089,6 +2133,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var shift <- make_shift(spec, positions.shift, subst.shift, c)
     var accept <- make_accept(spec, root_stack, subst.accept)
     var start <- slot_write(spec, "bison`states", qmacro(0), qmacro(0), false)
+    var room <- room_set(spec, at)
     var run <- qmacro_block_to_array() {
         $b(start)
         var bison`sp = 1
@@ -2101,6 +2146,8 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`orig = -1
         var bison`orig_kind = 0
         var bison`top = 0
+        var bison`room = 0
+        $b(room)
         $b(resume)
         while (true) {
             $b(c.turn)

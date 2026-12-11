@@ -18,7 +18,11 @@ the read-time top steps once per state it keeps. A write is a store; a slot past
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The helpers the driver calls only when a parse fails - the default error,
+same context grows none. The stacks a shift writes - states, tokens, positions - share one guard: the
+local `room`, the shortest of their lengths, against which a shift tests `sp` and a reduce `depth`, one
+compare of two locals; `sp <= room` holds after every shift and reduce, so a reduce of one symbol or more
+never takes the guard, and its cold path grows each stack the slot is past and sets `room` again
+(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`). The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a

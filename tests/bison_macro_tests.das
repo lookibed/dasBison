@@ -4875,6 +4875,56 @@ def test_driver_reads_elements_as_values(t : T?) {
     t |> equal(count(got.text, "let bison`def"), 3, got.text)
 }
 
+//! the `length` guards of the expressions it visits outside a room gate (`bison`room`, the shift's
+//! stacks' one guard), and the room gates
+class private GrowGuards : AstVisitor {
+    room : int
+    rooms : int
+    bare : array<string>
+    def override preVisitExprIfThenElse(expr : ExprIfThenElse?) : void {
+        let cond = describe(expr.cond)
+        if (find(cond, ">= bison`room") >= 0) {
+            rooms++
+            room++
+        } elif (room == 0 && find(cond, "length(") >= 0 && find(cond, "< bison`room") < 0) {
+            bare |> push(cond)
+        }
+    }
+    def override visitExprIfThenElse(var expr : ExprIfThenElse?) : ExpressionPtr {
+        if (find(describe(expr.cond), ">= bison`room") >= 0) {
+            room--
+        }
+        return expr
+    }
+}
+
+[test(description = "a shift and a reduce guard their slot writes in the state, token and position stacks by one compare of two locals, the slot against the shortest of the stacks' lengths: the drive tests a stack's length outside that guard only for the read-time states and positions it keeps")]
+def test_driver_one_guard_per_shift(t : T?) {
+    for (positions in [false, true]) {
+        var src = dispatch_module(3)
+        if (positions) {
+            src = replace(src, "[bison(tokens = Tok, lexer = lx)]\ndef uf", "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, positions = true, on_error = lg_hook)]\ndef uf")
+            t |> success(src != dispatch_module(3))
+        }
+        var inscope bare : array<string>
+        var rooms = 0
+        let issues = compiled_body("guards.das", src, "uf`bison`drive") $(body) {
+            var walker = new GrowGuards()
+            make_visitor(*walker) $(adapter) {
+                body |> visit(adapter)
+            }
+            bare |> push_from(walker.bare)
+            rooms = walker.rooms
+            unsafe {
+                delete walker
+            }
+        }
+        t |> equal(issues, "")
+        t |> equal(rooms, 2, "positions {positions}")
+        t |> success(!empty(bare) && empty([for (g in bare); g; where !starts_with(g, "(bison`nsaved >= ")]), "positions {positions}: {bare}")
+    }
+}
+
 [test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
 def test_reduce_loads_named_values(t : T?) {
     let unnamed = walk_driver(2, "uf`bison`red`3")
@@ -4966,6 +5016,50 @@ def test_stacks_grow_mid_parse(t : T?) {
     al_open(p, "(((1 + 2) * 3) + @) * 2")
     p.nested = "((7))"
     t |> equal(gr_calc(p), 32)
+}
+
+var private gz_inner : AlParser
+
+//! `src` parsed by `gz_calc` on a kept parser, from inside an action of a running `gz_calc` parse
+def gz_nested(src : string) : int {
+    al_open(gz_inner, src)
+    return gz_calc(gz_inner)
+}
+
+//! `?` read as `+` after an action
+def gz_kind(p : AlParser) : int => p.lexer.tok.kind == '?' ? '+' : p.lexer.tok.kind
+
+//! a refused `#` taken as `+`
+[unused_argument(p, r, expected)]
+def gz_hook(p : AlParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer(kind = '+')
+
+// every stack reserved to one entry and the position stack kept: shifts, empty reduces after each
+// number, a nested parse from `@`, a reclassified `?` and a substituted `#` all grow the stacks
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 1, positions = true, reclassify = gz_kind, on_error = gz_hook)]
+def gz_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
+    rule("t", "'(' e ')'")
+    rule("t", "'@'") <| $() => gz_nested(p.nested)
+    rule("opt", "") <| $() => 0
+}
+
+[test(description = "the shift's stacks grow under one guard from one reserved entry: a parse 60 parentheses deep with empty reduces after every number, a nested parse from an action, a reclassified and a substituted token, and positions kept, grows its stacks many times and gives the value of the same sum written flat")]
+def test_stacks_grow_deep(t : T?) {
+    var p : AlParser
+    let body = "1 ? 2 # 3 + @ + 4"
+    al_open(p, repeat("(", 60) + body + repeat(")", 60))
+    p.nested = repeat("(", 30) + "5 + 6 ? 7" + repeat(")", 30)
+    let before = gz_calc_counts()
+    t |> equal(gz_calc(p), 28)
+    t |> success(!p.failed, p.err)
+    let after = gz_calc_counts()
+    t |> success(after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)] >= 15l, "{after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)]} grows")
+    al_open(p, "1 ? 2 # 3 + @ + 4")
+    p.nested = "5 + 6 ? 7"
+    t |> equal(gz_calc(p), 28)
+    t |> success(!p.failed, p.err)
 }
 
 [test(description = "every function the generated code calls is public in bison_parser or bison_macro: a grammar using every annotation argument at once - an on_error hook, a refusing action, end_before, positions, reclassify, counters, counted, stack_reserve, state_items, a default-reduction mode - compiles in a module that requires bison_macro alone")]
