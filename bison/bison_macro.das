@@ -1671,17 +1671,37 @@ def private make_reduce_at(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     }
 }
 
+//! `bison`term` set to the terminal of the token kind `kind` through the kind map of `kinds` entries,
+//! -2 for a kind the grammar does not know - `bison_terminal`'s rule, written at the site with the map's
+//! length a constant
+def private terminal_set(tab_kind_terms : string; var kind : ExpressionPtr; kinds : int) : array<ExpressionPtr> {
+    return <- qmacro_block_to_array() {
+        let bison`kind_read = int($e(kind))
+        bison`term = uint(bison`kind_read) < $v(uint(kinds)) ? int($i(tab_kind_terms)[bison`kind_read]) : -2
+    }
+}
+
+//! the kind map's length: the largest token kind the grammar names, plus one
+def private kind_count(g : TextGrammar) : int {
+    var top = -1
+    for (k in g.term_kinds) {
+        top = max(top, k)
+    }
+    return top + 1
+}
+
 //! the driver's read with no lookahead held: the lexer's token through the kind map, its `false`
 //! as the end of input or its error, and the read-time stack marked, its kept states emptied
-def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; eof : int) : array<ExpressionPtr> {
+def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; kinds, eof : int) : array<ExpressionPtr> {
     let p = spec.param
     var release <- make_release()
     var calls <- tick(spec, BisonCount.lexer_calls)
+    var terminal <- terminal_set(tab_kind_terms, qmacro($i(p).lexer.tok.kind), kinds)
     return <- qmacro_block_to_array() {
         if (bison`term == -1) {
             $b(calls)
             if ($c(lexer)($i(p).lexer)) {
-                bison`term = bison_parser::bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
+                $b(terminal)
             } elif ($i(p).lexer.failed) {
                 bison_parser::bison_lexer_failed($i(p))
                 $b(release)
@@ -1698,15 +1718,16 @@ def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; eof : in
 //! the `reclassify` hook's call after an action: with a token held, the hook's kind becomes the
 //! token's and its terminal, and a changed kind counts as a read; empty when there is no hook
 [arch(at="../ARCHITECTURE_MACRO.md#reclassify-hook")]
-def private make_retag(p, hook, tab_kind_terms : string; eof : int) : array<ExpressionPtr> {
+def private make_retag(p, hook, tab_kind_terms : string; kinds, eof : int) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
     return <- none if (empty(hook))
+    var terminal <- terminal_set(tab_kind_terms, qmacro(bison`kind), kinds)
     return <- qmacro_block_to_array() {
         if (bison`term != -1 && bison`term != $v(eof)) {
             let bison`kind = $c(hook)($i(p))
             if (bison`kind != $i(p).lexer.tok.kind) {
                 $i(p).lexer.tok.kind = bison`kind
-                bison`term = bison_parser::bison_terminal($i(tab_kind_terms), bison`kind)
+                $b(terminal)
                 bison`low = bison`sp
                 bison`nsaved = 0
             }
@@ -1939,12 +1960,13 @@ def private make_substitution(spec : BisonSpec) : SubstitutionCode {
 //! a parse's start on a parser whose last parse left the lexer's token pending: that token is held,
 //! as if just read
 [arch(at="../ARCHITECTURE_ERRORS.md#error-hook")]
-def private make_resume(spec : BisonSpec; tab_kind_terms : string) : array<ExpressionPtr> {
+def private make_resume(spec : BisonSpec; tab_kind_terms : string; kinds : int) : array<ExpressionPtr> {
     let p = spec.param
+    var terminal <- terminal_set(tab_kind_terms, qmacro($i(p).lexer.tok.kind), kinds)
     return <- qmacro_block_to_array() {
         if ($i(p).pending) {
             $i(p).pending = false
-            bison`term = bison_parser::bison_terminal($i(tab_kind_terms), $i(p).lexer.tok.kind)
+            $b(terminal)
             bison`low = bison`sp
         }
     }
@@ -2116,10 +2138,11 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec)
     var positions <- make_positions(spec)
-    var retag <- make_retag(p, spec.reclassify, tab_kind_terms, t.eof)
+    let kinds = kind_count(g)
+    var retag <- make_retag(p, spec.reclassify, tab_kind_terms, kinds, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)
     var rtype <- clone_type(result_type)
-    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, t.eof))
+    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof))
     var keep <- make_keep(spec, positions.keep)
     var refused <- make_refused(spec, t, tab_names, tab_kind_terms)
     var end_refuse <- tick(spec, BisonCount.refusals)
@@ -2128,7 +2151,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`none : $t(rtype)
     }
     var subst <- make_substitution(spec)
-    var resume <- make_resume(spec, tab_kind_terms)
+    var resume <- make_resume(spec, tab_kind_terms, kinds)
     var c <- make_loop_ticks(spec)
     var shift <- make_shift(spec, positions.shift, subst.shift, c)
     var accept <- make_accept(spec, root_stack, subst.accept)

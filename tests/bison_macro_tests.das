@@ -4925,6 +4925,23 @@ def test_driver_one_guard_per_shift(t : T?) {
     }
 }
 
+[test(description = "the driver maps a token kind to its terminal at the site, with the kind map's length a constant: neither the drive nor its counted twin, with a reclassify hook and an on_error hook, calls bison_terminal or reads the kind map's length")]
+def test_driver_terminal_inline(t : T?) {
+    let full = replace(dispatch_module(3), "[bison(tokens = Tok, lexer = lx)]\ndef uf",
+                       "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, counted = \"uf_counted\", reclassify = lg_kind, on_error = lg_hook)]\ndef uf")
+    t |> success(find(full, "lg_hook") >= 0)
+    for (func in ["uf`bison`drive", "uf_counted`bison`drive"]) {
+        var text = ""
+        let issues = compiled_body("terminal.das", full, func) $(body) {
+            text = describe(body)
+        }
+        t |> equal(issues, "")
+        t |> success(find(text, "kind_read") >= 0, "{func}: the kind read at the site")
+        t |> equal(count(text, "bison_terminal"), 0, text)
+        t |> equal(count(text, "length(bison`tab`kind_terms)"), 0, text)
+    }
+}
+
 [test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
 def test_reduce_loads_named_values(t : T?) {
     let unnamed = walk_driver(2, "uf`bison`red`3")
