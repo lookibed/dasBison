@@ -34,6 +34,10 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   `bison_expected`, `bison_default_text_at_read`, `bison_error_at`, `bison_lexer_failed`), the decoder of
   the packed tables a module's globals start from (`bison_int_table`), an action's
   `bison_refuse`, and the `on_error` hook's `BisonRefusal` and `BisonAnswer`. Builds no tables.
+- `bison/bison_walk.das` - the `typeinfo` macro `bison_field_drops`: the fields of a struct its
+  generated finalizer deletes, as the drops `bison_drop_value` makes when it walks a struct
+  (`ARCHITECTURE_STACKS.md#value-drops`). `bison_parser` requires it publicly; it requires no module of
+  the package.
 - `bison/bison_macro.das` - the `[bison]` function annotation: reads the body's calls, builds and
   resolves the tables, packs the int tables (`bison_pack_ints`), and emits the globals, the action
   functions and the driver. Holds no runtime code the generated parser calls. Its design, and the reader's: `ARCHITECTURE_MACRO.md`;
