@@ -1339,8 +1339,20 @@ def private copies_out(path : array<Expression?>) : bool {
     for (e in path) {
         return false if (e is ExprMakeBlock || e is ExprMakeGenerator || e is ExprUnsafe)
     }
-    let field = path[n - 2]
-    let up = path[n - 3]
+    return copy_parent(path[n - 3], path[n - 2])
+}
+
+//! whether the variable of `up` that `field` initializes is a copy: not a reference, not moved, not cloned
+def private let_copies(up : ExprLet?; field : Expression?) : bool {
+    for (v in up.variables) {
+        continue if (v.init != field)
+        return v._type != null && !v._type.flags.ref && !v.flags.init_via_move && !v.flags.init_via_clone
+    }
+    return false
+}
+
+//! whether `up`, the parent of the field read `field`, can only copy the field's value out (`copies_out`)
+def private copy_parent(up, field : Expression?) : bool {
     if (up is ExprOp2) {
         return key_exists(VALUE_OPS, string((up as ExprOp2).op))
     } elif (up is ExprOp1) {
@@ -1350,11 +1362,7 @@ def private copies_out(path : array<Expression?>) : bool {
     } elif (up is ExprCopy) {
         return (up as ExprCopy).right == field
     } elif (up is ExprLet) {
-        for (v in (up as ExprLet).variables) {
-            continue if (v.init != field)
-            return v._type != null && !v._type.flags.ref && !v.flags.init_via_move && !v.flags.init_via_clone
-        }
-        return false
+        return let_copies(up as ExprLet, field)
     } elif (up is ExprAt) {
         return (up as ExprAt).index == field
     } elif (up is ExprIfThenElse) {
@@ -1400,6 +1408,16 @@ def private read_in_place(spec : BisonSpec; vals : BisonValues; prod : Productio
     return false if (decl.flags.ref)
     return !may_finalize(decl) if (sym_is_rule(prod.rhs[j]))
     return decl.flags.constant && rl.field_reads[k]
+}
+
+//! per action argument of every rule, whether it is a token passed in its slot (`read_in_place`), which
+//! `add_action_fn` makes a const parameter
+def private mark_tokens_in_place(var spec : BisonSpec; g : TextGrammar; vals : BisonValues) {
+    for (i in range(length(spec.rules))) {
+        continue if (spec.rules[i].action == null)
+        let prod & = unsafe(g.builder.prods[i])
+        spec.rules[i].token_in_place <- [for (j in vals.values[i]); !sym_is_rule(prod.rhs[j]) && read_in_place(spec, vals, prod, i, j)]
+    }
 }
 
 //! the stack right-hand-side position `j` of `prod` lives in: its rule's value stack or the token stack
@@ -2813,11 +2831,7 @@ class BisonMacro : AstFunctionAnnotation {
             return false
         }
         return false if (!add_tables(spec, g, res.tables, func.at, errors))
-        for (i in range(length(spec.rules))) {
-            continue if (spec.rules[i].action == null)
-            let prod & = unsafe(g.builder.prods[i])
-            spec.rules[i].token_in_place <- [for (j in vals.values[i]); !sym_is_rule(prod.rhs[j]) && read_in_place(spec, vals, prod, i, j)]
-        }
+        mark_tokens_in_place(spec, g, vals)
         for (i, r in count(), spec.rules) {
             continue if (r.action == null)
             return false if (!add_action(spec, i, func.arguments[0]._type, errors))
