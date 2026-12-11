@@ -49,7 +49,11 @@ action, the rule's length, the goto state - is spelled `int(...)`. A local initi
 element, which is a reference, simulates as a copy through the element's address
 (`CopyRefValueLocAny` over `ArrayAt...`); inference drops the same-type cast and leaves a value, which
 simulates as a typed set over the fused value read (`SetLocAny_TT<int>` over `ArrayAtR2V...`).
-`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy.
+`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy of an int. The
+reduce table's entry, a function value, keeps the copy form: a value read of it (an `ExprRef2Value`
+around the element, which inference keeps) simulates as a typed set over an unfused value read with its
+array and index as child nodes (`Set_TT<Func>` over `ArrayAtR2V_TT<Func>`), five nodes against the copy's two
+(`CopyRefValueLocAny` over the fused `ArrayAtArgLoc`).
 
 ## Values and tokens in their symbol's slot {#value-slots}
 
