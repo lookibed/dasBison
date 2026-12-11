@@ -18,21 +18,36 @@ the read-time top steps once per state it keeps. A write is a store; a slot past
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The stacks a shift writes - states, tokens, positions - share one guard: the
-local `room`, the shortest of their lengths - of all three with positions, of the state and token stacks
-without - set at every parse's start and after every grow; a panic between two grows of one cold path
-leaves the stacks unequal on a context a later parse reuses, so no stack's term is left out
-(`test_room_after_cut_grow`). A shift tests `sp` against it and a reduce `depth`, one compare of two locals; `sp <= room` holds after every
-shift and reduce, so a reduce of one symbol or more never takes the guard. Its cold path grows every
-shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
-stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
-by a few from per-write guards - and sets `room` again; it is entered once per growth event
-(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). A reduce
-function's value write in slot `depth` of its rule's stack is guarded by that stack's own `length()`
-unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an indexed read
-that slot's existence makes good - so that write is a drop and a move with no test
-(`test_reduce_write_guard_only_unread`); the value stacks stay outside `room`, which would grow every
-value stack to the parse's depth and have a nested parse's fresh context finalize each default slot. The helpers the driver calls only when a parse fails - the default error,
+same context grows none. The stacks a shift writes - states, tokens, positions - and every value stack
+whose values are of a type the driver never finalizes (a basic value, a string, a pointer, a function
+value - the `may_finalize` answer the in-place arguments of `#value-slots` use; `room_stacks`) share one
+guard: the local `room`, the shortest of their lengths, set at every parse's start and after every grow.
+The macro decides membership once per stack, before inference, from a type the type gate holds the
+stack's values to (`gated_type`): a result an action of the stack's rule declares, else an argument an
+action declares for a value of that rule - a grammar whose types disagree does not compile, so the
+declaration is the stack's type. A stack with neither, or whose type is a reference, a struct, a tuple, a
+variant or a container, stays out, since whether the driver finalizes such a type is known only after
+inference. A shift tests
+`sp` against `room` and a reduce `depth` before it calls the reduce function, one compare of two locals;
+`sp <= room` holds after every shift and reduce, so a reduce of one symbol or more never takes the guard,
+and an empty one has its slot `depth == sp` grown before its value is written. Past the room both call
+one cold function per driver (`room_grow_name`), which grows every room stack the slot is past - a
+reduce's the token stack and the room's value stacks of other classes too, which that reduce does not
+write, so a stack can grow at an earlier slot than its own write would ask and the grow count of a parse
+differs from per-write guards - and answers the shortest length again, each stack's term in it: a panic
+between two grows leaves the stacks unequal on a context a later parse reuses, so no term is left out
+(`test_room_after_cut_grow`); a parse's start calls it at slot -1, which grows nothing. The room's terms
+are emitted once per driver, not at every gate, so a grammar's compile does not grow with the gates. The
+cold function is entered once per growth event (`test_driver_one_guard_per_shift`,
+`test_stacks_grow_deep`, `test_room_reset_after_grow`). A reduce function's value write in slot `depth`
+of a stack in the room is a drop and a move with no test (`test_value_stacks_in_room`). Such a stack grows
+with the shift's stacks to the parse's depth, so its slots above those its class's reduces wrote hold
+defaults: its length counts slots, not values held, as for every stack (`test_refusal_writes_no_value`). An action that releases its own
+context and starts a parse on it - the misuse of `#value-slots` - only grows the running context's
+stacks, so `room` stays at most their lengths. A value stack outside the room keeps a guard by its own
+`length()` unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an
+indexed read that slot's existence makes good - so that write is a drop and a move with no test
+(`test_reduce_write_guard_only_unread`). The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
