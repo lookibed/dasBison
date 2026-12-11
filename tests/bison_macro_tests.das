@@ -4513,7 +4513,18 @@ def test_unit_reduce_has_no_function(t : T?) {
     t |> equal(unit.text, "")
     let sum = walk_driver(2, "uf`bison`red`1")
     t |> equal(sum.issues, "")
-    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth") >= 0 && find(sum.text, "bison_grow") >= 0, sum.text)
+    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth] <- bison`r") >= 0, sum.text)
+}
+
+[test(description = "a reduce function guards its value write by the stack's length only when it moved no value out of that stack: e: e '+' t and t: '(' e ')' read a slot of the stack they write, at the reduce's depth or above, and write with no guard; top: e and t: NUM read none of it and keep the guard")]
+def test_reduce_write_guard_only_unread(t : T?) {
+    for (fn, guards in ["uf`bison`red`1", "uf`bison`red`4", "uf`bison`red`0", "uf`bison`red`3"], [0, 0, 1, 1]) {
+        let got = walk_driver(2, fn)
+        t |> equal(got.issues, "")
+        t |> equal(count(got.text, "bison_grow"), guards, "{fn}: {got.text}")
+        t |> equal(count(got.text, "length("), guards, "{fn}: {got.text}")
+        t |> equal(count(got.text, "bison`depth] <- bison`r"), 1, "{fn}: {got.text}")
+    }
 }
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
@@ -4790,7 +4801,7 @@ def test_driver_hot_path_lint(t : T?) {
 def test_stacks_in_place(t : T?) {
     let driver = walk_driver(2, "uf`bison`drive")
     t |> equal(driver.issues, "")
-    let reduce = walk_driver(2, "uf`bison`red`1")
+    let reduce = walk_driver(2, "uf`bison`red`3")
     t |> equal(reduce.issues, "")
     for (text in [driver.text, reduce.text]) {
         for (op in ["push", "pop", "emplace", "clear", "resize", "bison_pop"]) {

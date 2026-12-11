@@ -27,7 +27,12 @@ shift and reduce, so a reduce of one symbol or more never takes the guard. Its c
 shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
 stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
 by a few from per-write guards - and sets `room` again; it is entered once per growth event
-(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). The helpers the driver calls only when a parse fails - the default error,
+(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). A reduce
+function's value write in slot `depth` of its rule's stack is guarded by that stack's own `length()`
+unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an indexed read
+that slot's existence makes good - so that write is a drop and a move with no test
+(`test_reduce_write_guard_only_unread`); the value stacks stay outside `room`, which would grow every
+value stack to the parse's depth and have a nested parse's fresh context finalize each default slot. The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
