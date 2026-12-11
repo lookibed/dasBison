@@ -1685,7 +1685,8 @@ def private terminal_set(tab_kind_terms : string; var kind : ExpressionPtr; kind
     }
 }
 
-//! the kind map's length: the largest token kind the grammar names, plus one
+//! the kind map's length: the largest token kind the grammar names, plus one - the length the map
+//! is built with and the constant the driver's terminal reads compare with
 def private kind_count(g : TextGrammar) : int {
     var top = -1
     for (k in g.term_kinds) {
@@ -2451,10 +2452,7 @@ def private enum_kind_count(by_name : table<string; int>) : int {
 def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : LineInfo;
                        var errors : das_string) : bool {
     let f = spec.func_name
-    var max_kind = -1
-    for (k in g.term_kinds) {
-        max_kind = max(max_kind, k)
-    }
+    let max_kind = kind_count(g) - 1
     if (max_kind < 0) {
         let msg = "[bison] the grammar names no token: a parser reads at least one named or quoted token"
         return fail_rule(msg, spec.rules[0].site, errors)
