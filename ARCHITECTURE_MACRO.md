@@ -139,11 +139,11 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack (`ARCHITECTURE_STACKS.md#stack-tops`). Each turn reads the top
-state and its `defred` once. With no lookahead held, in a `defaulted` state below the reduce bound,
+The function's body becomes one loop over one state stack (`ARCHITECTURE_STACKS.md#stack-tops`). The top state is a local
+a shift and the goto set; `defred` is read only on a path that takes the default reduce. With no lookahead held, in a `defaulted` state below the reduce bound,
 it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'s rule. Otherwise,
 with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
-terminal, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
+terminal, `bison_terminal`'s rule written at the site with the map's length a constant, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
 `lr_action`'s rule, the lookup emitted only for a grammar with a `%nonassoc` error cell
 (`test_no_nonassoc_lookup`); a kind the grammar does not know, terminal -2, has no cell and takes the

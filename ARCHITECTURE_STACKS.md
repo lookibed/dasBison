@@ -18,7 +18,16 @@ the read-time top steps once per state it keeps. A write is a store; a slot past
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The helpers the driver calls only when a parse fails - the default error,
+same context grows none. The stacks a shift writes - states, tokens, positions - share one guard: the
+local `room`, the shortest of their lengths - of all three with positions, of the state and token stacks
+without - set at every parse's start and after every grow; a panic between two grows of one cold path
+leaves the stacks unequal on a context a later parse reuses, so no stack's term is left out
+(`test_room_after_cut_grow`). A shift tests `sp` against it and a reduce `depth`, one compare of two locals; `sp <= room` holds after every
+shift and reduce, so a reduce of one symbol or more never takes the guard. Its cold path grows every
+shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
+stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
+by a few from per-write guards - and sets `room` again; it is entered once per growth event
+(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
@@ -29,6 +38,13 @@ reads slots and allocates nothing. The entries above a top are stale and never r
 position of a reduced symbol is its right-hand side's first, already in the slot the reduce keeps,
 so a reduce of one symbol or more writes no position at all
 (`ARCHITECTURE_ERRORS.md#stack-positions`).
+
+Every int the driver reads from a table or a stack into a local - the default reduce, the cell's
+action, the rule's length, the goto state - is spelled `int(...)`. A local initialized from an
+element, which is a reference, simulates as a copy through the element's address
+(`CopyRefValueLocAny` over `ArrayAt...`); inference drops the same-type cast and leaves a value, which
+simulates as a typed set over the fused value read (`SetLocAny_TT<int>` over `ArrayAtR2V...`).
+`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy.
 
 ## Values and tokens in their symbol's slot {#value-slots}
 
@@ -195,7 +211,7 @@ loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, r
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
 state writes, token writes and the token reads of actions, the values moved out for an action and
 value writes (a value moved out only to be finalized is no value read), read-time
-states kept, slot writes that grow a stack, refusals and accepts. The counts are exact and do not depend on the machine, so a test pins them
+states kept, slot writes that grow a stack, refusals and accepts, entries into the shared guard's cold path. The counts are exact and do not depend on the machine, so a test pins them
 (`test_operation_counts`) and a change that adds work per token turns it red. Without the argument
 every counting statement is absent - `tick` returns no statement - and the driver is the one the
 grammar has without the option. Counters are for counting, not for timing: a counted driver runs

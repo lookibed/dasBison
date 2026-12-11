@@ -48,7 +48,7 @@ def text(lx : FlexLexer; t : FlexToken) : string {
 //! indexed by `int(BisonCount.<name>)`; `total` is the counter count.
 enum BisonCount {
     turns                   //!< loop turns
-    defred_reads            //!< `defred[top]` reads, one per turn
+    defred_reads            //!< `defred[top]` reads: a turn in a defaulted state, at an empty cell or at an unknown kind
     defaulted_reads         //!< `defaulted[top]` reads, turns with no token held
     lexer_calls             //!< calls of the lexer
     action_reads            //!< ACTION cell reads
@@ -68,11 +68,12 @@ enum BisonCount {
     refusals                //!< refusals of the held token
     accepts
     ends_before             //!< with `end_before = true`, parses that accepted with the end of input standing for a held token; one that refuses after it counts a refusal only
+    room_resets             //!< entries into the shared guard's cold path of a shift or a reduce, each growing a stack
     total
 }
 
 //! The counters' array in a `[bison(counters = true)]` context, one entry per `BisonCount` but `total`.
-typedef BisonCounts = int64[21]
+typedef BisonCounts = int64[22]
 
 //! The finalization of slot `i` of `stack` for an action argument the action does not name: a
 //! value of a type that cannot be copied and whose `delete` frees only what it owns is moved out,

@@ -4701,7 +4701,7 @@ def test_operation_counts(t : T?) {
     let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
     t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
     let sum <- {
-        "turns" => 4672l, "defred_reads" => 4672l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "turns" => 4672l, "defred_reads" => 2002l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
         "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
         "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
@@ -4712,7 +4712,7 @@ def test_operation_counts(t : T?) {
     }
     let bad <- al_counts("1 + + 2")
     let refused <- {
-        "turns" => 6l, "defred_reads" => 6l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "turns" => 6l, "defred_reads" => 3l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
         "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
         "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
@@ -4819,6 +4819,129 @@ def test_stacks_read_off_context(t : T?) {
     t |> success(count(reduce.text, "bison`s.bison`v`") > 0, reduce.text)
 }
 
+//! the int locals of the expressions it visits bound from an element read: as a copy of the element,
+//! a reference read (`copies`), or as a value read (`values`), each with its text
+class private BoundReads : AstVisitor {
+    copies : array<string>
+    values : array<string>
+    def bound(name : string; init : Expression?) : void {
+        return if (!(init is ExprAt) || init._type == null || init._type.baseType != Type.tInt)
+        if (init._type.flags.ref) {
+            copies |> push("{name} = {describe(init)}")
+        } else {
+            values |> push("{name} = {describe(init)}")
+        }
+    }
+    def override preVisitExprLetVariableInit(expr : ExprLet?; arg : VariablePtr; init : ExpressionPtr) : void {
+        bound(string(arg.name), init)
+    }
+    def override preVisitExprCopy(expr : ExprCopy?) : void {
+        if (expr.left is ExprVar) {
+            bound(describe(expr.left), expr.right)
+        }
+    }
+}
+
+//! the element reads the function `func` of `dispatch_module(3)` binds to int locals, by form; the
+//! accept's `bison`root`, once a parse, takes the root's value of whatever type it has
+def private bound_reads(func : string) : tuple<copies : array<string>; values : array<string>; text : string; issues : string> {
+    var copies, values : array<string>
+    var text = ""
+    let issues = compiled_body("bound.das", dispatch_module(3), func) $(body) {
+        text = describe(body)
+        var walker = new BoundReads()
+        make_visitor(*walker) $(adapter) {
+            body |> visit(adapter)
+        }
+        copies |> push_from(walker.copies)
+        values |> push_from(walker.values)
+        unsafe {
+            delete walker
+        }
+    }
+    return (copies <- copies, values <- values, text = text, issues = issues)
+}
+
+[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it")]
+def test_driver_reads_elements_as_values(t : T?) {
+    let got = bound_reads("uf`bison`drive")
+    t |> equal(got.issues, "")
+    var inscope per_turn <- [for (c in got.copies); c; where !starts_with(c, "bison`root = ")]
+    t |> equal(per_turn, default<array<string>>, "{got.copies}")
+    for (name in ["bison`def", "bison`act", "bison`n", "bison`top"]) {
+        t |> success(!empty([for (v in got.values); v; where starts_with(v, "{name} = ")]), "{name} read as a value: {got.values}")
+    }
+    t |> equal(count(got.text, "bison`states[bison`sp - 1]"), 0, got.text)
+    t |> equal(count(got.text, "let bison`def"), 3, got.text)
+}
+
+//! the `length` guards of the expressions it visits outside a room gate (`bison`room`, the shift's
+//! stacks' one guard), and the room gates
+class private GrowGuards : AstVisitor {
+    room : int
+    rooms : int
+    bare : array<string>
+    def override preVisitExprIfThenElse(expr : ExprIfThenElse?) : void {
+        let cond = describe(expr.cond)
+        if (find(cond, ">= bison`room") >= 0) {
+            rooms++
+            room++
+        } elif (room == 0 && find(cond, "length(") >= 0 && find(cond, "< bison`room") < 0) {
+            bare |> push(cond)
+        }
+    }
+    def override visitExprIfThenElse(var expr : ExprIfThenElse?) : ExpressionPtr {
+        if (find(describe(expr.cond), ">= bison`room") >= 0) {
+            room--
+        }
+        return expr
+    }
+}
+
+[test(description = "a shift and a reduce guard their slot writes in the state, token and position stacks by one compare of two locals, the slot against the shortest of the stacks' lengths: the drive tests a stack's length outside that guard only for the read-time states and positions it keeps")]
+def test_driver_one_guard_per_shift(t : T?) {
+    for (positions in [false, true]) {
+        var src = dispatch_module(3)
+        if (positions) {
+            src = replace(src, "[bison(tokens = Tok, lexer = lx)]\ndef uf", "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, positions = true, on_error = lg_hook)]\ndef uf")
+            t |> success(src != dispatch_module(3))
+        }
+        var inscope bare : array<string>
+        var rooms = 0
+        let issues = compiled_body("guards.das", src, "uf`bison`drive") $(body) {
+            var walker = new GrowGuards()
+            make_visitor(*walker) $(adapter) {
+                body |> visit(adapter)
+            }
+            bare |> push_from(walker.bare)
+            rooms = walker.rooms
+            unsafe {
+                delete walker
+            }
+        }
+        t |> equal(issues, "")
+        t |> equal(rooms, 2, "positions {positions}")
+        t |> success(!empty(bare) && empty([for (g in bare); g; where !starts_with(g, "(bison`nsaved >= ")]), "positions {positions}: {bare}")
+    }
+}
+
+[test(description = "the driver maps a token kind to its terminal at the site, with the kind map's length a constant: neither the drive nor its counted twin, with a reclassify hook and an on_error hook, calls bison_terminal or reads the kind map's length")]
+def test_driver_terminal_inline(t : T?) {
+    let full = replace(dispatch_module(3), "[bison(tokens = Tok, lexer = lx)]\ndef uf",
+                       "{LOOP_TABLES_HOOKS}[bison(tokens = Tok, lexer = lx, counted = \"uf_counted\", reclassify = lg_kind, on_error = lg_hook)]\ndef uf")
+    t |> success(find(full, "lg_hook") >= 0)
+    for (func in ["uf`bison`drive", "uf_counted`bison`drive"]) {
+        var text = ""
+        let issues = compiled_body("terminal.das", full, func) $(body) {
+            text = describe(body)
+        }
+        t |> equal(issues, "")
+        t |> success(find(text, "kind_read") >= 0, "{func}: the kind read at the site")
+        t |> equal(count(text, "bison_terminal"), 0, text)
+        t |> equal(count(text, "length(bison`tab`kind_terms)"), 0, text)
+    }
+}
+
 [test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
 def test_reduce_loads_named_values(t : T?) {
     let unnamed = walk_driver(2, "uf`bison`red`3")
@@ -4910,6 +5033,187 @@ def test_stacks_grow_mid_parse(t : T?) {
     al_open(p, "(((1 + 2) * 3) + @) * 2")
     p.nested = "((7))"
     t |> equal(gr_calc(p), 32)
+}
+
+var private gz_inner : AlParser
+
+//! `src` parsed by `gz_calc` on a kept parser, from inside an action of a running `gz_calc` parse
+def gz_nested(src : string) : int {
+    al_open(gz_inner, src)
+    return gz_calc(gz_inner)
+}
+
+//! `?` read as `+` after an action
+def gz_kind(p : AlParser) : int => p.lexer.tok.kind == '?' ? '+' : p.lexer.tok.kind
+
+//! a refused `#` taken as `+`
+[unused_argument(p, r, expected)]
+def gz_hook(p : AlParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer(kind = '+')
+
+// every stack reserved to one entry and the position stack kept: shifts, empty reduces after each
+// number, a nested parse from `@`, a reclassified `?` and a substituted `#` all grow the stacks
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 1, positions = true, reclassify = gz_kind, on_error = gz_hook)]
+def gz_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
+    rule("t", "'(' e ')'")
+    rule("t", "'@'") <| $() => gz_nested(p.nested)
+    rule("opt", "") <| $() => 0
+}
+
+// `gz_calc` without the nested parse, its context made at any reserve
+[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 2, positions = true, reclassify = gz_kind, on_error = gz_hook)]
+def gz2_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
+    rule("t", "'(' e ')'")
+    rule("opt", "") <| $() => 0
+}
+
+//! the growth counters of a parse of `src` on a fresh context reserved to `reserve` entries: by
+//! `gz2_calc` with positions, by `al_counted` without: (stack grows, room resets)
+def private gz_growth(src : string; reserve : int; positions : bool) : tuple<grows : int64; resets : int64> {
+    var p : AlParser
+    al_open(p, src)
+    let g = int(BisonCount.stack_grows)
+    let r = int(BisonCount.room_resets)
+    if (positions) {
+        var inscope ctx <- make_gz2_calc_stacks(reserve)
+        gz2_calc_with(p, ctx)
+        return (grows = ctx.counts[g], resets = ctx.counts[r])
+    }
+    var inscope ctx <- make_al_counted_stacks(reserve)
+    al_counted_with(p, ctx)
+    return (grows = ctx.counts[g], resets = ctx.counts[r])
+}
+
+[test(description = "the shared guard's cold path is entered once per growth event and the room is set again after it: on a parse 60 parentheses deep on a fresh context reserved to one, two and three entries, with positions and without, the cold path's entries and the stack grows are pinned")]
+def test_room_reset_after_grow(t : T?) {
+    let src = repeat("(", 60) + "1 ? 2 # 3 + 4" + repeat(")", 60)
+    let plain = repeat("(", 60) + "1 + 2 * 3" + repeat(")", 60)
+    // entries = the growth events: each grows the shift's stacks to their next doubling, once per doubling
+    // from the reserve to the parse's depth - 5 from one entry, 6 from two and from three; grows count each
+    // stack grown, two or three per event
+    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [25l, 24l, 24l], [17l, 17l, 17l]) {
+        let pos = gz_growth(src, reserve, true)
+        let bare = gz_growth(plain, reserve, false)
+        t |> equal(pos.resets, entries, "reserve {reserve}, positions: cold-path entries")
+        t |> equal(pos.grows, grows, "reserve {reserve}, positions: grows")
+        t |> equal(bare.resets, entries, "reserve {reserve}, no positions: cold-path entries")
+        t |> equal(bare.grows, bare_grows, "reserve {reserve}, no positions: grows")
+    }
+}
+
+//! a token of 12 bytes, so the position stack (16 bytes an entry) is the shift's widest
+struct RpTok {
+    kind : int
+    line : int
+    col : int
+}
+
+//! a lexer over a pre-made kind array
+struct RpLexer {
+    kinds : array<int>
+    pos : int
+    line : int
+    col : int
+    tok : RpTok
+    failed : bool
+    err : string
+    file : string
+}
+
+struct RpParser : ParserStatus {
+    lexer : RpLexer
+}
+
+def rp_scan(var lx : RpLexer) : bool {
+    return false if (lx.pos >= length(lx.kinds))
+    lx.tok = RpTok(kind = lx.kinds[lx.pos], line = 1, col = lx.pos + 1)
+    lx.pos++
+    return true
+}
+
+[unused_argument(p, r, expected)]
+def rp_hook(p : RpParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer()
+
+[bison(tokens = AlTok, lexer = rp_scan, positions = true, on_error = rp_hook)]
+def rp_calc(var p : RpParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : RpTok) => 1
+    rule("t", "'(' e ')'")
+}
+
+//! a parse of `depth` parentheses around one number on `ctx`, under a heap limit of `limit` bytes per
+//! unreserved array (0: the limit as it is); a panic is recovered and the context released
+def private rp_run(var ctx : rp_calc`Stacks; depth : int; limit : uint64) : string {
+    var p : RpParser
+    let src = repeat("(", depth) + "1" + repeat(")", depth)
+    p.lexer.kinds |> reserve(length(src))
+    for (c in src) {
+        p.lexer.kinds |> push(is_number(c) ? int(AlTok.NUM) : c)
+    }
+    let keep = max_unreserved_size()
+    var res = ""
+    try {
+        set_max_unreserved_size(limit) if (limit != 0ul)
+        let v = rp_calc_with(p, ctx)
+        set_max_unreserved_size(keep)
+        res = p.failed ? "failed: {p.err}" : "ok {v}"
+    } recover {
+        set_max_unreserved_size(keep)
+        release_rp_calc_stacks(ctx)
+        res = "panic"
+    }
+    return res
+}
+
+[test(description = "a panic between two grows of the shared guard's cold path leaves the shift's stacks unequal, and the next parse on the released context is right: a heap limit that stops the position stack's grow (a 12-byte token) and one that stops the token stack's grow (a 16-byte token), each parse after release gives the value")]
+def test_room_after_cut_grow(t : T?) {
+    var inscope ctx <- make_rp_calc_stacks(0)
+    t |> equal(rp_run(ctx, 300, 4000ul), "panic")
+    t |> success(length(ctx.bison`at) < length(ctx.bison`states) && length(ctx.bison`toks) == length(ctx.bison`states),
+                 "positions cut: {length(ctx.bison`states)} / {length(ctx.bison`toks)} / {length(ctx.bison`at)}")
+    t |> equal(rp_run(ctx, 200, 0ul), "ok 1", "after the positions' cut")
+    t |> equal(rp_run(ctx, 300, 0ul), "ok 1", "after the positions' cut, deeper")
+    var inscope gctx <- make_gz2_calc_stacks(0)
+    var p : AlParser
+    al_open(p, repeat("(", 300) + "1" + repeat(")", 300))
+    let keep = max_unreserved_size()
+    var cut = false
+    try {
+        set_max_unreserved_size(4000ul)
+        gz2_calc_with(p, gctx)
+        set_max_unreserved_size(keep)
+    } recover {
+        set_max_unreserved_size(keep)
+        release_gz2_calc_stacks(gctx)
+        cut = true
+    }
+    t |> success(cut && length(gctx.bison`toks) < length(gctx.bison`states), "tokens cut: {cut} {length(gctx.bison`states)} / {length(gctx.bison`toks)} / {length(gctx.bison`at)}")
+    al_open(p, repeat("(", 200) + "7" + repeat(")", 200))
+    t |> equal(gz2_calc_with(p, gctx), 7, "after the tokens' cut")
+    t |> success(!p.failed, p.err)
+}
+
+[test(description = "the shift's stacks grow under one guard from one reserved entry: a parse 60 parentheses deep with empty reduces after every number, a nested parse from an action, a reclassified and a substituted token, and positions kept, grows its stacks many times and gives the value of the same sum written flat")]
+def test_stacks_grow_deep(t : T?) {
+    var p : AlParser
+    let body = "1 ? 2 # 3 + @ + 4"
+    al_open(p, repeat("(", 60) + body + repeat(")", 60))
+    p.nested = repeat("(", 30) + "5 + 6 ? 7" + repeat(")", 30)
+    let before = gz_calc_counts()
+    t |> equal(gz_calc(p), 28)
+    t |> success(!p.failed, p.err)
+    let after = gz_calc_counts()
+    t |> success(after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)] >= 15l, "{after[int(BisonCount.stack_grows)] - before[int(BisonCount.stack_grows)]} grows")
+    al_open(p, "1 ? 2 # 3 + @ + 4")
+    p.nested = "5 + 6 ? 7"
+    t |> equal(gz_calc(p), 28)
+    t |> success(!p.failed, p.err)
 }
 
 [test(description = "every function the generated code calls is public in bison_parser or bison_macro: a grammar using every annotation argument at once - an on_error hook, a refusing action, end_before, positions, reclassify, counters, counted, stack_reserve, state_items, a default-reduction mode - compiles in a module that requires bison_macro alone")]
