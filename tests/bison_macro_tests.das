@@ -5062,7 +5062,7 @@ def gz_calc(var p : AlParser) : int {
     rule("opt", "") <| $() => 0
 }
 
-// `gz_calc` without the nested parse, its stacks reserved to two and to three entries
+// `gz_calc` without the nested parse, its context made at any reserve
 [bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 2, positions = true, reclassify = gz_kind, on_error = gz_hook)]
 def gz2_calc(var p : AlParser) : int {
     rule("e", "e '+' t") <| $(a, b : int) => a + b
@@ -5072,45 +5072,131 @@ def gz2_calc(var p : AlParser) : int {
     rule("opt", "") <| $() => 0
 }
 
-[bison(tokens = AlTok, lexer = al_scan, counters = true, stack_reserve = 3, positions = true, reclassify = gz_kind, on_error = gz_hook)]
-def gz3_calc(var p : AlParser) : int {
-    rule("e", "e '+' t") <| $(a, b : int) => a + b
-    rule("e", "t")
-    rule("t", "NUM opt") <| $(n : AlToken; o : int) => n.value + o
-    rule("t", "'(' e ')'")
-    rule("opt", "") <| $() => 0
-}
-
-//! the growth counters of a parse of `src` on a fresh context reserved to `reserve` entries, by the
-//! grammar of that reserve: (stack grows, room resets)
-def private gz_growth(src : string; reserve : int) : tuple<grows : int64; resets : int64> {
+//! the growth counters of a parse of `src` on a fresh context reserved to `reserve` entries: by
+//! `gz2_calc` with positions, by `al_counted` without: (stack grows, room resets)
+def private gz_growth(src : string; reserve : int; positions : bool) : tuple<grows : int64; resets : int64> {
     var p : AlParser
     al_open(p, src)
-    p.nested = "5"
     let g = int(BisonCount.stack_grows)
     let r = int(BisonCount.room_resets)
-    if (reserve == 1) {
-        var inscope ctx <- make_gz_calc_stacks(1)
-        gz_calc_with(p, ctx)
-        return (grows = ctx.counts[g], resets = ctx.counts[r])
-    } elif (reserve == 2) {
-        var inscope ctx <- make_gz2_calc_stacks(2)
+    if (positions) {
+        var inscope ctx <- make_gz2_calc_stacks(reserve)
         gz2_calc_with(p, ctx)
         return (grows = ctx.counts[g], resets = ctx.counts[r])
     }
-    var inscope ctx <- make_gz3_calc_stacks(3)
-    gz3_calc_with(p, ctx)
+    var inscope ctx <- make_al_counted_stacks(reserve)
+    al_counted_with(p, ctx)
     return (grows = ctx.counts[g], resets = ctx.counts[r])
 }
 
-[test(description = "the shared guard's cold path is taken only to grow a stack, and the room is set again after it: on a parse 60 parentheses deep on a fresh context reserved to one, two and three entries, the cold path's entries are no more than the stack grows, and the grows are pinned")]
+[test(description = "the shared guard's cold path is entered once per growth event and the room is set again after it: on a parse 60 parentheses deep on a fresh context reserved to one, two and three entries, with positions and without, the cold path's entries and the stack grows are pinned")]
 def test_room_reset_after_grow(t : T?) {
     let src = repeat("(", 60) + "1 ? 2 # 3 + 4" + repeat(")", 60)
-    for (reserve, want in [1, 2, 3], [25l, 24l, 24l]) {
-        let got = gz_growth(src, reserve)
-        t |> success(got.resets > 0l && got.resets <= got.grows, "reserve {reserve}: {got.resets} cold-path entries, {got.grows} grows")
-        t |> equal(got.grows, want, "reserve {reserve}")
+    let plain = repeat("(", 60) + "1 + 2 * 3" + repeat(")", 60)
+    // entries = the growth events: each grows the shift's stacks to their next doubling, once per doubling
+    // from the reserve to the parse's depth - 5 from one entry, 6 from two and from three; grows count each
+    // stack grown, two or three per event
+    for (reserve, entries, grows, bare_grows in [1, 2, 3], [5l, 6l, 6l], [25l, 24l, 24l], [17l, 17l, 17l]) {
+        let pos = gz_growth(src, reserve, true)
+        let bare = gz_growth(plain, reserve, false)
+        t |> equal(pos.resets, entries, "reserve {reserve}, positions: cold-path entries")
+        t |> equal(pos.grows, grows, "reserve {reserve}, positions: grows")
+        t |> equal(bare.resets, entries, "reserve {reserve}, no positions: cold-path entries")
+        t |> equal(bare.grows, bare_grows, "reserve {reserve}, no positions: grows")
     }
+}
+
+//! a token of 12 bytes, so the position stack (16 bytes an entry) is the shift's widest
+struct RpTok {
+    kind : int
+    line : int
+    col : int
+}
+
+//! a lexer over a pre-made kind array
+struct RpLexer {
+    kinds : array<int>
+    pos : int
+    line : int
+    col : int
+    tok : RpTok
+    failed : bool
+    err : string
+    file : string
+}
+
+struct RpParser : ParserStatus {
+    lexer : RpLexer
+}
+
+def rp_scan(var lx : RpLexer) : bool {
+    return false if (lx.pos >= length(lx.kinds))
+    lx.tok = RpTok(kind = lx.kinds[lx.pos], line = 1, col = lx.pos + 1)
+    lx.pos++
+    return true
+}
+
+[unused_argument(p, r, expected)]
+def rp_hook(p : RpParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer => BisonAnswer()
+
+[bison(tokens = AlTok, lexer = rp_scan, positions = true, on_error = rp_hook)]
+def rp_calc(var p : RpParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : RpTok) => 1
+    rule("t", "'(' e ')'")
+}
+
+//! a parse of `depth` parentheses around one number on `ctx`, under a heap limit of `limit` bytes per
+//! unreserved array (0: the limit as it is); a panic is recovered and the context released
+def private rp_run(var ctx : rp_calc`Stacks; depth : int; limit : uint64) : string {
+    var p : RpParser
+    let src = repeat("(", depth) + "1" + repeat(")", depth)
+    p.lexer.kinds |> reserve(length(src))
+    for (c in src) {
+        p.lexer.kinds |> push(is_number(c) ? int(AlTok.NUM) : c)
+    }
+    let keep = max_unreserved_size()
+    var res = ""
+    try {
+        set_max_unreserved_size(limit) if (limit != 0ul)
+        let v = rp_calc_with(p, ctx)
+        set_max_unreserved_size(keep)
+        res = p.failed ? "failed: {p.err}" : "ok {v}"
+    } recover {
+        set_max_unreserved_size(keep)
+        release_rp_calc_stacks(ctx)
+        res = "panic"
+    }
+    return res
+}
+
+[test(description = "a panic between two grows of the shared guard's cold path leaves the shift's stacks unequal, and the next parse on the released context is right: a heap limit that stops the position stack's grow (a 12-byte token) and one that stops the token stack's grow (a 16-byte token), each parse after release gives the value")]
+def test_room_after_cut_grow(t : T?) {
+    var inscope ctx <- make_rp_calc_stacks(0)
+    t |> equal(rp_run(ctx, 300, 4000ul), "panic")
+    t |> success(length(ctx.bison`at) < length(ctx.bison`states) && length(ctx.bison`toks) == length(ctx.bison`states),
+                 "positions cut: {length(ctx.bison`states)} / {length(ctx.bison`toks)} / {length(ctx.bison`at)}")
+    t |> equal(rp_run(ctx, 200, 0ul), "ok 1", "after the positions' cut")
+    t |> equal(rp_run(ctx, 300, 0ul), "ok 1", "after the positions' cut, deeper")
+    var inscope gctx <- make_gz2_calc_stacks(0)
+    var p : AlParser
+    al_open(p, repeat("(", 300) + "1" + repeat(")", 300))
+    let keep = max_unreserved_size()
+    var cut = false
+    try {
+        set_max_unreserved_size(4000ul)
+        gz2_calc_with(p, gctx)
+        set_max_unreserved_size(keep)
+    } recover {
+        set_max_unreserved_size(keep)
+        release_gz2_calc_stacks(gctx)
+        cut = true
+    }
+    t |> success(cut && length(gctx.bison`toks) < length(gctx.bison`states), "tokens cut: {cut} {length(gctx.bison`states)} / {length(gctx.bison`toks)} / {length(gctx.bison`at)}")
+    al_open(p, repeat("(", 200) + "7" + repeat(")", 200))
+    t |> equal(gz2_calc_with(p, gctx), 7, "after the tokens' cut")
+    t |> success(!p.failed, p.err)
 }
 
 [test(description = "the shift's stacks grow under one guard from one reserved entry: a parse 60 parentheses deep with empty reduces after every number, a nested parse from an action, a reclassified and a substituted token, and positions kept, grows its stacks many times and gives the value of the same sum written flat")]
