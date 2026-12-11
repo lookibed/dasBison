@@ -4513,7 +4513,18 @@ def test_unit_reduce_has_no_function(t : T?) {
     t |> equal(unit.text, "")
     let sum = walk_driver(2, "uf`bison`red`1")
     t |> equal(sum.issues, "")
-    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth") >= 0 && find(sum.text, "bison_grow") >= 0, sum.text)
+    t |> success(find(sum.text, "bison`v`") >= 0 && find(sum.text, "bison`depth] <- bison`r") >= 0, sum.text)
+}
+
+[test(description = "a reduce function guards its value write by the stack's length only when it moved no value out of that stack: e: e '+' t and t: '(' e ')' read a slot of the stack they write, at the reduce's depth or above, and write with no guard; top: e and t: NUM read none of it and keep the guard")]
+def test_reduce_write_guard_only_unread(t : T?) {
+    for (fn, guards in ["uf`bison`red`1", "uf`bison`red`4", "uf`bison`red`0", "uf`bison`red`3"], [0, 0, 1, 1]) {
+        let got = walk_driver(2, fn)
+        t |> equal(got.issues, "")
+        t |> equal(count(got.text, "bison_grow"), guards, "{fn}: {got.text}")
+        t |> equal(count(got.text, "length("), guards, "{fn}: {got.text}")
+        t |> equal(count(got.text, "bison`depth] <- bison`r"), 1, "{fn}: {got.text}")
+    }
 }
 
 [test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
@@ -4574,10 +4585,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
 
 //! the bound of `test_nodes_per_rule_bounded`: the nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
-//! stacks read as the context's fields - 359 when the action names its token, 334 when it does not (no
-//! read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the smallest
-//! statement put back as a template adds 20 at the least
-let private NODES_PER_RULE = 365
+//! stacks read as the context's fields, an int value passed in its slot, a named token moved out and the
+//! value write unguarded after its own stack's read - 312 when the action names its token, 287 when it does
+//! not (no read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the
+//! smallest statement put back as a template adds 20 at the least
+let private NODES_PER_RULE = 318
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
@@ -4790,7 +4802,7 @@ def test_driver_hot_path_lint(t : T?) {
 def test_stacks_in_place(t : T?) {
     let driver = walk_driver(2, "uf`bison`drive")
     t |> equal(driver.issues, "")
-    let reduce = walk_driver(2, "uf`bison`red`1")
+    let reduce = walk_driver(2, "uf`bison`red`3")
     t |> equal(reduce.issues, "")
     for (text in [driver.text, reduce.text]) {
         for (op in ["push", "pop", "emplace", "clear", "resize", "bison_pop"]) {
@@ -4942,14 +4954,29 @@ def test_driver_terminal_inline(t : T?) {
     }
 }
 
-[test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
+[test(description = "a reduce reads only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both int values and passes both slots to the action, moving neither out; a value of a type the driver may finalize is moved out")]
 def test_reduce_loads_named_values(t : T?) {
     let unnamed = walk_driver(2, "uf`bison`red`3")
     t |> equal(unnamed.issues, "")
     t |> equal(count(unnamed.text, "bison`toks"), 0, unnamed.text)
     t |> equal(count(unnamed.text, "bison`a0"), 0, unnamed.text)
     let named = walk_driver(2, "uf`bison`red`1")
-    t |> equal(count(named.text, "<- bison`s.bison`v`"), 2, named.text)
+    t |> equal(count(named.text, "<- bison`s.bison`v`"), 0, named.text)
+    t |> equal(count(named.text, "bison`s.bison`v`1[bison`depth]"), 2, named.text)
+    t |> equal(count(named.text, "bison`s.bison`v`1[(bison`depth + 2)]"), 1, named.text)
+    var arrays = dispatch_module(2)
+    for (from, to in ["$(a : int) => a\n    rule(\"e\", \"e '+' t\") <| $(a, b : int) => a + b", "rule(\"e\", \"t\")\n", "rule(\"t\", \"'(' e ')'\") <| $(a : int) => a"],
+                     ["$(a : array<int>) => length(a)\n    rule(\"e\", \"e '+' t\") <| $(a : array<int>; b : int) : array<int> \{\n        var r <- a\n        r |> push(b)\n        return <- r\n    \}",
+                      "rule(\"e\", \"t\") <| $(b : int) : array<int> \{\n        return <- [b]\n    \}\n", "rule(\"t\", \"'(' e ')'\") <| $(a : array<int>) => length(a)"]) {
+        t |> success(find(arrays, from) >= 0, from)
+        arrays = replace(arrays, from, to)
+    }
+    var moved = ""
+    let issues = compiled_body("moved.das", arrays, "uf`bison`red`1") $(body) {
+        moved = describe(body)
+    }
+    t |> equal(issues, "")
+    t |> equal(count(moved, "<- bison`s.bison`v`"), 1, moved)
 }
 
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and
@@ -5103,6 +5130,153 @@ def test_room_reset_after_grow(t : T?) {
         t |> equal(pos.grows, grows, "reserve {reserve}, positions: grows")
         t |> equal(bare.resets, entries, "reserve {reserve}, no positions: cold-path entries")
         t |> equal(bare.grows, bare_grows, "reserve {reserve}, no positions: grows")
+    }
+}
+
+var private tn_inner : AlParser
+
+//! a grammar whose token action runs a nested parse of `p.nested` before it reads its token's field
+[bison(tokens = AlTok, lexer = al_scan)]
+def tn_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM '@'") <| $(n : AlToken) : int {
+        let inner = tn_nested(p.nested)
+        return n.value * 100 + inner
+    }
+    rule("t", "NUM") <| $(n : AlToken) => n.value
+}
+
+//! a grammar whose token action writes a field of the token it does not declare `var`
+[bison(tokens = AlTok, lexer = al_scan)]
+def tw_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : AlToken) : int {
+        n.value += 1000
+        return n.value
+    }
+}
+
+[test(description = "an action that writes a field of a token it does not declare `var` compiles and changes its own copy: 1 + 2 gives 1001 + 1002, as when every token was moved out")]
+def test_token_written_by_action(t : T?) {
+    var p : AlParser
+    al_open(p, "1 + 2")
+    t |> equal(tw_calc(p), 2003)
+    t |> success(!p.failed, p.err)
+}
+
+//! a grammar whose action writes an int value argument passed in its slot and returns another value
+[bison(tokens = AlTok, lexer = al_scan)]
+def vw_calc(var p : AlParser) : int {
+    rule("e", "e '+' u") <| $(a, b : int) => a + b
+    rule("e", "u")
+    rule("u", "'(' w ')'") <| $(x : int) : int {
+        x = 99
+        return x + 1
+    }
+    rule("w", "NUM") <| $(n : AlToken) => n.value
+}
+
+[test(description = "an int value passed in its slot reaches the action as a copy: the action of u: '(' w ')' writes 99 into its argument and returns 100 each time, so (1) + (5) gives 200, and the slot of the second w's value keeps the 5 it held")]
+def test_value_in_place_is_a_copy(t : T?) {
+    var inscope ctx <- make_vw_calc_stacks(4)
+    var p : AlParser
+    al_open(p, "(1) + (5)")
+    t |> equal(vw_calc_with(p, ctx), 200)
+    t |> success(!p.failed, p.err)
+    t |> equal(ctx.bison`v`2[4], 5, "the slot of the second w's value after the parse (slot 0 is the start state's): {ctx.bison`v`2}")
+}
+
+//! an operator on ints that writes its left operand, which an action applies to a token's field
+def operator ^^(var a : int&; b : int) : int {
+    a = 7
+    return b
+}
+
+//! a grammar whose token action hands a field to the writing operator `^^`
+[bison(tokens = AlTok, lexer = al_scan)]
+def wo_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : AlToken) => n.value ^^ 1
+}
+
+[test(description = "an action that hands a token's field to a user operator taking it `var` compiles and gives main's value: 1 + 2 + 3 with each field written by `^^` and 1 returned gives 3")]
+def test_token_field_to_writing_operator(t : T?) {
+    var p : AlParser
+    al_open(p, "1 + 2 + 3")
+    t |> equal(wo_calc(p), 3)
+    t |> success(!p.failed, p.err)
+}
+
+//! `src` parsed by `tn_calc` from inside its own action
+def tn_nested(src : string) : int {
+    al_open(tn_inner, src)
+    tn_inner.nested = ""
+    return tn_calc(tn_inner)
+}
+
+[test(description = "a token is moved out of its slot in every shape of the action's body: a move out of a field, a `return <-`, a clone into a field, a reference binding, a lambda capture, a field handed to a `var` parameter, a field under `typeinfo`, a `?:` branch and a field interpolated into a string")]
+def test_token_moved_in_every_shape(t : T?) {
+    let unit = "$(n : FlexToken) => 1"
+    for (body, moved in ["$(n : FlexToken) : int \{\n        var s <- n.text\n        return length(s) + n.col\n    \}",
+                 "$(n : FlexToken) : int \{\n        return <- n.len\n    \}",
+                 "$(n : FlexToken) : int \{\n        n.text := \"x\"\n        return n.col\n    \}",
+                 "$(n : FlexToken) : int \{\n        var r & = unsafe(n.len)\n        return r\n    \}",
+                 "$(n : FlexToken) : int \{\n        let f = @() : int => n.col\n        return invoke(f)\n    \}",
+                 "$(n : FlexToken) : int \{\n        let s = \"z\{n.col\}\"\n        return length(s)\n    \}",
+                 "$(n : FlexToken) : int \{\n        swap(n.len, n.col)\n        return n.len\n    \}",
+                 "$(n : FlexToken) => int(typeinfo sizeof(n.len)) + n.col",
+                 "$(n : FlexToken) => n.len > 1 ? 2 : n.col"],
+                        [1, 1, 1, 1, 1, 1, 1, 1, 1]) {
+        let src = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| {body}")
+        t |> success(src != dispatch_module(2), body)
+        var text = ""
+        let issues = compiled_body("token_row.das", src, "uf`bison`red`3") $(b) {
+            text = describe(b)
+        }
+        t |> equal(issues, "", body)
+        t |> equal(count(text, "<- bison`s.bison`toks["), moved, "{body}: {text}")
+    }
+}
+
+[test(description = "an action's parameter for a token is writable, as the action declared it or not, so an operator or property taking it `var` resolves as it does for a moved token")]
+def test_token_parameter_writable(t : T?) {
+    let unit = "$(n : FlexToken) => 1"
+    let read = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
+    let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len = 3\n        return n.len\n    \}")
+    t |> success(read != dispatch_module(2) && written != dispatch_module(2))
+    let in_place = compiled_arg_types("arg_read.das", read, "uf`bison`act`3")
+    let moved = compiled_arg_types("arg_written.das", written, "uf`bison`act`3")
+    t |> success(find(in_place, "FlexToken") >= 0 && find(in_place, "FlexToken const") < 0, in_place)
+    t |> success(find(moved, "FlexToken") >= 0 && find(moved, "FlexToken const") < 0, moved)
+}
+
+[test(description = "a nested parse from an action, which runs on a fresh context while the outer parse holds its own, leaves the outer parse's slots alone: the action of 3@ and 4@ reads its token after a nested parse of 5 + 6, and the sum is 300 + 11 + 400 + 11")]
+def test_nested_parse_leaves_outer_slots(t : T?) {
+    var p : AlParser
+    al_open(p, "3@ + 4@")
+    p.nested = "5 + 6"
+    t |> equal(tn_calc(p), 722)
+    t |> success(!p.failed, p.err)
+}
+
+[test(description = "a reduce moves every token its action names out of its slot into a local, the action's writable parameter, whatever the body does with it - a field read, a write, a `var` token - so the action sees main's token and no write reaches the token stack")]
+def test_token_moved_out(t : T?) {
+    let named = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
+    let mutable = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(var n : FlexToken) : int \{\n        n.len++\n        return n.len\n    \}")
+    let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len += 1000\n        return n.len\n    \}")
+    let read2 = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len * 2 + n.col")
+    t |> success(named != dispatch_module(2) && mutable != dispatch_module(2) && written != dispatch_module(2) && read2 != dispatch_module(2))
+    for (src, moved in [named, mutable, written, read2], [1, 1, 1, 1]) {
+        var text = ""
+        let issues = compiled_body("token.das", src, "uf`bison`red`3") $(body) {
+            text = describe(body)
+        }
+        t |> equal(issues, "")
+        t |> equal(count(text, "<- bison`s.bison`toks["), moved, text)
+        t |> equal(count(text, "bison`s.bison`toks[bison`depth]"), 1, text)
     }
 }
 

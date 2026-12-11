@@ -87,9 +87,12 @@ such tests - is a defect** - a reduce reads its reduce-table entry at the produc
 `test_reduce_reads_its_production` and the `dispatch_tests` count of `test_operation_counts` hold
 that at zero (`ARCHITECTURE_MACRO.md#macro-driver`).
 
-**A diff that makes the generated driver pass an action's arguments as calls in the argument list,
-rather than as locals moved out of their slots last symbol first, is a defect** - argument evaluation order is not
-defined, and two pops from one stack would swap (`ARCHITECTURE_MACRO.md#macro-driver`).
+**A reduce function must pass each action argument as a local moved out of its slot, last symbol
+first, or as the slot itself only for the kind `ARCHITECTURE_STACKS.md#value-slots` names - a value
+of a never-finalized declared type, not declared as a reference; a call in the argument list, a token
+or a finalized type passed in place, is a defect** - argument
+evaluation order is not defined, two pops from one stack would swap, and a finalized value in its
+slot and in the action would be owned twice (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 **A diff that makes the code `[bison]` generates call a function of `bison_parser` or a builtin, or
 build a struct of `bison_parser`, by its bare name - rather than as `bison_parser::<name>`,
@@ -153,9 +156,10 @@ the lint is what says so, `[cold_path]` being only for the helpers a failing par
 `test_driver_hot_path_lint` holds the driver at zero findings beside a reported control
 (`ARCHITECTURE_STACKS.md#stack-tops`).
 
-**A reduce must move each value or token its action takes out of its slot and write its value in
-slot `depth` only after every read** - the left-hand side's slot is the right-hand side's first, so
-a write before the reads overwrites the first argument (`ARCHITECTURE_STACKS.md#value-slots`).
+**A reduce must write its value in slot `depth` only after the action returns, and no code may read a
+slot after its reduce** - the left-hand side's slot is the right-hand side's first, so an earlier
+write overwrites the first argument, and a slot passed in place may hold what the action wrote through
+its parameter (`ARCHITECTURE_STACKS.md#value-slots`).
 
 **A return path of the generated driver must release the context's in-use mark
 (`make_release`), and a new return path must come with an allocation-count row of a good parse after

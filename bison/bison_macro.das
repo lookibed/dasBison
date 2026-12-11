@@ -148,6 +148,25 @@ def private slot_store(stack : string; index : ExpressionPtr; var value : Expres
     return new ExprCopy(at = at, op := "=", left = target, right = value)
 }
 
+//! the move of `value` into slot `index` of the value stack `stack` with no guard, what the slot held
+//! finalized first: a slot the reduce has read already, so within the stack's length
+def private slot_move(stack : string; index : ExpressionPtr; var value : ExpressionPtr) : array<ExpressionPtr> {
+    let at = value.at
+    var drop = drop_value(new ExprAt(at = at, subexpr = var_node(stack, at), index = clone_expression(index)))
+    var target = new ExprAt(at = at, subexpr = var_node(stack, at), index = clone_expression(index))
+    var write : ExpressionPtr = new ExprMove(at = at, op := "<-", left = target, right = value)
+    return <- [drop, write]
+}
+
+//! the write of production `i`'s value into slot `bison`depth` of `stack`: guarded unless the
+//! reduce reads a slot of that stack at or above it (`read_own`)
+[arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
+def private value_write(spec : BisonSpec; stack : string; read_own : bool; var value : ExpressionPtr) : array<ExpressionPtr> {
+    let at = value.at
+    return <- slot_move(stack, var_node("bison`depth", at), value) if (read_own)
+    return <- slot_write(spec, stack, var_node("bison`depth", at), value, true)
+}
+
 //! a read of the variable `name`, as one node
 def private var_node(name : string; at : LineInfo) : ExpressionPtr => new ExprVar(at = at, name := name)
 
@@ -1275,8 +1294,29 @@ def private takes_value(spec : BisonSpec; vals : BisonValues; i, j : int) : bool
     return rl.action == null || rl.named[k]
 }
 
+//! whether production `i`'s action takes the symbol at right-hand-side position `j` in its slot instead
+//! of having it moved out into a local: a value of a declared type the driver never finalizes
+//! (`may_finalize`), which the call copies into its parameter; a token, and an argument declared as a
+//! reference, is always moved
+def private read_in_place(spec : BisonSpec; vals : BisonValues; prod : Production; i, j : int) : bool {
+    let rl & = unsafe(spec.rules[i])
+    return false if (rl.action == null)
+    let k = find_index(vals.values[i], j)
+    return false if (k < 0 || k >= length(rl.action.arguments))
+    let decl = rl.action.arguments[k]._type
+    return !decl.flags.ref && sym_is_rule(prod.rhs[j]) && !may_finalize(decl)
+}
+
+//! the stack right-hand-side position `j` of `prod` lives in: its rule's value stack or the token stack
+def private rhs_stack(vals : BisonValues; prod : Production; j : int) : string {
+    let s = prod.rhs[j]
+    return sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
+}
+
+
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
-//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`;
+//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`,
+//! unless it is passed in place (`read_in_place`), which only counts it;
 //! a value it takes and does not name stays in its slot and is finalized there, as a moved-out one
 //! the action did not move on is; a symbol no action takes is left in its slot, which the next write
 //! over it drops
@@ -1290,10 +1330,8 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
         let j = nrhs - 1 - k
         let s = prod.rhs[j]
         continue if (find_index(vals.values[i], j) < 0)
-        let from = sym_is_rule(s) ? stack_name(vals, sym_rule_of(s)) : "bison`toks"
-        var slot = new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
-            index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
-                                right = new ExprConstInt(at = at, value = j)))
+        let from = rhs_stack(vals, prod, j)
+        var slot = rhs_slot(from, j, at)
         if (!takes_value(spec, vals, i, j)) {
             let arg = find_index(vals.values[i], j)
             if (sym_is_rule(s) && may_finalize(spec.rules[i].action.arguments[arg]._type)) {
@@ -1302,30 +1340,71 @@ def private make_reads(spec : BisonSpec; vals : BisonValues; prod : Production; 
             continue
         }
         reads |> push_from <| tick(spec, sym_is_rule(s) ? BisonCount.value_reads : BisonCount.token_reads, at)
+        continue if (read_in_place(spec, vals, prod, i, j))
         reads |> push <| local_node("bison`a{j}", slot, false, true, at)
     }
     return <- reads
 }
 
+//! slot `bison`depth + j` of the stack `from`, the slot of right-hand-side position `j`
+def private rhs_slot(from : string; j : int; at : LineInfo) : ExprAt? {
+    return new ExprAt(at = at, subexpr = new ExprVar(at = at, name := from),
+        index = new ExprOp2(at = at, op := "+", left = new ExprVar(at = at, name := "bison`depth"),
+                            right = new ExprConstInt(at = at, value = j)))
+}
+
+//! `call` with each argument `bison`a<j>` of a symbol read in place (`placed`) replaced by its slot
+def private placed_args(var call : ExpressionPtr; vals : BisonValues; prod : Production; placed : array<int>;
+                        at : LineInfo) : ExpressionPtr {
+    var c = call as ExprCall
+    for (k in range(length(c.arguments))) {
+        let e = c.arguments[k]
+        continue if (!(e is ExprVar))
+        for (j in placed) {
+            if ((e as ExprVar).name == "bison`a{j}") {
+                c.arguments[k] = rhs_slot(rhs_stack(vals, prod, j), j, at)
+            }
+        }
+    }
+    return call
+}
+
+//! whether `reads`, a reduce's reads (`make_reads`), move a value out of a slot of the value stack
+//! `stack`: an indexed read of a slot at `bison`depth` or above, so a write of slot `bison`depth` of
+//! that stack after it needs no guard; a `bison_drop_slot` of a copyable value reads no slot and counts not
+def private reads_stack(reads : array<ExpressionPtr>; stack : string) : bool {
+    for (r in reads) {
+        continue if (!(r is ExprLet))
+        let init = (r as ExprLet).variables[0].init
+        continue if (!(init is ExprAt))
+        let from = (init as ExprAt).subexpr
+        return true if (from is ExprVar && (from as ExprVar).name == stack)
+    }
+    return false
+}
+
 //! production `i`'s value: its action's result, the one value passed on, or the action run for its
-//! effect; written in slot `bison`depth` of the stack of `lhs` when the rule yields
-def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args : array<string>;
-                        at : LineInfo) : array<ExpressionPtr> {
+//! effect; written in slot `bison`depth` of the stack of `lhs` when the rule yields, unguarded when
+//! the reduce read that stack (`read_own`)
+def private make_reduce(spec : BisonSpec; vals : BisonValues; prod : Production; i : int; args : array<string>;
+                        placed : array<int>; read_own : bool; at : LineInfo) : array<ExpressionPtr> {
     let rl & = unsafe(spec.rules[i])
+    let lhs = prod.lhs
     let lhs_stack = stack_name(vals, lhs)
     var reduce : array<ExpressionPtr>
-    var drops <- [for (a in args); drop_value(var_node(a, at))]
+    let held <- [for (j in placed); "bison`a{j}"]
+    var drops <- [for (a in args); drop_value(var_node(a, at)); where find_index(held, a) < 0]
     if (rl.action == null) {
         if (!vals.rule_yields[lhs]) {
             reduce |> push_from(drops)
         } else {
             let a = args[0]
             reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
-            reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node(a, at), true)
+            reduce |> push_from <| value_write(spec, lhs_stack, read_own, var_node(a, at))
         }
     } elif (rl.yields && rl.refuses) {
         let p = spec.param
-        var call = action_call(spec, i, args, false, at, null)
+        var call = placed_args(action_call(spec, i, args, false, at, null), vals, prod, placed, at)
         reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
         reduce |> push <| local_node("bison`r", call, false, false, at)
         var drop_r = drop_value(var_node("bison`r", at))
@@ -1337,16 +1416,16 @@ def private make_reduce(spec : BisonSpec; vals : BisonValues; i, lhs : int; args
             }
         }
         reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
-        reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node("bison`r", at), true)
+        reduce |> push_from <| value_write(spec, lhs_stack, read_own, var_node("bison`r", at))
     } elif (rl.yields) {
-        var call = action_call(spec, i, args, false, at, null)
+        var call = placed_args(action_call(spec, i, args, false, at, null), vals, prod, placed, at)
         reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
         reduce |> push_from <| tick(spec, BisonCount.value_writes, at)
         reduce |> push <| local_node("bison`r", call, false, false, at)
         reduce |> push_from(drops)
-        reduce |> push_from <| slot_write(spec, lhs_stack, var_node("bison`depth", at), var_node("bison`r", at), true)
+        reduce |> push_from <| value_write(spec, lhs_stack, read_own, var_node("bison`r", at))
     } else {
-        var call = action_call(spec, i, args, false, at, null)
+        var call = placed_args(action_call(spec, i, args, false, at, null), vals, prod, placed, at)
         reduce |> push_from <| tick(spec, BisonCount.action_calls, at)
         reduce |> push(call)
         reduce |> push_from(drops)
@@ -1364,7 +1443,11 @@ def private make_values(spec : BisonSpec; vals : BisonValues; prod : Production;
     let pass_args = rl.action == null || !empty(rl.action.arguments)
     var out <- make_reads(spec, vals, prod, i, pass_args, at)
     let args <- [for (j in vals.values[i]); "bison`a{j}"; where pass_args && takes_value(spec, vals, i, j)]
-    out |> push_from <| make_reduce(spec, vals, i, prod.lhs, args, at)
+    let placed <- [for (j in vals.values[i]); j; where pass_args && takes_value(spec, vals, i, j) && read_in_place(spec, vals, prod, i, j)]
+    let lhs_stack = stack_name(vals, prod.lhs)
+    let own_placed = find_index_if(placed) $(j) => rhs_stack(vals, prod, j) == lhs_stack
+    let read_own = reads_stack(out, lhs_stack) || own_placed >= 0
+    out |> push_from <| make_reduce(spec, vals, prod, i, args, placed, read_own, at)
     return <- out
 }
 

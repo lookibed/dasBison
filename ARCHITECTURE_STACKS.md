@@ -27,7 +27,12 @@ shift and reduce, so a reduce of one symbol or more never takes the guard. Its c
 shift stack the slot is past - a reduce's the token stack too, which that reduce does not write, so a
 stack can grow at an earlier slot than its own write would ask and the grow count of a parse can differ
 by a few from per-write guards - and sets `room` again; it is entered once per growth event
-(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). The helpers the driver calls only when a parse fails - the default error,
+(`test_driver_one_guard_per_shift`, `test_stacks_grow_deep`, `test_room_reset_after_grow`). A reduce
+function's value write in slot `depth` of its rule's stack is guarded by that stack's own `length()`
+unless the reduce has moved a value out of a slot of the same stack - slot `depth + j`, an indexed read
+that slot's existence makes good - so that write is a drop and a move with no test
+(`test_reduce_write_guard_only_unread`); the value stacks stay outside `room`, which would grow every
+value stack to the parse's depth and have a nested parse's fresh context finalize each default slot. The helpers the driver calls only when a parse fails - the default error,
 its expected set, the error texts, an action's or the lexer's failure, the hook's refusal record -
 are `[cold_path]` too (a parse that ends before a token builds no record,
 `ARCHITECTURE_ERRORS.md#end-before`), so a
@@ -44,7 +49,11 @@ action, the rule's length, the goto state - is spelled `int(...)`. A local initi
 element, which is a reference, simulates as a copy through the element's address
 (`CopyRefValueLocAny` over `ArrayAt...`); inference drops the same-type cast and leaves a value, which
 simulates as a typed set over the fused value read (`SetLocAny_TT<int>` over `ArrayAtR2V...`).
-`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy.
+`test_driver_reads_elements_as_values` holds the drive at no element-to-local copy of an int. The
+reduce table's entry, a function value, keeps the copy form: a value read of it (an `ExprRef2Value`
+around the element, which inference keeps) simulates as a typed set over an unfused value read with its
+array and index as child nodes (`Set_TT<Func>` over `ArrayAtR2V_TT<Func>`), five nodes against the copy's two
+(`CopyRefValueLocAny` over the fused `ArrayAtArgLoc`).
 
 ## Values and tokens in their symbol's slot {#value-slots}
 
@@ -52,7 +61,20 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 (`#unit-reduce`), and a shifted token in slot `k` of the token stack - bison's value stack beside its
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
-local, so the slot is left holding the type's default. An argument the action's body never names is
+local, so the slot is left holding the type's default - every token among them: its parameter is a
+writable struct reference, through which an operator, a property or a function the action's module
+declares anywhere may receive a field by `var`, which the macro cannot see when it runs, so the token
+is the action's own copy (`test_token_moved_out`, `test_token_moved_in_every_shape`,
+`test_token_field_to_writing_operator`). The one kind passed as its slot is a value whose declared type
+the driver never finalizes - a basic value, a string, a pointer, a function value, not declared as a
+reference: the parameter is a copy, which the action may change without reaching the value stack
+(`test_reduce_loads_named_values`, `test_value_in_place_is_a_copy`). No
+slot is read again after its reduce: the result is written after the action returns, the token stack
+is written only by a shift, and a nested parse runs on a fresh context while the busy mark of
+`#macro-stacks` is set (`test_nested_parse_leaves_outer_slots`). An action never releases the context
+of the parse it runs in: `<func>_release()` or `release_<func>_stacks` inside an action clears the
+mark, and a parse the action starts then runs on the running context and writes the slots of the
+running parse. An argument the action's body never names is
 not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
 a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
 is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
@@ -60,7 +82,7 @@ is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drop
 stack after the action returns, the right-hand side's reads all done. A symbol no action takes - a
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
-replaces what it held: a stale slot holds a moved-out default, or a symbol no action took, or what
+replaces what it held: a stale slot holds a moved-out default, a value passed to its action as a copy, a symbol no action took, or what
 a failed parse left below its top. What the write replaces is finalized by the rule of
 `#value-drops`. Two rules writing one stack never meet in a slot, since a
 slot holds one symbol at a time; the classes of `#unit-reduce` stay the unit of sharing because a
