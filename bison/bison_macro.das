@@ -1382,7 +1382,8 @@ def private rhs_stack(vals : BisonValues; prod : Production; j : int) : string {
 
 
 //! the reads of production `i`'s right-hand side, last symbol first: a value or token the action
-//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`;
+//! takes and names moved out of its slot - `bison`depth` plus its position - into `bison`a<position>`,
+//! unless it is passed in place (`read_in_place`), which only counts it;
 //! a value it takes and does not name stays in its slot and is finalized there, as a moved-out one
 //! the action did not move on is; a symbol no action takes is left in its slot, which the next write
 //! over it drops

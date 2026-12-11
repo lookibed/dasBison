@@ -61,12 +61,19 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 (`#unit-reduce`), and a shifted token in slot `k` of the token stack - bison's value stack beside its
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
-local, so the slot is left holding the type's default - except a token the action does not declare
-`var` and a value whose declared type the driver never finalizes (a basic value, a string, a pointer, a
-function value), whose slot is passed to the action as it is: the token's struct parameter takes it by
-reference, the value's parameter by value, and no write reaches either slot before the action returns -
-the result is written after it, and a nested parse runs on a fresh context
-(`test_token_read_in_place`, `test_token_read_in_place_survives_nested`, `test_reduce_loads_named_values`). An argument the action's body never names is
+local, so the slot is left holding the type's default - except two kinds, whose slot is the call's
+argument itself. A token the action does not declare `var` and whose fields its body only reads as
+values (`reads_fields_only`; any other use, a call taking the token among them, moves it): the
+action's parameter, `var` like all of them, is a writable reference to the slot, so the condition is
+what keeps a write off the token stack (`test_token_read_in_place`, `test_token_written_by_action`). A
+value whose declared type the driver never finalizes - a basic value, a string, a pointer, a function
+value: the parameter is a copy, which the action may change (`test_reduce_loads_named_values`). No
+slot is read again after its reduce: the result is written after the action returns, the token stack
+is written only by a shift, and a nested parse runs on a fresh context while the busy mark of
+`#macro-stacks` is set (`test_nested_parse_leaves_outer_slots`). An action never releases the context
+of the parse it runs in: `<func>_release()` or `release_<func>_stacks` inside an action clears the
+mark, and a parse the action starts then runs on the running context and writes the slots the action
+holds. An argument the action's body never names is
 not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
 a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
 is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
