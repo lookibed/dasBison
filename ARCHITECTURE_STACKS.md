@@ -58,10 +58,11 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
 local, so the slot is left holding the type's default - except a token the action does not declare
-`var`, whose slot is passed to the action as it is: the action's struct parameter takes it by
-reference, and no write reaches the token stack before the next shift over that slot - the result goes
-to a value stack after the action returns, and a nested parse runs on a fresh context
-(`test_token_read_in_place`, `test_token_read_in_place_survives_nested`). An argument the action's body never names is
+`var` and a value whose declared type the driver never finalizes (a basic value, a string, a pointer, a
+function value), whose slot is passed to the action as it is: the token's struct parameter takes it by
+reference, the value's parameter by value, and no write reaches either slot before the action returns -
+the result is written after it, and a nested parse runs on a fresh context
+(`test_token_read_in_place`, `test_token_read_in_place_survives_nested`, `test_reduce_loads_named_values`). An argument the action's body never names is
 not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
 a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
 is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
@@ -69,7 +70,7 @@ is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drop
 stack after the action returns, the right-hand side's reads all done. A symbol no action takes - a
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
-replaces what it held: a stale slot holds a moved-out default, or a symbol no action took, or what
+replaces what it held: a stale slot holds a moved-out default, a copyable value or token read in place, or a symbol no action took, or what
 a failed parse left below its top. What the write replaces is finalized by the rule of
 `#value-drops`. Two rules writing one stack never meet in a slot, since a
 slot holds one symbol at a time; the classes of `#unit-reduce` stay the unit of sharing because a

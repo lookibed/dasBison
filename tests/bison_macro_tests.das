@@ -4953,14 +4953,29 @@ def test_driver_terminal_inline(t : T?) {
     }
 }
 
-[test(description = "a reduce moves out only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both values and moves both")]
+[test(description = "a reduce reads only the values its action names: the action of t: NUM takes its token and never names it, so its reduce function reads no token slot and calls the action on the parser alone; e: e '+' t names both int values and passes both slots to the action, moving neither out; a value of a type the driver may finalize is moved out")]
 def test_reduce_loads_named_values(t : T?) {
     let unnamed = walk_driver(2, "uf`bison`red`3")
     t |> equal(unnamed.issues, "")
     t |> equal(count(unnamed.text, "bison`toks"), 0, unnamed.text)
     t |> equal(count(unnamed.text, "bison`a0"), 0, unnamed.text)
     let named = walk_driver(2, "uf`bison`red`1")
-    t |> equal(count(named.text, "<- bison`s.bison`v`"), 2, named.text)
+    t |> equal(count(named.text, "<- bison`s.bison`v`"), 0, named.text)
+    t |> equal(count(named.text, "bison`s.bison`v`1[bison`depth]"), 2, named.text)
+    t |> equal(count(named.text, "bison`s.bison`v`1[(bison`depth + 2)]"), 1, named.text)
+    var arrays = dispatch_module(2)
+    for (from, to in ["$(a : int) => a\n    rule(\"e\", \"e '+' t\") <| $(a, b : int) => a + b", "rule(\"e\", \"t\")\n", "rule(\"t\", \"'(' e ')'\") <| $(a : int) => a"],
+                     ["$(a : array<int>) => length(a)\n    rule(\"e\", \"e '+' t\") <| $(a : array<int>; b : int) : array<int> \{\n        var r <- a\n        r |> push(b)\n        return <- r\n    \}",
+                      "rule(\"e\", \"t\") <| $(b : int) : array<int> \{\n        return <- [b]\n    \}\n", "rule(\"t\", \"'(' e ')'\") <| $(a : array<int>) => length(a)"]) {
+        t |> success(find(arrays, from) >= 0, from)
+        arrays = replace(arrays, from, to)
+    }
+    var moved = ""
+    let issues = compiled_body("moved.das", arrays, "uf`bison`red`1") $(body) {
+        moved = describe(body)
+    }
+    t |> equal(issues, "")
+    t |> equal(count(moved, "<- bison`s.bison`v`"), 1, moved)
 }
 
 //! a grammar module that parses from a global initializer declared after its `[bison]` function and
