@@ -57,7 +57,11 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 (`#unit-reduce`), and a shifted token in slot `k` of the token stack - bison's value stack beside its
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
-local, so the slot is left holding the type's default. An argument the action's body never names is
+local, so the slot is left holding the type's default - except a token the action does not declare
+`var`, whose slot is passed to the action as it is: the action's struct parameter takes it by
+reference, and no write reaches the token stack before the next shift over that slot - the result goes
+to a value stack after the action returns, and a nested parse runs on a fresh context
+(`test_token_read_in_place`, `test_token_read_in_place_survives_nested`). An argument the action's body never names is
 not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
 a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
 is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
