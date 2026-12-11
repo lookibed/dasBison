@@ -4534,7 +4534,16 @@ def private array_values_module : string {
         + "    rule(\"e\", \"t\")\n"
         + "    rule(\"t\", \"NUM\") <| $(n : FlexToken) : int => 1\n"
         + "    rule(\"t\", \"'(' e ')'\") <| $(a : int) : int => a\n\}\n")
-    return dispatch_module(2) + ua + ui
+    let uc = ("[bison(tokens = Tok, lexer = lx)]\ndef uc(var p : Parser) : int \{\n"
+        + "    rule(\"s\", \"lst\") <| $(v : int) => v\n"
+        + "    rule(\"lst\", \"NUM lst\") <| $(n : FlexToken; a : int) : int => a + 1\n"
+        + "    rule(\"lst\", \"\") <| $() : int => 0\n\}\n")
+    let ud = ("typedef VI = int\n[bison(tokens = Tok, lexer = lx)]\ndef ud(var p : Parser) : int \{\n"
+        + "    rule(\"s\", \"lst\")\n"
+        + "    rule(\"s\", \"'(' NUM ')'\") <| $(n : FlexToken) : VI => 7\n"
+        + "    rule(\"lst\", \"NUM lst\") <| $(n : FlexToken; a : int) : int => a + 1\n"
+        + "    rule(\"lst\", \"\") <| $() : int => 0\n\}\n")
+    return dispatch_module(2) + ua + ui + uc + ud
 }
 
 //! the text of the function `func` of `array_values_module()`, "" when the module declares none
@@ -4546,7 +4555,7 @@ def private walk_array_values(func : string) : tuple<text : string; issues : str
     return (text = text, issues = issues)
 }
 
-[test(description = "a reduce function writes with no guard a value of a type the driver never finalizes, as an action declares it for the value's rule - a result (ui, every action declaring int) or an argument (uf, whose results are left to inference and whose arguments are int): their reduce functions write slot depth with no bison_grow; top: e of ua, an int result left to inference that no argument takes, keeps the guard")]
+[test(description = "a reduce function writes with no guard a value of a type the driver never finalizes, as an action declares it for the value's rule - a result (ui, every action declaring int) or an argument (uf, whose results are left to inference and whose arguments are int): their reduce functions write slot depth with no bison_grow; top: e of ua, an int result left to inference that no argument takes, keeps the guard; the types are read over every rule of a class - the empty lst of uc, whose class's least rule s declares nothing, writes with no guard, and the empty lst of ud, whose class is written as VI and as int, keeps the guard")]
 def test_value_stacks_in_room(t : T?) {
     for (fn in ["ui`bison`red`0", "ui`bison`red`1", "ui`bison`red`3", "ui`bison`red`4"]) {
         let got = walk_array_values(fn)
@@ -4562,6 +4571,12 @@ def test_value_stacks_in_room(t : T?) {
     let inferred = walk_array_values("ua`bison`red`0")
     t |> equal(inferred.issues, "")
     t |> equal(count(inferred.text, "bison_grow"), 1, inferred.text)
+    let class_wide = walk_array_values("uc`bison`red`2")
+    t |> equal(class_wide.issues, "")
+    t |> equal(count(class_wide.text, "bison_grow"), 0, "lst: \"\" shares s's stack, whose rule declares nothing: {class_wide.text}")
+    let disagree = walk_array_values("ud`bison`red`3")
+    t |> equal(disagree.issues, "")
+    t |> equal(count(disagree.text, "bison_grow"), 1, "a class written as VI and as int stays out: {disagree.text}")
 }
 
 [test(description = "a reduce function guards its write of a value of a type that needs a delete by the stack's length only when it moved no value out of that stack: over array values e: e '+' t and t: '(' e ')' read a slot of the stack they write, at the reduce's depth or above, and write with no guard; t: NUM reads none of it and keeps the guard")]
@@ -4633,8 +4648,8 @@ def test_emitted_code_linear_in_rules(t : T?) {
 //! the bound of `test_nodes_per_rule_bounded`: the nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
 //! stacks read as the context's fields, an int value passed in its slot, a named token moved out and the
-//! value write unguarded after its own stack's read - 312 when the action names its token, 287 when it does
-//! not (no read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the
+//! value write unguarded after its own stack's read - 313 when the action names its token, 288 when it does
+//! not (no read, one gate check); the bound holds both shapes, the named one with 5 to spare, and the
 //! smallest statement put back as a template adds 20 at the least
 let private NODES_PER_RULE = 318
 

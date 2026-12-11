@@ -111,9 +111,10 @@ def private shift_stacks(spec : BisonSpec) : array<string> => <- spec.positions 
 def private room_grow_name(spec : BisonSpec) : string => "{spec.func_name}`bison`room_grow"
 
 //! the cold function `room_grow_name`: every stack of the room - the shift's and `spec.room` - whose
-//! length slot `bison`i` is past grown (`bison_grow`), then the shortest of their lengths, each one: a
-//! panic between two grows leaves them unequal on a context a later parse reuses. One function per
-//! driver, so the room's terms are emitted once, not at every gate
+//! length slot `bison`i` is past grown (`bison_grow`), then the shortest of their lengths, each one,
+//! kept in the context's `bison`room` field and answered: a panic between two grows leaves the stacks
+//! unequal and the field at its last value. One function per driver, so the room's terms are emitted
+//! once, not at every gate
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_string) : bool {
     var blk = new ExprBlock(at = at)
@@ -129,6 +130,7 @@ def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_stri
         continue if (i == 0)
         blk.list |> push <| room_less(stack, at)
     }
+    blk.list |> push <| new ExprCopy(at = at, op := "=", left = room_field(at), right = var_node("bison`room", at))
     blk.list |> push <| new ExprReturn(at = at, subexpr = var_node("bison`room", at))
     var fn <- new Function(at = at, atDecl = at, name := room_grow_name(spec), flags = FunctionFlags.privateFunction)
     var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec))
@@ -150,10 +152,14 @@ def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_stri
     return true
 }
 
-//! `bison`room` set at a parse's start: the room grow function at slot -1, which grows nothing
-def private room_set(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
-    var call = call_node(room_grow_name(spec), [var_node("bison`s", at), new ExprConstInt(at = at, value = -1)], at)
-    var set : ExpressionPtr = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = call)
+//! the context's field `bison`room`: the room the cold function answered last, after all its grows
+def private room_field(at : LineInfo) : ExpressionPtr => new ExprField(at = at, value = var_node("bison`s", at), name := "bison`room")
+
+//! `bison`room` set at a parse's start from the context's field, one read: the field is written only at
+//! the end of the cold function, after every grow, and stacks only grow, so it is at most every room
+//! stack's length; a new context holds 0
+def private room_set(at : LineInfo) : array<ExpressionPtr> {
+    var set : ExpressionPtr = new ExprCopy(at = at, op := "=", left = var_node("bison`room", at), right = room_field(at))
     return <- [set]
 }
 
@@ -925,38 +931,58 @@ def private driver_stacks(spec : BisonSpec; vals : BisonValues) : array<string> 
 }
 
 //! the value stacks in the shift's room: those whose values are of a type the driver never finalizes
-//! (`may_finalize` false), as the macro reads it before inference from a type the type gate holds the
-//! stack's values to - a result an action of the stack's rule declares, or an argument some action
-//! declares for a value of that rule; a stack with neither, or whose type is a reference, stays out
+//! (`may_finalize` false; not a smart pointer, not a reference), as the macro reads it before inference
+//! from the types written for the stack's class (`class_types`): at least one, all one type as written
 [arch(at="../ARCHITECTURE_STACKS.md#stack-tops")]
 def private room_stacks(spec : BisonSpec; g : TextGrammar; vals : BisonValues) : array<string> {
     var out : array<string>
     for (r, k in count(), vals.rule_action) {
         continue if (k < 0 || vals.stack_of[r] != r)
-        let decl = gated_type(spec, g, vals, r)
-        continue if (decl == null || decl.flags.ref || may_finalize(decl))
-        out |> push(stack_name(vals, r))
+        let decls <- class_types(spec, g, vals, r)
+        continue if (empty(decls))
+        let first = decls[0]
+        continue if (first.flags.ref || first.flags.smartPtr || may_finalize(first))
+        let text = type_text(first)
+        var agree = true
+        for (d in decls) {
+            agree = agree && !d.flags.ref && type_text(d) == text
+        }
+        if (agree) {
+            out |> push(stack_name(vals, r))
+        }
     }
     return <- out
 }
 
-//! the first type the type gate holds the values of rule `r` to, as written: a result an action of `r`
-//! declares, else an argument an action declares at a right-hand-side position of `r`; null when none
-def private gated_type(spec : BisonSpec; g : TextGrammar; vals : BisonValues; r : int) : TypeDecl const? {
-    for (i, rl in count(), spec.rules) {
-        continue if (g.builder.prods[i].lhs != r || rl.action == null)
-        let res = rl.action.returnType
-        return res if (res != null && !res.isAuto)
-    }
+//! a type as written: the text two declarations of one type share
+def private type_text(t : TypeDeclPtr) : string => describe(t)
+
+//! every type written for the values of the class whose least rule is `root`: each result an action of
+//! a rule of the class declares, and each argument an action declares at a right-hand-side position of
+//! a rule of the class, less the const a block argument has
+def private class_types(spec : BisonSpec; g : TextGrammar; vals : BisonValues; root : int) : array<TypeDeclPtr> {
+    var out : array<TypeDeclPtr>
     for (i, rl in count(), spec.rules) {
         continue if (rl.action == null)
+        let lhs = g.builder.prods[i].lhs
+        if (vals.rule_yields[lhs] && stack_root(vals, lhs) == root) {
+            let res = rl.action.returnType
+            if (res != null && !res.isAuto) {
+                out |> push <| clone_type(res)
+            }
+        }
         for (k, j in count(), vals.values[i]) {
             let s = g.builder.prods[i].rhs[j]
-            continue if (!sym_is_rule(s) || sym_rule_of(s) != r || k >= length(rl.action.arguments))
-            return rl.action.arguments[k]._type
+            continue if (!sym_is_rule(s) || k >= length(rl.action.arguments))
+            let r = sym_rule_of(s)
+            if (vals.rule_yields[r] && stack_root(vals, r) == root) {
+                var arg <- clone_type(rl.action.arguments[k]._type)
+                arg.flags.constant = false
+                out |> push(arg)
+            }
         }
     }
-    return null
+    return <- out
 }
 
 //! the public struct a parse's kept stacks live in, one field per stack
@@ -1009,6 +1035,7 @@ def private add_stack_context(spec : BisonSpec; vals : BisonValues; parser_type 
         st |> add_structure_field(name, stack_type(spec, vals, parser_type, at, name, stack), default<ExpressionPtr>)
     }
     st |> add_structure_field("bison`busy", qmacro_type(type<bool>), default<ExpressionPtr>)
+    st |> add_structure_field("bison`room", qmacro_type(type<int>), default<ExpressionPtr>)
     if (spec.counters) {
         st |> add_structure_field("counts", qmacro_type(type<BisonCounts>), default<ExpressionPtr>)
     }
@@ -2320,7 +2347,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var shift <- make_shift(spec, positions.shift, subst.shift, c)
     var accept <- make_accept(spec, root_stack, subst.accept)
     var start <- slot_write(spec, "bison`states", qmacro(0), qmacro(0), false)
-    var room <- room_set(spec, at)
+    var room <- room_set(at)
     var run <- qmacro_block_to_array() {
         $b(start)
         var bison`sp = 1
