@@ -20,6 +20,15 @@ def private cc_lex(var lx : FlexLexer) : bool {
     }
 }
 
+[flex]
+def private cc_lex2(var lx : FlexLexer) : bool {
+    rule("[A-Za-z;+!#*-]") {
+        lx |> emit(first_character(text(lx)))
+    }
+    rule("[ ]+") {
+    }
+}
+
 var private g_user = 0
 var private g_made = 0
 var private g_fin = 0
@@ -41,6 +50,31 @@ def private finalize(var a : array<string>) {
 
 [unused_argument(a)]
 def private finalize(var a : table<int; int>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : table<string; int>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : array<array<array<int>>>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : array<array<int>>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : table<int; array<int>>) {
+    g_user++
+}
+
+[unused_argument(a)]
+def private finalize(var a : table<int; table<int; array<int>>>) {
     g_user++
 }
 
@@ -132,6 +166,96 @@ def private make_f() : tuple<CcFin; int> {
     return <- f
 }
 
+variant CcVar2 {
+    a : array<int>
+    t : table<int; int>
+    i : int
+}
+
+variant CcVu {
+    i : int
+    u : CcFin
+}
+
+def private make_tsi() : table<string; int> {
+    var x : table<string; int>
+    x |> insert("one", 1)
+    return <- x
+}
+
+def private make_aaa() : array<array<array<int>>> {
+    var x : array<array<array<int>>>
+    x |> emplace(make_b())
+    return <- x
+}
+
+def private make_tta() : table<int; table<int; array<int>>> {
+    var x : table<int; table<int; array<int>>>
+    var y : table<int; array<int>>
+    y |> emplace(1, make_a())
+    x |> emplace(1, y)
+    return <- x
+}
+
+def private make_ut() : tuple<table<int; int>; int> {
+    var x : tuple<table<int; int>; int>
+    x._0 <- make_t()
+    return <- x
+}
+
+//! `k` picks the active member: 0 none assigned, 1 the table, 2 the int
+def private make_v2(k : int) : CcVar2 {
+    var x : CcVar2
+    if (k == 1) {
+        var t <- make_t()
+        unsafe {
+            set_variant_index(x, 1)
+            x.t <- t
+        }
+    } elif (k == 2) {
+        unsafe {
+            set_variant_index(x, 2)
+            x.i = 12345
+        }
+    }
+    return <- x
+}
+
+def private make_d23() : array<int>[2][3] {
+    var x : array<int>[2][3]
+    x[0][0] <- make_a()
+    x[1][2] <- make_a()
+    return <- x
+}
+
+def private make_r() : array<int> {
+    var x : array<int>
+    x |> reserve(1000)
+    return <- x
+}
+
+def private make_g() : array<int> {
+    var x : array<int>
+    x |> resize(20000)
+    return <- x
+}
+
+def private make_tf() : table<int; CcFin> {
+    var x : table<int; CcFin>
+    x |> emplace(1, make_w())
+    return <- x
+}
+
+def private make_vu() : CcVu {
+    var x : CcVu
+    var w <- make_w()
+    unsafe {
+        set_variant_index(x, 1)
+        x.u <- w
+    }
+    return <- x
+}
+
 //! the default message, or with `g_recover` the refused token taken as `;`
 [unused_argument(p, r, expected)]
 def private cc_hook(p : Parser; r : bison_parser::BisonRefusal; expected : block<() : array<int>>) : bison_parser::BisonAnswer =>
@@ -154,7 +278,7 @@ def cc_calc(var p : Parser) : int {
         return 0
     }
     rule("top", "g ';'") <| $(x : array<int>) => length(x)
-    rule("top", "'n'") <| $() => cc_nested(false)
+    rule("top", "'n'") <| $() => cc_nested(0)
     rule("g", "a '-'") <| $(var x : array<int>) : array<int> {
         bison_refuse(p, "minus")
         return <- x
@@ -195,7 +319,7 @@ def cc_deep(var p : Parser) : int {
     rule("top", "f ';'") <| $(x : tuple<CcFin; int>) => length(x._0.data)
     rule("top", "b m u v d e f '!'") <| $(b : array<array<int>>; m : table<string; array<int>>; u : tuple<array<int>; int>;
                                           v : CcVar; d : array<int>[2]; e : array<CcFin>; f : tuple<CcFin; int>) => 1
-    rule("top", "'n'") <| $() => cc_nested(true)
+    rule("top", "'n'") <| $() => cc_nested(1)
     rule("b", "'b'") <| $() => make_b()
     rule("b", "b '+'") <| $(var x : array<array<int>>) : array<array<int>> {
         x |> emplace(make_a())
@@ -209,12 +333,77 @@ def cc_deep(var p : Parser) : int {
     rule("f", "'f'") <| $() => make_f()
 }
 
+// the shapes `cc_deep` has no symbol for: `a` a string-keyed table, `b` three levels of arrays, `c` a
+// table of tables, `d` a tuple holding a table, `e` `f` `g` a variant with its table, its int or
+// nothing assigned, `h` array<int>[2][3], `i` `j` an array moved and cloned on by `+`, `k` an array
+// reserved only, `l` a large one, `m` a table of the module's struct, `o` a variant holding it; `!` `#`
+// `*` take twelve unnamed and accept, panic or refuse, `n` runs a nested parse
+[bison(tokens = CcTok, lexer = cc_lex2, on_error = cc_hook)]
+def cc_rows(var p : Parser) : int {
+    rule("top", "a ';'") <| $(x : table<string; int>) => length(x)
+    rule("top", "b ';'") <| $(x : array<array<array<int>>>) => length(x)
+    rule("top", "c ';'") <| $(x : table<int; table<int; array<int>>>) => length(x)
+    rule("top", "d ';'") <| $(x : tuple<table<int; int>; int>) => length(x._0)
+    rule("top", "e ';'") <| $(x : CcVar2) => x is t ? 1 : 0
+    rule("top", "f ';'") <| $(x : CcVar2) => x is i ? 1 : 0
+    rule("top", "g ';'") <| $(x : CcVar2) => x is a ? 1 : 0
+    rule("top", "h ';'") <| $(x : array<int>[2][3]) => length(x[1][2])
+    rule("top", "i ';'") <| $(x : array<int>) => length(x)
+    rule("top", "j ';'") <| $(x : array<int>) => length(x)
+    rule("top", "k ';'") <| $(x : array<int>) => length(x)
+    rule("top", "l ';'") <| $(x : array<int>) => !empty(x) ? 1 : 0
+    rule("top", "m ';'") <| $(x : table<int; CcFin>) => length(x)
+    rule("top", "o ';'") <| $(x : CcVu) => x is u ? 1 : 0
+    rule("top", "a b c d e f g h k l m o '!'") <| $(a : table<string; int>; b : array<array<array<int>>>;
+                                                    c : table<int; table<int; array<int>>>; d : tuple<table<int; int>; int>;
+                                                    e : CcVar2; f : CcVar2; g : CcVar2; h : array<int>[2][3]; k : array<int>;
+                                                    l : array<int>; m : table<int; CcFin>; o : CcVu) => 1
+    rule("top", "a b c d e f g h k l m o '#'") <| $(a : table<string; int>; b : array<array<array<int>>>;
+                                                    c : table<int; table<int; array<int>>>; d : tuple<table<int; int>; int>;
+                                                    e : CcVar2; f : CcVar2; g : CcVar2; h : array<int>[2][3]; k : array<int>;
+                                                    l : array<int>; m : table<int; CcFin>; o : CcVu) : int {
+        panic("boom")
+    }
+    rule("top", "a b c d e f g h k l m o '*'") <| $(a : table<string; int>; b : array<array<array<int>>>;
+                                                    c : table<int; table<int; array<int>>>; d : tuple<table<int; int>; int>;
+                                                    e : CcVar2; f : CcVar2; g : CcVar2; h : array<int>[2][3]; k : array<int>;
+                                                    l : array<int>; m : table<int; CcFin>; o : CcVu) : int {
+        bison_refuse(p, "refused")
+        return 0
+    }
+    rule("top", "'n'") <| $() => cc_nested(2)
+    rule("a", "'a'") <| $() => make_tsi()
+    rule("b", "'b'") <| $() => make_aaa()
+    rule("c", "'c'") <| $() => make_tta()
+    rule("d", "'d'") <| $() => make_ut()
+    rule("e", "'e'") <| $() => make_v2(1)
+    rule("f", "'f'") <| $() => make_v2(2)
+    rule("g", "'g'") <| $() => make_v2(0)
+    rule("h", "'h'") <| $() => make_d23()
+    rule("i", "'i'") <| $() => make_a()
+    rule("i", "i '+'") <| $(var x : array<int>) : array<int> {
+        var y <- x
+        y |> push(2)
+        return <- y
+    }
+    rule("j", "'j'") <| $() => make_a()
+    rule("j", "j '+'") <| $(var x : array<int>) : array<int> {
+        var y := x
+        y |> push(2)
+        return <- y
+    }
+    rule("k", "'k'") <| $() => make_r()
+    rule("l", "'l'") <| $() => make_g()
+    rule("m", "'m'") <| $() => make_tf()
+    rule("o", "'o'") <| $() => make_vu()
+}
+
 //! a nested parse of `g_nsrc` by the grammar the outer parse runs, inside its action: 1 when it
 //! accepted, 0 when it was refused, which leaves its values on the nested context's stacks
-def private cc_nested(deep : bool) : int {
+def private cc_nested(grammar : int) : int {
     var q : Parser
     parser_open(q, g_nsrc, "")
-    let v = deep ? cc_deep(q) : cc_calc(q)
+    let v = cc_run_grammar(q, grammar)
     let accepted = !q.failed && v >= 0
     invoke(g_free_parser, q)
     return accepted ? 1 : 0
@@ -225,17 +414,27 @@ def cc_set_parser_free(f : function<(var q : Parser) : void>) {
     g_free_parser = f
 }
 
-//! `src` parsed over `p` by `cc_deep` with `deep`, else by `cc_calc`; `mend` takes a refused token as
+//! a parse over `p` by grammar `grammar`: 0 `cc_calc`, 1 `cc_deep`, 2 `cc_rows`
+def private cc_run_grammar(var p : Parser; grammar : int) : int {
+    if (grammar == 1) {
+        return cc_deep(p)
+    } elif (grammar == 2) {
+        return cc_rows(p)
+    }
+    return cc_calc(p)
+}
+
+//! `src` parsed over `p` by grammar `grammar` (`cc_run_grammar`); `mend` takes a refused token as
 //! `;`, `nsrc` is the input of a nested parse: its value and the error text, or `panic` with the
 //! context released
-def cc_parse(var p : Parser; src : string; mend, deep : bool; nsrc : string) : string {
+def cc_parse(var p : Parser; src : string; mend : bool; grammar : int; nsrc : string) : string {
     g_recover = mend
     g_nsrc = nsrc
     parser_open(p, src, "")
     var v = -1
     var text = ""
     try {
-        v = deep ? cc_deep(p) : cc_calc(p)
+        v = cc_run_grammar(p, grammar)
         text = p.failed ? "{v} {p.err}" : "{v}"
     } recover {
         cc_release()
@@ -245,10 +444,11 @@ def cc_parse(var p : Parser; src : string; mend, deep : bool; nsrc : string) : s
     return text
 }
 
-//! both grammars' parse contexts released
+//! every grammar's parse context released
 def cc_release() {
     cc_calc_release()
     cc_deep_release()
+    cc_rows_release()
 }
 
 //! the calls of the module's container finalizers, the `CcFin` values made, and the ones finalized
