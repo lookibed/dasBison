@@ -86,22 +86,21 @@ def private make_fin() : ClashFin {
     return <- ClashFin(data = [1.0], id = 2)
 }
 
-//! a struct without a `finalize` of its own: the driver walks it, dropping its fields
+//! a struct without a `finalize` of its own: the driver walks it, dropping its field by
+//! `bison_parser::bison_drop_value`, never by the module's own spelling
 struct ClashBox {
-    f : ClashFin
     a : array<int>
 }
 
 def private make_box() : ClashBox {
     var b : ClashBox
-    b.f <- make_fin()
     b.a |> push(1)
     return <- b
 }
 
 // a grammar whose module defines functions spelled like the driver's helpers and the builtins its code
 // calls, each with a signature the call matches, and a struct named like one of the package's: `s`
-// takes a finalized value or a struct holding one and never names it, `o` is empty, `-` refuses from its action, `*` marks the
+// takes a finalized value or a struct holding an array and never names it, `o` is empty, `-` refuses from its action, `*` marks the
 // parse failed by hand
 [bison(tokens = ClashTok, lexer = clash_scan)]
 def clash_calc(var p : ClashParser) : int {
@@ -168,6 +167,11 @@ def private bison_drop_slot(var stack : array<ClashFin>; i : int) {
 
 [unused_argument(value)]
 def private bison_drop_value(var value : ClashFin) {
+    g_user++
+}
+
+[unused_argument(value)]
+def private bison_drop_value(var value : array<int>) {
     g_user++
 }
 

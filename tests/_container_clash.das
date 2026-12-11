@@ -193,8 +193,39 @@ struct CcSo {
     n : int
 }
 
+//! three levels of structs without a finalize of their own
 struct CcSn {
+    w : CcSo
+    a : array<int>
+}
+
+//! a variant whose active member is a struct the driver walks, or an int
+variant CcVs {
+    s : CcSc
+    i : int
+}
+
+//! structs the language's lookup does not answer as walkable - a field with a `finalize` of its own,
+//! an iterator field - deleted as they were: the generated finalizer runs the module's finalize of
+//! the container field
+struct CcSf {
     w : CcFin
+    a : array<int>
+}
+
+struct CcSi {
+    i : iterator<int>
+    a : array<int>
+}
+
+//! structs that are not safe to delete - a lambda field, a raw pointer field - never dropped
+struct CcSl {
+    l : lambda<() : int>
+    a : array<int>
+}
+
+struct CcSp {
+    p : CcSc?
     a : array<int>
 }
 
@@ -256,7 +287,45 @@ def private make_so() : CcSo {
     return <- x
 }
 
-def private make_sn() : CcSn => <- CcSn(w <- make_w(), a <- make_a())
+def private make_sn() : CcSn => <- CcSn(w <- make_so(), a <- make_a())
+
+//! `k` picks the active member: 1 the struct, 2 the int
+def private make_vs(k : int) : CcVs {
+    var x : CcVs
+    if (k == 1) {
+        var s <- make_sc()
+        unsafe {
+            x.s <- s
+        }
+    } else {
+        unsafe {
+            set_variant_index(x, 1)
+            x.i = 7
+        }
+    }
+    return <- x
+}
+
+def private make_sf() : CcSf => <- CcSf(w <- make_w(), a <- make_a())
+
+def private make_si() : CcSi {
+    var n <- make_a()
+    var g <- generator<int> capture(<- n) {
+        yield length(n)
+        return false
+    }
+    return <- CcSi(i <- g, a <- make_a())
+}
+
+def private make_sl() : CcSl {
+    var n <- make_a()
+    var l <- @capture(<- n) () : int {
+        return length(n)
+    }
+    return <- CcSl(l <- l, a <- make_a())
+}
+
+def private make_sp() : CcSp => <- CcSp(p = new CcSc(), a <- make_a())
 
 def private make_ss() : CcSs => <- CcSs(s = "s", a <- make_a())
 
@@ -502,7 +571,10 @@ def cc_rows(var p : Parser) : int {
 }
 
 // struct values: a letter `A`..`O` reads one named, `+` moves one on, `!` `#` `*` take twelve unnamed
-// and accept, panic or refuse, `H` holds a `@do_not_delete` field, `n` runs a nested parse
+// and accept, panic or refuse, `H` holds a `@do_not_delete` field, `P` `Q` a variant holding a struct
+// or an int, `A x` moves a field out in the action, `y` clones a struct on, `R` `U` `V` `W` the shapes
+// the walk leaves (a field with a finalize of its own, an iterator, a lambda, a raw pointer), `n` runs a
+// nested parse
 [bison(tokens = CcTok, lexer = cc_lex2, on_error = cc_hook)]
 def cc_struct(var p : Parser) : int {
     rule("top", "A ';'") <| $(x : CcSc) => length(x.a)
@@ -511,7 +583,19 @@ def cc_struct(var p : Parser) : int {
     rule("top", "D ';'") <| $(x : CcSv) => x.v is a ? 1 : 0
     rule("top", "E ';'") <| $(x : CcSd) => length(x.d[1])
     rule("top", "F ';'") <| $(x : CcSo) => length(x.s.a)
-    rule("top", "G ';'") <| $(x : CcSn) => length(x.w.data)
+    rule("top", "G ';'") <| $(x : CcSn) => length(x.w.s.a)
+    rule("top", "P ';'") <| $(x : CcVs) => x is s ? 1 : 0
+    rule("top", "Q ';'") <| $(x : CcVs) => x is i ? 1 : 0
+    rule("top", "A 'x'") <| $(var x : CcSc) : int {
+        var y <- x.a
+        let n = length(y)
+        builtin::finalize(y)
+        return n
+    }
+    rule("top", "R ';'") <| $(x : CcSf) => length(x.w.data)
+    rule("top", "U ';'") <| $(x : CcSi) => length(x.a)
+    rule("top", "V ';'") <| $(x : CcSl) => length(x.a)
+    rule("top", "W ';'") <| $(x : CcSp) => length(x.a)
     rule("top", "H ';'") <| $(x : CcSk) => length(x.k)
     rule("top", "I ';'") <| $(x : CcSs) => length(x.a)
     rule("top", "K ';'") <| $(x : CcSc) => length(x.a)
@@ -535,6 +619,11 @@ def cc_struct(var p : Parser) : int {
         x.a |> push(2)
         return <- x
     }
+    rule("A", "A 'y'") <| $(x : CcSc) : CcSc {
+        var y := x
+        y.a |> push(2)
+        return <- y
+    }
     rule("B", "'B'") <| $() => make_st()
     rule("C", "'C'") <| $() => make_su()
     rule("D", "'D'") <| $() => make_sv()
@@ -545,6 +634,12 @@ def cc_struct(var p : Parser) : int {
         return <- x
     }
     rule("G", "'G'") <| $() => make_sn()
+    rule("P", "'P'") <| $() => make_vs(1)
+    rule("Q", "'Q'") <| $() => make_vs(2)
+    rule("R", "'R'") <| $() => make_sf()
+    rule("U", "'U'") <| $() => make_si()
+    rule("V", "'V'") <| $() => make_sl()
+    rule("W", "'W'") <| $() => make_sp()
     rule("H", "'H'") <| $() => make_sk()
     rule("I", "'I'") <| $() => make_ss()
     rule("K", "'K'") <| $() => CcSc()

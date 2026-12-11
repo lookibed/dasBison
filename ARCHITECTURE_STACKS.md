@@ -66,17 +66,20 @@ nothing twice (`test_unnamed_value_finalized_once`, `test_unnamed_values_heap_fl
 is one call of `bison_drop_value`, which walks the value by its type: the elements of a fixed array
 or an array, a table's values and a tuple's or variant's members that need a delete are dropped the
 same way, and an array's or a table's buffer is freed by the builtin free - no `finalize` is called
-for a builtin container at any depth, so none the grammar's module defines runs. A struct whose
-finalizer daslang would generate - not a class, no `finalize` of its own in any module and no generic
-one any type matches, no raw pointer field that finalizer deletes (`typeinfo bison_walked`) - is
-walked field by field instead of deleted: each field the generated finalizer deletes (one that needs a
-delete, is not constant, not `@do_not_delete`, not a captured reference; iterators first) is dropped
-the same way (`typeinfo bison_field_drops`), and the struct is zeroed as `delete` leaves it, so a
-container field calls no `finalize` of the module and a `@do_not_delete` field keeps what it holds. The
-generated finalizer would be compiled in the grammar's module and finalize a container field by the
-module's `finalize` of the field's type. A struct with a `finalize` of its own, at the top or as a
-field, and an iterator are deleted: that `finalize` runs once per value
-(`test_container_values_freed_by_builtin`, `test_helpers_resolve_to_bison`). A value a failed
+for a builtin container at any depth, so none the grammar's module defines runs. A struct is walked
+field by field instead of deleted only when `typeinfo is_pod_delete` holds for it: that trait asks
+daslang's own finalizer lookup - the one `delete` makes - and holds when it finds no `finalize` but
+the generated one, for the struct and every struct inside it, and nothing inside is an iterator, a
+block, a lambda or a pointer the delete would free. The walk drops each field the generated finalizer
+deletes (one that needs a delete, is not constant, not `@do_not_delete`, not a captured reference;
+iterators first) the same way (`typeinfo bison_walk::bison_field_drops`, a module both `bison_parser`
+and `bison_macro` require) and zeroes the struct as `delete` leaves it, so a container field calls no
+`finalize` of the module and a `@do_not_delete` field keeps what it holds. Any other struct is
+deleted, so a `finalize` `delete` finds runs once per value, however it is spelled
+(`test_struct_finalize_lookup`); that includes a struct without one of its own that holds a struct
+with one or an iterator, whose generated finalizer, compiled in the grammar's module, still finalizes
+a container field by the module's `finalize` of the field's type (`FOLLOWUP_LEDGER.md`, "a struct the
+language's lookup does not answer"; `test_container_values_freed_by_builtin`). A value a failed
 parse - a refused token, the end of input, an action's refusal, a panic - leaves on a stack is
 finalized by the next write over its slot, so a context holds at most one parse's leftovers and the
 heap stays flat across failed parses (`test_left_values_heap_flat`, `test_unit_reduce_heap_values`);
