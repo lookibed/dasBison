@@ -4585,11 +4585,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
 
 //! the bound of `test_nodes_per_rule_bounded`: the nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
-//! stacks read as the context's fields, a named token and int value passed in their slots and the value
-//! write unguarded after its own stack's read - 294 when the action names its token, 287 when it does not
-//! (no read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the smallest
-//! statement put back as a template adds 20 at the least
-let private NODES_PER_RULE = 300
+//! stacks read as the context's fields, an int value passed in its slot, a named token moved out and the
+//! value write unguarded after its own stack's read - 312 when the action names its token, 287 when it does
+//! not (no read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the
+//! smallest statement put back as a template adds 20 at the least
+let private NODES_PER_RULE = 318
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
@@ -5188,6 +5188,28 @@ def test_value_in_place_is_a_copy(t : T?) {
     t |> equal(ctx.bison`v`2[4], 5, "the slot of the second w's value after the parse (slot 0 is the start state's): {ctx.bison`v`2}")
 }
 
+//! an operator on ints that writes its left operand, which an action applies to a token's field
+def operator ^^(var a : int&; b : int) : int {
+    a = 7
+    return b
+}
+
+//! a grammar whose token action hands a field to the writing operator `^^`
+[bison(tokens = AlTok, lexer = al_scan)]
+def wo_calc(var p : AlParser) : int {
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "NUM") <| $(n : AlToken) => n.value ^^ 1
+}
+
+[test(description = "an action that hands a token's field to a user operator taking it `var` compiles and gives main's value: 1 + 2 + 3 with each field written by `^^` and 1 returned gives 3")]
+def test_token_field_to_writing_operator(t : T?) {
+    var p : AlParser
+    al_open(p, "1 + 2 + 3")
+    t |> equal(wo_calc(p), 3)
+    t |> success(!p.failed, p.err)
+}
+
 //! `src` parsed by `tn_calc` from inside its own action
 def tn_nested(src : string) : int {
     al_open(tn_inner, src)
@@ -5195,8 +5217,8 @@ def tn_nested(src : string) : int {
     return tn_calc(tn_inner)
 }
 
-[test(description = "a token is passed in its slot only when every use of it in the action's body is a field read that can only copy the value out: a move out of a field, a `return <-`, a clone into a field, a reference binding, a lambda capture, a field handed to a `var` parameter, a field under `typeinfo` and a field as a `?:` branch move the token; a field interpolated into a string is a read and passes it in place")]
-def test_token_read_in_place_whitelist(t : T?) {
+[test(description = "a token is moved out of its slot in every shape of the action's body: a move out of a field, a `return <-`, a clone into a field, a reference binding, a lambda capture, a field handed to a `var` parameter, a field under `typeinfo`, a `?:` branch and a field interpolated into a string")]
+def test_token_moved_in_every_shape(t : T?) {
     let unit = "$(n : FlexToken) => 1"
     for (body, moved in ["$(n : FlexToken) : int \{\n        var s <- n.text\n        return length(s) + n.col\n    \}",
                  "$(n : FlexToken) : int \{\n        return <- n.len\n    \}",
@@ -5207,7 +5229,7 @@ def test_token_read_in_place_whitelist(t : T?) {
                  "$(n : FlexToken) : int \{\n        swap(n.len, n.col)\n        return n.len\n    \}",
                  "$(n : FlexToken) => int(typeinfo sizeof(n.len)) + n.col",
                  "$(n : FlexToken) => n.len > 1 ? 2 : n.col"],
-                        [1, 1, 1, 1, 1, 0, 1, 1, 1]) {
+                        [1, 1, 1, 1, 1, 1, 1, 1, 1]) {
         let src = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| {body}")
         t |> success(src != dispatch_module(2), body)
         var text = ""
@@ -5219,15 +5241,15 @@ def test_token_read_in_place_whitelist(t : T?) {
     }
 }
 
-[test(description = "an action's parameter for a token passed in its slot is const, so a write the body scan missed would be a compile error at the rule; a token moved out keeps a writable parameter")]
-def test_token_in_place_parameter_const(t : T?) {
+[test(description = "an action's parameter for a token is writable, as the action declared it or not, so an operator or property taking it `var` resolves as it does for a moved token")]
+def test_token_parameter_writable(t : T?) {
     let unit = "$(n : FlexToken) => 1"
     let read = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
     let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| {unit}", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len = 3\n        return n.len\n    \}")
     t |> success(read != dispatch_module(2) && written != dispatch_module(2))
     let in_place = compiled_arg_types("arg_read.das", read, "uf`bison`act`3")
     let moved = compiled_arg_types("arg_written.das", written, "uf`bison`act`3")
-    t |> success(find(in_place, "FlexToken const") >= 0, in_place)
+    t |> success(find(in_place, "FlexToken") >= 0 && find(in_place, "FlexToken const") < 0, in_place)
     t |> success(find(moved, "FlexToken") >= 0 && find(moved, "FlexToken const") < 0, moved)
 }
 
@@ -5240,14 +5262,14 @@ def test_nested_parse_leaves_outer_slots(t : T?) {
     t |> success(!p.failed, p.err)
 }
 
-[test(description = "a reduce passes a token its action takes without `var` and whose fields the action's body only reads as the token's slot, and moves no token out; a token declared `var`, or one whose field the body writes, is moved out into a local the action may change, so no write reaches the token stack")]
-def test_token_read_in_place(t : T?) {
+[test(description = "a reduce moves every token its action names out of its slot into a local, the action's writable parameter, whatever the body does with it - a field read, a write, a `var` token - so the action sees main's token and no write reaches the token stack")]
+def test_token_moved_out(t : T?) {
     let named = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len")
     let mutable = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(var n : FlexToken) : int \{\n        n.len++\n        return n.len\n    \}")
     let written = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) : int \{\n        n.len += 1000\n        return n.len\n    \}")
     let read2 = replace(dispatch_module(2), "rule(\"t\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"t\", \"NUM\") <| $(n : FlexToken) => n.len * 2 + n.col")
     t |> success(named != dispatch_module(2) && mutable != dispatch_module(2) && written != dispatch_module(2) && read2 != dispatch_module(2))
-    for (src, moved in [named, mutable, written, read2], [0, 1, 1, 0]) {
+    for (src, moved in [named, mutable, written, read2], [1, 1, 1, 1]) {
         var text = ""
         let issues = compiled_body("token.das", src, "uf`bison`red`3") $(body) {
             text = describe(body)

@@ -60,7 +60,7 @@ enum BisonCount {
     dispatch_tests          //!< tests of the production number on a reduce's way to its work
     state_writes            //!< state stack: entries written at the top, by a shift or a goto
     token_writes            //!< token stack: the shifted token written in its slot
-    token_reads             //!< token stack: a token an action takes, moved out or passed in place
+    token_reads             //!< token stack: a token an action takes, moved out of its slot
     value_reads             //!< value stacks: a value a reduce takes from its slot, moved out or passed in place
     value_writes            //!< value stacks: a reduce's value written in its slot
     saved_writes            //!< read-time states kept on a reduce below the read
