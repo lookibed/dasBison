@@ -27,8 +27,10 @@ rule of the class declares and each argument an action declares for a value of s
 joins when there is at least one and all are one type as written; a value of another type than the
 stack's fails the compile, at the type gate's check or at the reduce function's move into the slot, so an
 agreeing declaration is the stack's type. A class with no declaration, with two that differ as written, or
-whose type is a reference, a smart pointer, an alias (a `typedef` is not resolved before inference,
-wherever it is declared), a struct, a tuple, a variant or a container stays out. A shift tests
+whose type is a reference, a smart pointer, a struct, a tuple, a variant or a container stays out. An
+alias declared before the grammar's function is its target type here, so a class written only as that
+alias joins or stays out as its target does; an alias declared after the function is an unknown name and
+stays out, and so does a class written both as an alias and as its target, two spellings that differ. A shift tests
 `sp` against `room` and a reduce `depth` before it calls the reduce function, one compare of two locals;
 `sp <= room` holds after every shift and reduce, so a reduce of one symbol or more never takes the guard,
 and an empty one has its slot `depth == sp` grown before its value is written. Past the room both call
