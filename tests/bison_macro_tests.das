@@ -4585,10 +4585,11 @@ def test_emitted_code_linear_in_rules(t : T?) {
 
 //! the bound of `test_nodes_per_rule_bounded`: the nodes a checked production makes, in the parse,
 //! its counted twin and the type checks, with every per-production statement built as a node and the
-//! stacks read as the context's fields - 359 when the action names its token, 334 when it does not (no
-//! read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the smallest
+//! stacks read as the context's fields, a named token and int value passed in their slots and the value
+//! write unguarded after its own stack's read - 294 when the action names its token, 287 when it does not
+//! (no read, one gate check); the bound holds both shapes, the named one with 6 to spare, and the smallest
 //! statement put back as a template adds 20 at the least
-let private NODES_PER_RULE = 365
+let private NODES_PER_RULE = 300
 
 //! a module whose annotations count the AST nodes `[bison]` makes: `[nodes_mark]`, before it on the same
 //! function, reads the gc root count new nodes join, and `[nodes_made]`, after it, fails the compile
