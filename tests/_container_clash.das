@@ -166,6 +166,49 @@ def private make_f() : tuple<CcFin; int> {
     return <- f
 }
 
+//! structs without a `finalize` of their own, whose generated finalizer would finalize their
+//! container fields by the finalizers above
+struct CcSc {
+    a : array<int>
+}
+
+struct CcSt {
+    t : table<int; int>
+}
+
+struct CcSu {
+    u : tuple<array<int>; int>
+}
+
+struct CcSv {
+    v : CcVar
+}
+
+struct CcSd {
+    d : array<int>[2]
+}
+
+struct CcSo {
+    s : CcSc
+    n : int
+}
+
+struct CcSn {
+    w : CcFin
+    a : array<int>
+}
+
+struct CcSs {
+    s : string
+    a : array<int>
+}
+
+//! a field the language does not delete: its buffer stays allocated after the drop
+struct CcSk {
+    @do_not_delete k : array<int>
+    a : array<int>
+}
+
 variant CcVar2 {
     a : array<int>
     t : table<int; int>
@@ -175,6 +218,66 @@ variant CcVar2 {
 variant CcVu {
     i : int
     u : CcFin
+}
+
+def private make_sc() : CcSc {
+    var x : CcSc
+    x.a <- make_a()
+    return <- x
+}
+
+def private make_st() : CcSt {
+    var x : CcSt
+    x.t <- make_t()
+    return <- x
+}
+
+def private make_su() : CcSu {
+    var x : CcSu
+    x.u <- make_u()
+    return <- x
+}
+
+def private make_sv() : CcSv {
+    var x : CcSv
+    x.v <- make_v()
+    return <- x
+}
+
+def private make_sd() : CcSd {
+    var x : CcSd
+    x.d <- make_d()
+    return <- x
+}
+
+def private make_so() : CcSo {
+    var x : CcSo
+    x.s <- make_sc()
+    return <- x
+}
+
+def private make_sn() : CcSn => <- CcSn(w <- make_w(), a <- make_a())
+
+def private make_ss() : CcSs => <- CcSs(s = "s", a <- make_a())
+
+def private make_sk() : CcSk => <- CcSk(k <- make_a(), a <- make_a())
+
+def private make_lsc() : array<CcSc> {
+    var x : array<CcSc>
+    x |> emplace(make_sc())
+    return <- x
+}
+
+def private make_msc() : table<int; CcSc> {
+    var x : table<int; CcSc>
+    x |> emplace(1, make_sc())
+    return <- x
+}
+
+def private make_osc() : tuple<CcSc; int> {
+    var x : tuple<CcSc; int>
+    x._0 <- make_sc()
+    return <- x
 }
 
 def private make_tsi() : table<string; int> {
@@ -398,6 +501,62 @@ def cc_rows(var p : Parser) : int {
     rule("o", "'o'") <| $() => make_vu()
 }
 
+// struct values: a letter `A`..`O` reads one named, `+` moves one on, `!` `#` `*` take twelve unnamed
+// and accept, panic or refuse, `H` holds a `@do_not_delete` field, `n` runs a nested parse
+[bison(tokens = CcTok, lexer = cc_lex2, on_error = cc_hook)]
+def cc_struct(var p : Parser) : int {
+    rule("top", "A ';'") <| $(x : CcSc) => length(x.a)
+    rule("top", "B ';'") <| $(x : CcSt) => length(x.t)
+    rule("top", "C ';'") <| $(x : CcSu) => length(x.u._0)
+    rule("top", "D ';'") <| $(x : CcSv) => x.v is a ? 1 : 0
+    rule("top", "E ';'") <| $(x : CcSd) => length(x.d[1])
+    rule("top", "F ';'") <| $(x : CcSo) => length(x.s.a)
+    rule("top", "G ';'") <| $(x : CcSn) => length(x.w.data)
+    rule("top", "H ';'") <| $(x : CcSk) => length(x.k)
+    rule("top", "I ';'") <| $(x : CcSs) => length(x.a)
+    rule("top", "K ';'") <| $(x : CcSc) => length(x.a)
+    rule("top", "L ';'") <| $(x : array<CcSc>) => length(x)
+    rule("top", "M ';'") <| $(x : table<int; CcSc>) => length(x)
+    rule("top", "O ';'") <| $(x : tuple<CcSc; int>) => length(x._0.a)
+    rule("top", "A B C D E F G I K L M O '!'") <| $(a : CcSc; b : CcSt; c : CcSu; d : CcSv; e : CcSd; f : CcSo; g : CcSn;
+                                                    i : CcSs; k : CcSc; l : array<CcSc>; m : table<int; CcSc>; o : tuple<CcSc; int>) => 1
+    rule("top", "A B C D E F G I K L M O '#'") <| $(a : CcSc; b : CcSt; c : CcSu; d : CcSv; e : CcSd; f : CcSo; g : CcSn;
+                                                    i : CcSs; k : CcSc; l : array<CcSc>; m : table<int; CcSc>; o : tuple<CcSc; int>) : int {
+        panic("boom")
+    }
+    rule("top", "A B C D E F G I K L M O '*'") <| $(a : CcSc; b : CcSt; c : CcSu; d : CcSv; e : CcSd; f : CcSo; g : CcSn;
+                                                    i : CcSs; k : CcSc; l : array<CcSc>; m : table<int; CcSc>; o : tuple<CcSc; int>) : int {
+        bison_refuse(p, "refused")
+        return 0
+    }
+    rule("top", "'n'") <| $() => cc_nested(3)
+    rule("A", "'A'") <| $() => make_sc()
+    rule("A", "A '+'") <| $(var x : CcSc) : CcSc {
+        x.a |> push(2)
+        return <- x
+    }
+    rule("B", "'B'") <| $() => make_st()
+    rule("C", "'C'") <| $() => make_su()
+    rule("D", "'D'") <| $() => make_sv()
+    rule("E", "'E'") <| $() => make_sd()
+    rule("F", "'F'") <| $() => make_so()
+    rule("F", "F '+'") <| $(var x : CcSo) : CcSo {
+        x.s.a |> push(2)
+        return <- x
+    }
+    rule("G", "'G'") <| $() => make_sn()
+    rule("H", "'H'") <| $() => make_sk()
+    rule("I", "'I'") <| $() => make_ss()
+    rule("K", "'K'") <| $() => CcSc()
+    rule("L", "'L'") <| $() => make_lsc()
+    rule("L", "L '+'") <| $(var x : array<CcSc>) : array<CcSc> {
+        x |> emplace(make_sc())
+        return <- x
+    }
+    rule("M", "'M'") <| $() => make_msc()
+    rule("O", "'O'") <| $() => make_osc()
+}
+
 //! a nested parse of `g_nsrc` by the grammar the outer parse runs, inside its action: 1 when it
 //! accepted, 0 when it was refused, which leaves its values on the nested context's stacks
 def private cc_nested(grammar : int) : int {
@@ -414,12 +573,14 @@ def cc_set_parser_free(f : function<(var q : Parser) : void>) {
     g_free_parser = f
 }
 
-//! a parse over `p` by grammar `grammar`: 0 `cc_calc`, 1 `cc_deep`, 2 `cc_rows`
+//! a parse over `p` by grammar `grammar`: 0 `cc_calc`, 1 `cc_deep`, 2 `cc_rows`, 3 `cc_struct`
 def private cc_run_grammar(var p : Parser; grammar : int) : int {
     if (grammar == 1) {
         return cc_deep(p)
     } elif (grammar == 2) {
         return cc_rows(p)
+    } elif (grammar == 3) {
+        return cc_struct(p)
     }
     return cc_calc(p)
 }
@@ -449,6 +610,7 @@ def cc_release() {
     cc_calc_release()
     cc_deep_release()
     cc_rows_release()
+    cc_struct_release()
 }
 
 //! the calls of the module's container finalizers, the `CcFin` values made, and the ones finalized

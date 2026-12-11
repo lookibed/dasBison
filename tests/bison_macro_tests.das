@@ -5129,18 +5129,19 @@ def test_unnamed_value_finalized_once(t : T?) {
     t |> equal(uv_counts(@@uv_hooked, "1 1", 10), int2(10, 10), "on_error")
 }
 
-[test(description = "a call the generated code makes to a helper of bison_parser or a builtin reaches it whatever the grammar's module defines: _helper_clash defines every one of the 22 helpers and length, empty, reserve and key_exists with signatures the calls match, and a struct BisonPos; its two grammars parse, refuse by default text, by an action, by a lexer error, by a flag set by hand and through an on_error hook, end before a token, run a nested parse and finalize every value exactly once, the module's own functions never called")]
+[test(description = "a call the generated code makes to a helper of bison_parser or a builtin reaches it whatever the grammar's module defines: _helper_clash defines every one of the 22 helpers and length, empty, reserve and key_exists with signatures the calls match, and a struct BisonPos; its two grammars parse a finalized value and a struct without a finalize holding one, refuse by default text, by an action, by a lexer error, by a flag set by hand and through an on_error hook, end before a token, run a nested parse and finalize every value exactly once, the module's own functions never called")]
 def test_helpers_resolve_to_bison(t : T?) {
     let before = clash_counts()
     t |> equal(before.z, 0, "calls of the grammar module's own functions at its start, the reserved context made")
     let hooked = clash_hook_calls()
-    var got <- [for (src in ["# 1 + 2", "# 1 +", "# 1 !", "# -", "# *", "# 1 + 2"]); clash_run(src)]
+    var got <- [for (src in ["# 1 + 2", "# 1 +", "% 1 +", "% 1 + 2", "# 1 !", "# -", "# *", "# 1 + 2"]); clash_run(src)]
     got |> push_from <| [for (src in ["1 < 2", "1 < 2 < 3", "1 < <", "1 2"]); clash_hooked_run(src)]
-    t |> equal(got, ["3", "0 0:0: unexpected end of input, expected one of: NUM, '-', '*'", "0 bad byte", "0 1:3: minus",
+    t |> equal(got, ["3", "0 0:0: unexpected end of input, expected one of: NUM, '-', '*'",
+                     "0 0:0: unexpected end of input, expected one of: NUM, '-', '*'", "3", "0 bad byte", "0 1:3: minus",
                      "0 0:0: starred", "3", "1 | false", "1 | true", "0 1:5: unexpected '<', expected one of: NUM", "1 | true"])
     let after = clash_counts()
-    t |> equal(after.x - before.x, 12, "values made, nested parses among them")
-    t |> equal(after.y - before.y, 12, "values finalized")
+    t |> equal(after.x - before.x, 16, "values made, nested parses among them")
+    t |> equal(after.y - before.y, 16, "values finalized")
     t |> equal(after.z - before.z, 0, "calls of the grammar module's own functions")
     t |> equal(clash_hook_calls() - hooked, 2, "the hook ran once and read a non-empty expected set")
 }
@@ -5152,8 +5153,8 @@ def private cc_free_parser(var q : Parser) {
     }
 }
 
-//! one input of `test_container_values_freed_by_builtin`: `grammar` picks `cc_calc`, `cc_deep` or
-//! `cc_rows`, `mend` takes a refused token as `;`, `nested` is the input of a nested
+//! one input of `test_container_values_freed_by_builtin`: `grammar` picks `cc_calc`, `cc_deep`,
+//! `cc_rows` or `cc_struct`, `mend` takes a refused token as `;`, `nested` is the input of a nested
 //! parse an `n` runs
 struct CcCase {
     src : string
@@ -5190,7 +5191,7 @@ def private cc_release_growth(c : CcCase) : int64 {
     return int64(heap_bytes_allocated()) - int64(h0)
 }
 
-[test(description = "a rule value is freed without any finalize the grammar's module defines for a builtin container, at any depth, and a value of the module's own type by the module's finalize once: _container_clash defines a finalize that frees nothing for array<int>, array<string> and table<int;int>; over an accept, a refusal with values on the stack, an on_error recovery, an action's refusal, an action's panic, named, moved-on and unnamed values, slot writes, a nested parse whose refused context is dropped with values on its stacks, containers as elements of an array and a table and as members of a tuple, a variant and a fixed array, and the module's struct inside an array and a tuple; a string-keyed table, three levels of arrays, a table of tables, a tuple holding a table, a variant with its table, its int or nothing assigned, array<int>[2][3], moved-on and cloned arrays, a reserved-only and a large array, a table of the module's struct and a variant holding it - those are called 0 times, the heap stays flat, and every value of the module's struct is finalized once but the ones a refusal leaves in their slots")]
+[test(description = "a rule value is freed without any finalize the grammar's module defines for a builtin container, at any depth, and a value of the module's own type by the module's finalize once: _container_clash defines a finalize that frees nothing for array<int>, array<string> and table<int;int>; over an accept, a refusal with values on the stack, an on_error recovery, an action's refusal, an action's panic, named, moved-on and unnamed values, slot writes, a nested parse whose refused context is dropped with values on its stacks, containers as elements of an array and a table and as members of a tuple, a variant and a fixed array, and the module's struct inside an array and a tuple; structs without a finalize of their own holding an array, a table, a tuple, a variant or a fixed array of containers, another such struct, the module's struct, a string, a never-allocated array, and such structs inside an array, a table and a tuple; a string-keyed table, three levels of arrays, a table of tables, a tuple holding a table, a variant with its table, its int or nothing assigned, array<int>[2][3], moved-on and cloned arrays, a reserved-only and a large array, a table of the module's struct and a variant holding it - those are called 0 times, the heap stays flat, every value of the module's struct is finalized once but the ones a refusal leaves in their slots, and a struct's @do_not_delete field keeps its buffer as the language's struct finalizer leaves it")]
 def test_container_values_freed_by_builtin(t : T?) {
     // `a - ;` refuses from an action before its `return <- x` runs, so the result it drops is an empty
     // default: only the count of the module's finalizer calls can see that drop, never the heap
@@ -5211,7 +5212,17 @@ def test_container_values_freed_by_builtin(t : T?) {
                  CcCase(src = "j + + ;", grammar = 2), CcCase(src = "a b c d e f g h k l m o !", grammar = 2),
                  CcCase(src = "a b c d e f g h k l m o #", grammar = 2), CcCase(src = "a b c d e f g h k l m o *", grammar = 2),
                  CcCase(src = "a b c d e f g h k l m o", grammar = 2), CcCase(src = "a + a", mend = true, grammar = 2),
-                 CcCase(src = "n", grammar = 2, nested = "a b c d e f g h k l m o")]
+                 CcCase(src = "n", grammar = 2, nested = "a b c d e f g h k l m o"), CcCase(src = "A ;", grammar = 3),
+                 CcCase(src = "B ;", grammar = 3), CcCase(src = "C ;", grammar = 3), CcCase(src = "D ;", grammar = 3),
+                 CcCase(src = "E ;", grammar = 3), CcCase(src = "F ;", grammar = 3), CcCase(src = "G ;", grammar = 3),
+                 CcCase(src = "I ;", grammar = 3), CcCase(src = "K ;", grammar = 3), CcCase(src = "L ;", grammar = 3),
+                 CcCase(src = "M ;", grammar = 3), CcCase(src = "O ;", grammar = 3), CcCase(src = "A + + ;", grammar = 3),
+                 CcCase(src = "F + ;", grammar = 3), CcCase(src = "L + ;", grammar = 3),
+                 CcCase(src = "A B C D E F G I K L M O !", grammar = 3), CcCase(src = "A B C D E F G I K L M O #", grammar = 3),
+                 CcCase(src = "A B C D E F G I K L M O *", grammar = 3), CcCase(src = "A B C D E F G I K L M O", grammar = 3),
+                 CcCase(src = "A + A", mend = true, grammar = 3),
+                 CcCase(src = "n", grammar = 3, nested = "A B C D E F G I K L M O"),
+                 CcCase(src = "n", grammar = 3, nested = "A + +")]
     let before = cc_counts()
     var got : array<string>
     var left : array<int>
@@ -5227,13 +5238,24 @@ def test_container_values_freed_by_builtin(t : T?) {
         left |> push(done.y - before.y - (done.z - before.z))
     }
     t |> equal(left, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-                     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 5, 5, 5], "CcFin values made and not yet finalized after each input's 12 parses: the ones a refusal leaves in their slots")
+                     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6,
+                     6], "CcFin values made and not yet finalized after each input's 12 parses: the ones a refusal leaves in their slots")
     t |> equal(got, ["1", "1", "1", "1", "3", "2", "2", "2", "1", "panic", "0 1:1: refused", "0 1:1: minus",
                      "0 1:8: unexpected end of input, expected one of: '!', '#', '*', '+'", "2", "0", "0", "1", "1", "1", "1",
                      "1", "1", "1", "1", "2", "1", "0 1:14: unexpected end of input, expected one of: '!'", "0", "0", "1", "1",
                      "1", "1", "1", "1", "1", "1", "1", "1", "0", "1", "1", "1", "3", "3", "1", "panic", "0 1:1: refused",
                      "0 1:24: unexpected end of input, expected one of: '!', '#', '*'",
-                     "0 1:5: unexpected 'a', expected one of: end of input", "0"], "each input's value and error text")
+                     "0 1:5: unexpected 'a', expected one of: end of input", "0", "1", "1", "1", "1", "1", "1", "1", "1", "0",
+                     "1", "1", "1", "3", "2", "2", "1", "panic", "0 1:1: refused",
+                     "0 1:24: unexpected end of input, expected one of: '!', '#', '*'", "2", "0", "0"], "each input's value and error text")
+    // `H` holds a `@do_not_delete` array the struct's generated finalizer leaves alone: the drop leaves
+    // it too, so each parse keeps that buffer, while the struct's other array is freed
+    let kept = CcCase(src = "H ;", grammar = 3)
+    let at = cc_counts()
+    let one = cc_heap_growth(kept, 1)
+    t |> success(one > 0l, "the @do_not_delete field's buffer stays allocated after a parse of 'H ;'")
+    t |> equal(cc_heap_growth(kept, 10), 10l * one, "heap growth over 10 parses of 'H ;': the kept buffers only")
+    t |> equal(cc_counts().x - at.x, 0, "calls of the module's container finalizers over 'H ;'")
     let after = cc_counts()
     t |> success(after.y - before.y > 0, "CcFin values made")
 }

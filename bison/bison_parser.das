@@ -85,11 +85,11 @@ def bison_drop_slot(var stack : array<auto(T)>; i : int) {
 }
 
 //! The finalization of a rule value the driver drops, walked by its type: a dynamic array, a table
-//! (its values), a fixed array, a tuple or a variant has each member that needs a delete dropped
-//! the same way and an array's or a table's buffer freed by the builtin free, so no `finalize` the
-//! grammar's module defines for a builtin container is called at any depth; a value of any other
-//! type - a struct, an iterator - goes through `delete`, which calls the `finalize` its type has in
-//! the grammar's module.
+//! (its values), a fixed array, a tuple, a variant or a struct whose finalizer daslang would generate
+//! has each member that needs a delete dropped the same way and an array's or a table's buffer freed
+//! by the builtin free, so no `finalize` the grammar's module defines for a builtin container is
+//! called at any depth; a value of any other type - a struct with a `finalize` of its own, an
+//! iterator - goes through `delete`, which calls the `finalize` its type has.
 [arch(at="../ARCHITECTURE_STACKS.md#value-drops")]
 def bison_drop_value(var value : auto(T)&) {
     static_if (typeinfo is_dim(type<T>)) {
@@ -113,6 +113,9 @@ def bison_drop_value(var value : auto(T)&) {
                 bison_parser::bison_drop_value(field)
             }
         }
+    } static_elif (typeinfo is_struct(type<T>) && typeinfo bison_macro::bison_walked(type<T>)) {
+        typeinfo bison_macro::bison_field_drops(value)
+        memzero(value)
     } static_elif (typeinfo need_delete(type<T>)) {
         delete value
     }

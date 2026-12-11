@@ -86,14 +86,28 @@ def private make_fin() : ClashFin {
     return <- ClashFin(data = [1.0], id = 2)
 }
 
+//! a struct without a `finalize` of its own: the driver walks it, dropping its fields
+struct ClashBox {
+    f : ClashFin
+    a : array<int>
+}
+
+def private make_box() : ClashBox {
+    var b : ClashBox
+    b.f <- make_fin()
+    b.a |> push(1)
+    return <- b
+}
+
 // a grammar whose module defines functions spelled like the driver's helpers and the builtins its code
 // calls, each with a signature the call matches, and a struct named like one of the package's: `s`
-// takes a finalized value and never names it, `o` is empty, `-` refuses from its action, `*` marks the
+// takes a finalized value or a struct holding one and never names it, `o` is empty, `-` refuses from its action, `*` marks the
 // parse failed by hand
 [bison(tokens = ClashTok, lexer = clash_scan)]
 def clash_calc(var p : ClashParser) : int {
     prec_left("+")
     rule("s", "f o e") <| $(f : ClashFin; v : int) => v
+    rule("s", "g o e") <| $(g : ClashBox; v : int) => v
     rule("o", "")
     rule("e", "e '+' e") <| $(a, b : int) => a + b
     rule("e", "NUM") <| $(t : ClashToken) => t.value
@@ -107,6 +121,7 @@ def clash_calc(var p : ClashParser) : int {
         return 0
     }
     rule("f", "'#'") <| $() => make_fin()
+    rule("g", "'%'") <| $() => make_box()
 }
 
 var private g_hooked = 0
