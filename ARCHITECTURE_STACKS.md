@@ -62,12 +62,16 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
 local, so the slot is left holding the type's default - except two kinds, whose slot is the call's
-argument itself. A token the action does not declare `var` and whose fields its body only reads as
-values (`reads_fields_only`; any other use, a call taking the token among them, moves it): the
-action's parameter, `var` like all of them, is a writable reference to the slot, so the condition is
-what keeps a write off the token stack (`test_token_read_in_place`, `test_token_written_by_action`). A
-value whose declared type the driver never finalizes - a basic value, a string, a pointer, a function
-value: the parameter is a copy, which the action may change (`test_reduce_loads_named_values`). No
+argument itself; an argument declared as a reference is always moved. A token the action does not
+declare `var` and whose every use is a field in a position that can only copy the value out - an
+operand of a value operator, the right side of `=`, a copy-initialized `let`, an index, a condition, a
+string builder's element, a `return` by copy, outside any block, lambda, generator or `unsafe`
+(`reads_fields_only`, a whitelist: any other use, a node kind it does not name included, moves the
+token): its parameter is a const reference to the slot, so a write the scan missed is a compile error
+at the rule (`test_token_read_in_place_whitelist`, `test_token_in_place_parameter_const`,
+`test_token_written_by_action`). A value whose declared type the driver never finalizes - a basic
+value, a string, a pointer, a function value: the parameter is a copy, which the action may change
+without reaching the value stack (`test_reduce_loads_named_values`, `test_value_in_place_is_a_copy`). No
 slot is read again after its reduce: the result is written after the action returns, the token stack
 is written only by a shift, and a nested parse runs on a fresh context while the busy mark of
 `#macro-stacks` is set (`test_nested_parse_leaves_outer_slots`). An action never releases the context
