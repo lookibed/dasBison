@@ -88,9 +88,9 @@ such tests - is a defect** - a reduce reads its reduce-table entry at the produc
 that at zero (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 **A reduce function must pass each action argument as a local moved out of its slot, last symbol
-first, or as the slot itself only for the two kinds `ARCHITECTURE_STACKS.md#value-slots` names - a
-token not declared `var` whose every use copies a field out, a value of a never-finalized declared
-type; a call in the argument list, or a finalized type passed in place, is a defect** - argument
+first, or as the slot itself only for the kind `ARCHITECTURE_STACKS.md#value-slots` names - a value
+of a never-finalized declared type, not declared as a reference; a call in the argument list, a token
+or a finalized type passed in place, is a defect** - argument
 evaluation order is not defined, two pops from one stack would swap, and a finalized value in its
 slot and in the action would be owned twice (`ARCHITECTURE_MACRO.md#macro-driver`).
 

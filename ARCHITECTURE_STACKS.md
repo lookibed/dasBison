@@ -61,17 +61,14 @@ The value of the symbol in slot `k` of the state stack lives in slot `k` of its 
 (`#unit-reduce`), and a shifted token in slot `k` of the token stack - bison's value stack beside its
 state stack, one per class instead of one union. A reduce of `n` symbols at `depth = sp - n` reads
 the right-hand side symbol `j` an action takes and names from slot `depth + j`, moving it out into a
-local, so the slot is left holding the type's default - except two kinds, whose slot is the call's
-argument itself; an argument declared as a reference is always moved. A token the action does not
-declare `var` and whose every use is a field in a position that can only copy the value out - an
-operand of a value operator, the right side of `=`, a copy-initialized `let`, an index, a condition, a
-string builder's element, a `return` by copy, outside any block, lambda, generator or `unsafe`
-(`reads_fields_only`, a whitelist: any other use, a node kind it does not name included, moves the
-token): its parameter is a const reference to the slot, so a write the scan missed is a compile error
-at the rule (`test_token_read_in_place_whitelist`, `test_token_in_place_parameter_const`,
-`test_token_written_by_action`). A value whose declared type the driver never finalizes - a basic
-value, a string, a pointer, a function value: the parameter is a copy, which the action may change
-without reaching the value stack (`test_reduce_loads_named_values`, `test_value_in_place_is_a_copy`). No
+local, so the slot is left holding the type's default - every token among them: its parameter is a
+writable struct reference, through which an operator, a property or a function the action's module
+declares anywhere may receive a field by `var`, which the macro cannot see when it runs, so the token
+is the action's own copy (`test_token_moved_out`, `test_token_moved_in_every_shape`,
+`test_token_field_to_writing_operator`). The one kind passed as its slot is a value whose declared type
+the driver never finalizes - a basic value, a string, a pointer, a function value, not declared as a
+reference: the parameter is a copy, which the action may change without reaching the value stack
+(`test_reduce_loads_named_values`, `test_value_in_place_is_a_copy`). No
 slot is read again after its reduce: the result is written after the action returns, the token stack
 is written only by a shift, and a nested parse runs on a fresh context while the busy mark of
 `#macro-stacks` is set (`test_nested_parse_leaves_outer_slots`). An action never releases the context
