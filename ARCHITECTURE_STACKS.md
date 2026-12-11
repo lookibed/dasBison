@@ -73,8 +73,8 @@ slot is read again after its reduce: the result is written after the action retu
 is written only by a shift, and a nested parse runs on a fresh context while the busy mark of
 `#macro-stacks` is set (`test_nested_parse_leaves_outer_slots`). An action never releases the context
 of the parse it runs in: `<func>_release()` or `release_<func>_stacks` inside an action clears the
-mark, and a parse the action starts then runs on the running context and writes the slots the action
-holds. An argument the action's body never names is
+mark, and a parse the action starts then runs on the running context and writes the slots of the
+running parse. An argument the action's body never names is
 not passed - the action's function has no such parameter (`named_arguments`): a copyable value -
 a token, a basic value, a string, a pointer - is not read, and a value of a type the driver finalizes
 is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drops`,
@@ -82,7 +82,7 @@ is moved out and deleted before the action runs (`bison_drop_slot`, `#value-drop
 stack after the action returns, the right-hand side's reads all done. A symbol no action takes - a
 token without an argument, a value of an action that names no argument - is not read and stays in
 its slot. A slot is written only by the shift or the reduce that puts a symbol in it, and that write
-replaces what it held: a stale slot holds a moved-out default, a copyable value or token read in place, or a symbol no action took, or what
+replaces what it held: a stale slot holds a moved-out default, a value passed to its action as a copy, a symbol no action took, or what
 a failed parse left below its top. What the write replaces is finalized by the rule of
 `#value-drops`. Two rules writing one stack never meet in a slot, since a
 slot holds one symbol at a time; the classes of `#unit-reduce` stay the unit of sharing because a
