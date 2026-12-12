@@ -4619,19 +4619,19 @@ def private global_inits(name, text : string) : GlobalInits {
     return <- GlobalInits(inits <- inits, issues = issues)
 }
 
-[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names and defaulted rows stay literals")]
+[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names row stays a literal and no defaulted row is emitted")]
 def test_int_tables_are_one_string(t : T?) {
     let got = global_inits("tables.das", dispatch_module(600))
     t |> equal(got.issues, "")
     for (f in ["uf", "ch"]) {
-        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
+        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_read", "no_default"]) {
             let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
             let head = col == "no_default" ? "bison_parser::bison_cell_set(bison_parser::bison_int_table(" : "bison_parser::bison_int_table("
             t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
             t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
         }
         t |> success(find(got.inits?["{f}`bison`names"]?.text ?? "", "to_array_move") >= 0, "{f} names")
-        t |> success(find(got.inits?["{f}`bison`defaulted"]?.text ?? "", "to_array_move") >= 0, "{f} defaulted")
+        t |> success(!key_exists(got.inits, "{f}`bison`defaulted"), "{f}: no defaulted row is emitted, the driver reads no_read")
     }
     let action = got.inits?["ch`bison`action"] ?? (text = "", strings = 0, longest = 0)
     t |> success(action.strings >= 2, "the chain's action table in {action.strings} chunk(s)")

@@ -48,8 +48,8 @@ def text(lx : FlexLexer; t : FlexToken) : string {
 //! indexed by `int(BisonCount.<name>)`; `total` is the counter count.
 enum BisonCount {
     turns                   //!< loop turns
-    defred_reads            //!< `defred[top]` reads: a turn in a defaulted state, at an empty cell or at an unknown kind
-    defaulted_reads         //!< `defaulted[top]` reads, turns with no token held
+    defred_reads            //!< `defred[top]` reads: at an empty cell or at an unknown kind
+    defaulted_reads         //!< `no_read[top]` reads, turns with no token held
     lexer_calls             //!< calls of the lexer
     action_reads            //!< ACTION cell reads
     shifts

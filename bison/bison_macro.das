@@ -2315,25 +2315,13 @@ def private make_chain(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> 
 
 //! the loop head on the top state's local: with no token held, `no_read[top]` - `lr_no_read_action`'s
 //! answer at the state, evaluated by the macro: a defaulted state's reduce, else 0 - and on 0 the read
-//! and the cell's action (`make_cell`); with a token held, `held`
+//! and the cell's action (`make_cell`); a held token's cell is read where it is set
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>; var held : array<ExpressionPtr>) : array<ExpressionPtr> {
+def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
     let tab_no_read = table_ref("no_read")
     var counted <- tick(spec, BisonCount.defaulted_reads)
     var none : array<ExpressionPtr>
     var cell <- make_cell(spec, t, "", CellForm.read, none)
-    if (empty(held)) {
-        return <- qmacro_block_to_array() {
-            if (bison`term == -1) {
-                $b(counted)
-                bison`act = int($i(tab_no_read)[bison`top])
-                if (bison`act == 0) {
-                    $b(read)
-                    $b(cell)
-                }
-            }
-        }
-    }
     return <- qmacro_block_to_array() {
         if (bison`term == -1) {
             $b(counted)
@@ -2342,8 +2330,6 @@ def private make_look(spec : BisonSpec; t : LalrTables; var read : array<Express
                 $b(read)
                 $b(cell)
             }
-        } else {
-            $b(held)
         }
     }
 }
@@ -2437,7 +2423,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let kinds = kind_count(g)
     var rtype <- clone_type(result_type)
     var none : array<ExpressionPtr>
-    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof), none)
+    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof))
     var bound_read <- make_read(spec, lexer, tab_kind_terms, kinds, t.eof)
     bound_read |> push_from <| make_cell(spec, t, "b", CellForm.read, none)
     var refused <- make_refused(spec, t, tab_names, tab_kind_terms, make_cell(spec, t, "s", CellForm.read, none))
@@ -2778,7 +2764,6 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; uc : U
         && int_table_global("{f}`bison`lhs", cols.lhs, at, errors)
         && int_table_global("{f}`bison`len", cols.len, at, errors)
         && int_table_global("{f}`bison`defred", t.defred, at, errors)
-        && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
         && int_table_global("{f}`bison`no_read", no_read, at, errors)
         && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_parser::bison_cell_set"))
 }

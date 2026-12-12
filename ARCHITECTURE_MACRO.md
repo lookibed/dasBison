@@ -108,12 +108,12 @@ conjunction (equal checks once): the code grows with the checks once, not per re
 The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
 terminal names, the left-hand side and length of every production (`prod_columns`, the columns
-`lr_parse` hands `lr_expected` too), `defred` and `defaulted`, and `no_default`, the array of its
+`lr_parse` hands `lr_expected` too), `defred` and `no_read`, and `no_default`, the array of its
 cells made a set by `bison_cell_set`, since a literal of a set has no element type to write. An int
 table is `bison_int_table(n, fill, [chunks])`: decimal cells, a run of the most frequent cell
 (`fill`) as `zN`, cut at cell ends into chunks of at most `BISON_TABLE_CHUNK` bytes (under MSVC's
 16,380-byte string literal of an AOT build), decoded at module init: a node per chunk, not per
-cell. The names and `defaulted` are a `to_array_move` of a fixed array literal. `[bison(default_reduction = "most" | "consistent" | "accepting")]`
+cell. The names are a `to_array_move` of a fixed array literal. `[bison(default_reduction = "most" | "consistent" | "accepting")]`
 is bison's `%define lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
 fails the compile. The running program builds nothing; the macro module requires the core, the
 user's module only `bison/bison_parser` through it.
