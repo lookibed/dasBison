@@ -2421,7 +2421,6 @@ def private make_reduce_turn(spec : BisonSpec; t : LalrTables; kinds : int; var 
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals : BisonValues; var checks : TypeChecks;
                         lexer : string; result_type : TypeDeclPtr; at : LineInfo) : ExpressionPtr {
-    let p = spec.param
     let tab_kind_terms = table_ref("kind_terms")
     let tab_names = table_ref("names")
     let root_stack = stack_name(vals, g.root)
