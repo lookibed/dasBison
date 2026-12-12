@@ -2462,8 +2462,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             if (bison`act < 0) {
                 if (bison`reduces < $v(LR_MAX_REDUCES)) {
                     $b(reduce)
-                }
-                if (bison`term == -1) {
+                } elif (bison`term == -1) {
                     $b(bound_read)
                 }
             }
