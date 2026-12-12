@@ -2479,9 +2479,9 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
                 }
                 if (bison`term == -1) {
                     $b(bound_read)
-                    continue
                 }
-            } elif (bison`act > 0) {
+            }
+            if (bison`act > 0) {
                 if (bison`act != $v(LALR_ACCEPT)) {
                     $b(shift)
                 }

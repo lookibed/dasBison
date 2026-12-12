@@ -4329,6 +4329,16 @@ def ub_cycle(var p : Parser) : int {
     root("S")
 }
 
+// A ::= B ::= A in defaulted states: the reduce bound stops it with no token held, so the driver reads there
+[bison(tokens = CTok, lexer = letter_lex, on_error = ub_hook, counted = "ub_loop_counted")]
+def ub_loop(var p : Parser) : int {
+    rule("A", "B") <| $(b : int) => b
+    rule("S", "B") <| $(b : int) => b
+    rule("B", "A")
+    rule("B", "'x'") <| $() => 1
+    root("S")
+}
+
 [test(description = "a free unit's reduce the new top takes on the held token after a reduce runs in that reduce's step, not as a loop turn: on the postfix ladder gd_chain the turns fall short of shifts + reductions + accepts + refusals by exactly the held e: t reduces - 1 on '1 + 2', 2 on '(1)', 1 on the refused '1 2' - while every reduction, free unit, goto and state write is still counted, and the value is the one the turns gave")]
 def test_unit_chain_in_reduce_step(t : T?) {
     for (row in [(src = "1 + 2", chained = 1l, value = 3, frees = 3l), (src = "(1)", chained = 2l, value = 1, frees = 4l),
@@ -4383,6 +4393,19 @@ def test_unit_chain_bound(t : T?) {
     ub_cycle(p)
     t |> equal(p.err, "f:1:2: unexpected end of input, expected one of: 'z'")
     t |> equal(ub_log, ["bound=true read=[ 0, 2] now=[ 0, 3] expected=[ 0]"])
+}
+
+[test(description = "at the reduce bound with no token held the driver reads a token and takes its cell in the same loop turn: A ::= B ::= A on 'x' takes 1,000,002 turns - 2 shifts and reads, 1,000,000 reductions - and refuses the end of input at the bound", timeout = 120)]
+def test_bound_read_one_turn(t : T?) {
+    ub_log |> clear()
+    var p : Parser
+    parser_open(p, "x", "f")
+    var ctx <- make_ub_loop_counted_stacks(0)
+    ub_loop_counted_with(p, ctx)
+    t |> success(p.failed, "refused at the bound")
+    t |> equal(ctx.counts[int(BisonCount.turns)], 1000002l)
+    t |> equal(ctx.counts[int(BisonCount.reductions)], 1000000l)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
 }
 
 [test(description = "a parse that resumes on the token an end_before parse left pending reads that token's cell: '1 + 2 3 * 4' gives (1+2) with 3 pending, then (3*4) from the start state, which takes it")]
