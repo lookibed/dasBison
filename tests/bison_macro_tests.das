@@ -4276,6 +4276,20 @@ def test_driver_matches_lr_parse(t : T?) {
     }
 }
 
+// `gd_chain` under accepting: no state has a default, so the unit a state takes is found among its cells
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "accepting", counted = "gd_chain_cells")]
+def gd_chain_accepting(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => a
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => a * b
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => a
+    rule("u", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    rule("u", "u '^'") <| $(a : int) => a * a
+    root("top")
+}
+
 //! the reclassify hook of `uc_retag`: 'z' is taken as 'q'
 def uc_retag_kind(p : Parser) : int => p.lexer.tok.kind == 'z' ? 'q' : p.lexer.tok.kind
 
@@ -4291,6 +4305,28 @@ def uc_retag(var p : Parser) : string {
     rule("p", "'a'") <| $() => "a"
     rule("p", "'a' 'b'") <| $() => "ab"
     root("s")
+}
+
+var private ub_log : array<string>
+
+//! the refusal record of `ub_cycle`, logged
+[unused_argument(p)]
+def ub_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let ex <- invoke(expected)
+    ub_log |> push("bound={r.bound} read={r.read_states} now={r.states} expected={ex}")
+    return BisonAnswer()
+}
+
+// a cycle of free units in states that read: A ::= B ::= A, with B also before 'z' - a held-token chain
+// that only the reduce bound ends
+[bison(tokens = CTok, lexer = letter_lex, on_error = ub_hook, expected = 1, expected_rr = 1)]
+def ub_cycle(var p : Parser) : int {
+    rule("A", "B") <| $(b : int) => b
+    rule("S", "B 'z'") <| $(b : int) => b
+    rule("S", "B") <| $(b : int) => b
+    rule("B", "A")
+    rule("B", "'x'") <| $() => 1
+    root("S")
 }
 
 [test(description = "a free unit's reduce the new top takes on the held token after a reduce runs in that reduce's step, not as a loop turn: on the postfix ladder gd_chain the turns fall short of shifts + reductions + accepts + refusals by exactly the held e: t reduces - 1 on '1 + 2', 2 on '(1)', 1 on the refused '1 2' - while every reduction, free unit, goto and state write is still counted, and the value is the one the turns gave")]
@@ -4311,6 +4347,19 @@ def test_unit_chain_in_reduce_step(t : T?) {
     }
 }
 
+[test(description = "a state with no default reduction chains the free unit one of its cells takes: under accepting the postfix ladder chains t: u and e: t on the held token - 3 chained reduces on '1 + 2', 4 on '(1)' - the value the turns give")]
+def test_unit_chain_from_cells(t : T?) {
+    for (row in [(src = "1 + 2", chained = 3l, value = 3), (src = "(1)", chained = 4l, value = 1)]) {
+        var p : Parser
+        parser_open(p, row.src, "calc.txt")
+        var ctx <- make_gd_chain_cells_stacks(0)
+        t |> equal(gd_chain_cells_with(p, ctx), row.value, row.src)
+        let k = ctx.counts
+        let made = k[int(BisonCount.shifts)] + k[int(BisonCount.reductions)] + k[int(BisonCount.accepts)] + k[int(BisonCount.refusals)]
+        t |> equal(made - k[int(BisonCount.turns)], row.chained, "chained reduces '{row.src}'")
+    }
+}
+
 [test(description = "a reclassify hook's changed kind counts as a read, so a free unit reduced after it keeps the state it removes, as a loop turn does: 'a z', 'z' taken as 'q' after p: 'a', is refused with the expected set of the stack 'q' was read on - 'k' and 'y' - with 2 kept states; 'a k' and 'a y' parse")]
 def test_unit_chain_after_retag(t : T?) {
     for (row in [(src = "a z", res = "1:3: unexpected 'q', expected one of: 'k', 'y'"), (src = "a k", res = "ak"), (src = "a y", res = "ay")]) {
@@ -4326,6 +4375,25 @@ def test_unit_chain_after_retag(t : T?) {
     t |> equal(ctx.counts[int(BisonCount.saved_writes)], 2l, "kept states")
 }
 
+[test(description = "the reduce bound ends a held-token chain that cycles: A ::= B ::= A on 'x' is refused at the bound with the end of input, its record the bound's - read [0, 2], now [0, 3], expected 'z'", timeout = 120)]
+def test_unit_chain_bound(t : T?) {
+    ub_log |> clear()
+    var p : Parser
+    parser_open(p, "x", "f")
+    ub_cycle(p)
+    t |> equal(p.err, "f:1:2: unexpected end of input, expected one of: 'z'")
+    t |> equal(ub_log, ["bound=true read=[ 0, 2] now=[ 0, 3] expected=[ 0]"])
+}
+
+[test(description = "a parse that resumes on the token an end_before parse left pending reads that token's cell: '1 + 2 3 * 4' gives (1+2) with 3 pending, then (3*4) from the start state, which takes it")]
+def test_resume_reads_cell(t : T?) {
+    var p : Parser
+    parser_open(p, "1 + 2 3 * 4", "calc.txt")
+    t |> equal(eb_counted(p), "(1+2)")
+    t |> success(p.pending && !p.failed, "the second number pending")
+    t |> equal(eb_counted(p), "(3*4)")
+    t |> success(!p.failed, p.err)
+}
 
 [test(description = "on_error: at a refusal of the reduce bound the record's takes_end is false without a walk - the cycle A ::= B ::= A refuses the end of input at the bound, the hook is handed bound and not takes_end")]
 def test_takes_end_at_bound(t : T?) {
