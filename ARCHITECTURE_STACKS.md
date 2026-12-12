@@ -56,7 +56,11 @@ the parse's depth, so its slots above those its class's reduces wrote hold defau
 slots, not values held, as for every stack (`test_refusal_writes_no_value`). That is the room's trade: a
 value stack in the room holds as many slots as the state stack, so a context's memory for such a stack
 follows the deepest parse rather than the deepest write of its class, and a context reserved deeper than
-its parses allocates nothing for it. An action that releases its own context (the misuse of
+its parses allocates nothing for it. The read-time stacks make the same trade: `saved` (`int` slots) and,
+with a hook that reads positions, `saved_at` (`BisonPos` slots: line, column and file) grow to the parse's
+depth, not to the most states a reduce chain keeps, so a deep parse whose reduces keep few states - nested
+parentheses - allocates more on its first parse over an unreserved context, and a deep right recursion,
+which keeps to its full depth anyway, allocates the same; a later parse no deeper allocates nothing. An action that releases its own context (the misuse of
 `#value-slots`) clears only the in-use mark, and a parse it then starts on that context only grows the
 stacks, so `room` stays at most their lengths.
 A value stack outside the room keeps a guard by its own
