@@ -4998,6 +4998,13 @@ def test_counted_twin(t : T?) {
 //! nothing, with an allocating `hot_path` control beside it
 let private HOT_MODULE = "options gen2\nrequire bison/bison_macro\nrequire strings\nrequire daslib/perf_lint\n\n//! a hand lexer's token: the fields the driver reads\nstruct HotToken \{\n    kind : int\n    line : int\n    col : int\n    value : int\n\}\n\n//! a hand lexer that allocates nothing per token\nstruct HotLexer \{\n    src : array<int>\n    pos : int\n    line : int\n    col : int\n    tok : HotToken\n    failed : bool\n    err : string\n    file : string\n\}\n\nstruct HotParser : ParserStatus \{\n    lexer : HotLexer\n\}\n\nenum HotTok \{\n    NUM = 256\n\}\n\n//! one token per call: a digit, or a byte of its own kind\ndef hot_scan(var lx : HotLexer) : bool \{\n    return false if (lx.pos >= length(lx.src))\n    let c = lx.src[lx.pos]\n    lx.tok = HotToken(kind = is_number(c) ? int(HotTok.NUM) : c, line = 1, col = lx.pos + 1, value = c - '0')\n    lx.pos++\n    return true\n\}\n\n[bison(tokens = HotTok, lexer = hot_scan), hot_path]\ndef hot_calc(var p : HotParser) : int \{\n    prec_left(\"+\")\n    prec_left(\"*\")\n    rule(\"e\", \"e '+' e\") <| $(a, b : int) => a + b\n    rule(\"e\", \"e '*' e\") <| $(a, b : int) => a * b\n    rule(\"e\", \"'(' e ')'\")\n    rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value\n\}\n\n//! the control: an allocation the lint must report\n[hot_path]\ndef hot_control(var a : array<int>) \{\n    a |> push(1)\n\}\n"
 
+//! an `on_error` hook of `HOT_MODULE`'s parser that words nothing
+let private HOT_HOOK = "//! a hook that words nothing\n[cold_path, unused_argument(p, r, expected)]\ndef hot_hook(p : HotParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n    return BisonAnswer()\n\}\n\n"
+
+//! `HOT_MODULE`'s `NUM` rule, and the same rule with an action that refuses a zero
+let private HOT_PLAIN_NUM = "rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value"
+let private HOT_REFUSING = "rule(\"e\", \"NUM\") <| $(t : HotToken) : int \{\n        bison_refuse(p, \"zero\") if (t.value == 0)\n        return t.value\n    \}"
+
 [test(description = "the driver passes the hot-path lint - plain, with end_before = true, with an on_error hook, with a refusing action, with counters, and with all of them - compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
 def test_driver_hot_path_lint(t : T?) {
     let none : array<VirtualFile>
@@ -5009,21 +5016,37 @@ def test_driver_hot_path_lint(t : T?) {
     let ending_issues = compile_issues("hot_driver_end.das", ending, none, true)
     t |> has_issue(ending_issues, "hot_control")
     t |> equal(count(ending_issues, "31208"), 1, ending_issues)
-    let hook = "//! a hook that words nothing\n[cold_path, unused_argument(p, r, expected)]\ndef hot_hook(p : HotParser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer \{\n    return BisonAnswer()\n\}\n\n"
-    let refusing = "rule(\"e\", \"NUM\") <| $(t : HotToken) : int \{\n        bison_refuse(p, \"zero\") if (t.value == 0)\n        return t.value\n    \}"
-    let plain_num = "rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value"
-    t |> success(find(HOT_MODULE, plain_num) >= 0)
+    t |> success(find(HOT_MODULE, HOT_PLAIN_NUM) >= 0)
     var inscope configs <- [
-        replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook)"), "[bison(", "{hook}[bison("),
-        replace(HOT_MODULE, plain_num, refusing),
+        replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook)"), "[bison(", "{HOT_HOOK}[bison("),
+        replace(HOT_MODULE, HOT_PLAIN_NUM, HOT_REFUSING),
         replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, counters = true)"),
         replace(replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, end_before = true, counters = true)"),
-                        "[bison(", "{hook}[bison("), plain_num, refusing)]
+                        "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING)]
     for (i, text in count(), configs) {
         t |> success(text != HOT_MODULE, "config {i}")
         let issues_i = compile_issues("hot_driver_{i}.das", text, none, true)
         t |> has_issue(issues_i, "hot_control")
         t |> equal(count(issues_i, "31208"), 1, issues_i)
+    }
+}
+
+[test(description = "every node the macro generates carries a source location: the module of a [bison] grammar - plain, with end_before = true, with an on_error hook and positions, with a refusing action, with counters, and with all of them - compiles clean under daslib/ast_verify, whose post-infer walk reports a type, variable or expression with no location")]
+def test_generated_nodes_located(t : T?) {
+    let none : array<VirtualFile>
+    let verified = replace(HOT_MODULE, "require daslib/perf_lint", "require daslib/ast_verify")
+    t |> success(verified != HOT_MODULE)
+    var inscope configs <- [
+        verified,
+        replace(verified, "lexer = hot_scan)", "lexer = hot_scan, end_before = true)"),
+        replace(replace(verified, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, positions = true)"), "[bison(", "{HOT_HOOK}[bison("),
+        replace(verified, HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(verified, "lexer = hot_scan)", "lexer = hot_scan, counters = true)"),
+        replace(replace(replace(verified, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, positions = true, end_before = true, counters = true)"),
+                        "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING)]
+    for (i, text in count(), configs) {
+        t |> success(i == 0 || text != verified, "config {i}")
+        t |> equal(compile_issues("located_{i}.das", text, none), "", "config {i}")
     }
 }
 
