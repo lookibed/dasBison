@@ -4176,13 +4176,28 @@ def gd_units(var p : Parser) : int {
     root("top")
 }
 
-//! the `gd_units` grammar as text rules
-def private gd_units_grammar() : TextGrammar {
+// the unit ladder with a postfix '^' on `u`: a state that reduces `t: u` also shifts '^', so it reads the next
+// token, and `e: t` then runs with that token held - the reduces a held-token unit chain runs
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, counted = "gd_chain_counted")]
+def gd_chain(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '+' t") <| $(a, b : int) => gd_seen(1, a + b)
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => gd_seen(3, a * b)
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => gd_seen(5, a)
+    rule("u", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("u", "u '^'") <| $(a : int) => gd_seen(7, a * a)
+    root("top")
+}
+
+//! the `gd_units` grammar as text rules, with `u: u '^'` in place of `u: '-' u` when `postfix`
+def private gd_units_grammar(postfix : bool = false) : TextGrammar {
     let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '+' t"),
                   TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "t", rhs = "t '*' u"),
                   TextRule(lhs = "t", rhs = "u"),
                   TextRule(lhs = "u", rhs = "'(' e ')'"), TextRule(lhs = "u", rhs = "NUM"),
-                  TextRule(lhs = "u", rhs = "'-' u")]
+                  TextRule(lhs = "u", rhs = postfix ? "u '^'" : "'-' u")]
     let precs : array<TextPrec>
     return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
 }
@@ -4250,6 +4265,157 @@ def test_driver_matches_lr_parse(t : T?) {
         let got = gd_compare(@@gd_units, u, ures.tables, acts, src)
         t |> equal(got.driver, got.tables, "units '{src}'")
     }
+    let c <- gd_units_grammar(true)
+    t |> equal(c.err, "")
+    let cres <- resolve_precedence(build_lalr(c.builder, c.root), c.builder)
+    var inscope chain_inputs <- gd_inputs()
+    chain_inputs |> push_from <| ["1 ^ + 2", "(1 ^) ^", "1 + 2 ^ * 3", "(1)", "1 + 2 ^ ^", "1 ^ 2"]
+    for (src in chain_inputs) {
+        let got = gd_compare(@@gd_chain, c, cres.tables, acts, src)
+        t |> equal(got.driver, got.tables, "chain '{src}'")
+    }
+}
+
+// `gd_chain` under accepting: no state has a default, so the unit a state takes is found among its cells
+[bison(tokens = CTok, lexer = calc_lex, default_reduction = "accepting", counted = "gd_chain_cells")]
+def gd_chain_accepting(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => a
+    rule("e", "e '+' t") <| $(a, b : int) => a + b
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => a * b
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => a
+    rule("u", "NUM") <| $(n : FlexToken) => to_int(text(p.lexer, n))
+    rule("u", "u '^'") <| $(a : int) => a * a
+    root("top")
+}
+
+//! the reclassify hook of `uc_retag`: 'z' is taken as 'q'
+def uc_retag_kind(p : Parser) : int => p.lexer.tok.kind == 'z' ? 'q' : p.lexer.tok.kind
+
+// `u: p` is a free unit reduced with a token held right after `p`'s action, past which the hook turns 'z' into
+// 'q': a changed kind counts as a read, so the state of `p` belongs to the stack 'q' is refused on
+[bison(tokens = CTok, lexer = letter_lex, reclassify = uc_retag_kind, counted = "uc_retag_counted")]
+def uc_retag(var p : Parser) : string {
+    rule("s", "u 'k'") <| $(u : string) => "{u}k"
+    rule("s", "p 'y'") <| $(x : string) => "{x}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("u", "p")
+    rule("u", "'w'") <| $() => "w"
+    rule("p", "'a'") <| $() => "a"
+    rule("p", "'a' 'b'") <| $() => "ab"
+    root("s")
+}
+
+var private ub_log : array<string>
+
+//! the refusal record of `ub_cycle`, logged
+[unused_argument(p)]
+def ub_hook(p : Parser; r : BisonRefusal; expected : block<() : array<int>>) : BisonAnswer {
+    let ex <- invoke(expected)
+    ub_log |> push("bound={r.bound} read={r.read_states} now={r.states} expected={ex}")
+    return BisonAnswer()
+}
+
+// a cycle of free units in states that read: A ::= B ::= A, with B also before 'z' - a held-token chain
+// that only the reduce bound ends
+[bison(tokens = CTok, lexer = letter_lex, on_error = ub_hook, expected = 1, expected_rr = 1)]
+def ub_cycle(var p : Parser) : int {
+    rule("A", "B") <| $(b : int) => b
+    rule("S", "B 'z'") <| $(b : int) => b
+    rule("S", "B") <| $(b : int) => b
+    rule("B", "A")
+    rule("B", "'x'") <| $() => 1
+    root("S")
+}
+
+// A ::= B ::= A in defaulted states: the reduce bound stops it with no token held, so the driver reads there
+[bison(tokens = CTok, lexer = letter_lex, on_error = ub_hook, counted = "ub_loop_counted")]
+def ub_loop(var p : Parser) : int {
+    rule("A", "B") <| $(b : int) => b
+    rule("S", "B") <| $(b : int) => b
+    rule("B", "A")
+    rule("B", "'x'") <| $() => 1
+    root("S")
+}
+
+[test(description = "a free unit's reduce the new top takes on the held token after a reduce runs in that reduce's step, not as a loop turn: on the postfix ladder gd_chain the turns fall short of shifts + reductions + accepts + refusals by exactly the held e: t reduces - 1 on '1 + 2', 2 on '(1)', 1 on the refused '1 2' - while every reduction, free unit, goto and state write is still counted, and the value is the one the turns gave")]
+def test_unit_chain_in_reduce_step(t : T?) {
+    for (row in [(src = "1 + 2", chained = 1l, value = 3, frees = 3l), (src = "(1)", chained = 2l, value = 1, frees = 4l),
+                 (src = "1 2", chained = 1l, value = 0, frees = 2l)]) {
+        var p : Parser
+        parser_open(p, row.src, "calc.txt")
+        var ctx <- make_gd_chain_counted_stacks(0)
+        let v = gd_chain_counted_with(p, ctx)
+        t |> equal(v, row.value, row.src)
+        let k = ctx.counts
+        let turns = k[int(BisonCount.turns)]
+        let made = k[int(BisonCount.shifts)] + k[int(BisonCount.reductions)] + k[int(BisonCount.accepts)] + k[int(BisonCount.refusals)]
+        t |> equal(made - turns, row.chained, "chained reduces '{row.src}'")
+        t |> equal(k[int(BisonCount.free_units)], row.frees, "free units '{row.src}'")
+        t |> equal(k[int(BisonCount.goto_reads)], k[int(BisonCount.reductions)], "a goto per reduce '{row.src}'")
+    }
+}
+
+[test(description = "a state with no default reduction chains the free unit one of its cells takes: under accepting the postfix ladder chains t: u and e: t on the held token - 3 chained reduces on '1 + 2', 4 on '(1)' - the value the turns give")]
+def test_unit_chain_from_cells(t : T?) {
+    for (row in [(src = "1 + 2", chained = 3l, value = 3), (src = "(1)", chained = 4l, value = 1)]) {
+        var p : Parser
+        parser_open(p, row.src, "calc.txt")
+        var ctx <- make_gd_chain_cells_stacks(0)
+        t |> equal(gd_chain_cells_with(p, ctx), row.value, row.src)
+        let k = ctx.counts
+        let made = k[int(BisonCount.shifts)] + k[int(BisonCount.reductions)] + k[int(BisonCount.accepts)] + k[int(BisonCount.refusals)]
+        t |> equal(made - k[int(BisonCount.turns)], row.chained, "chained reduces '{row.src}'")
+    }
+}
+
+[test(description = "a reclassify hook's changed kind counts as a read, so a free unit reduced after it keeps the state it removes, as a loop turn does: 'a z', 'z' taken as 'q' after p: 'a', is refused with the expected set of the stack 'q' was read on - 'k' and 'y' - with 2 kept states; 'a k' and 'a y' parse")]
+def test_unit_chain_after_retag(t : T?) {
+    for (row in [(src = "a z", res = "1:3: unexpected 'q', expected one of: 'k', 'y'"), (src = "a k", res = "ak"), (src = "a y", res = "ay")]) {
+        var p : Parser
+        parser_open(p, row.src)
+        let v = uc_retag(p)
+        t |> equal(p.failed ? p.err : v, row.res, row.src)
+    }
+    var p : Parser
+    parser_open(p, "a z")
+    var ctx <- make_uc_retag_counted_stacks(0)
+    uc_retag_counted_with(p, ctx)
+    t |> equal(ctx.counts[int(BisonCount.saved_writes)], 2l, "kept states")
+}
+
+[test(description = "the reduce bound ends a held-token chain that cycles: A ::= B ::= A on 'x' is refused at the bound with the end of input, its record the bound's - read [0, 2], now [0, 3], expected 'z'", timeout = 120)]
+def test_unit_chain_bound(t : T?) {
+    ub_log |> clear()
+    var p : Parser
+    parser_open(p, "x", "f")
+    ub_cycle(p)
+    t |> equal(p.err, "f:1:2: unexpected end of input, expected one of: 'z'")
+    t |> equal(ub_log, ["bound=true read=[ 0, 2] now=[ 0, 3] expected=[ 0]"])
+}
+
+[test(description = "at the reduce bound with no token held the driver reads a token and takes its cell in the same loop turn: A ::= B ::= A on 'x' takes 1,000,002 turns - 2 shifts and reads, 1,000,000 reductions - and refuses the end of input at the bound", timeout = 120)]
+def test_bound_read_one_turn(t : T?) {
+    ub_log |> clear()
+    var p : Parser
+    parser_open(p, "x", "f")
+    var ctx <- make_ub_loop_counted_stacks(0)
+    ub_loop_counted_with(p, ctx)
+    t |> success(p.failed, "refused at the bound")
+    t |> equal(ctx.counts[int(BisonCount.turns)], 1000002l)
+    t |> equal(ctx.counts[int(BisonCount.reductions)], 1000000l)
+    t |> equal(ctx.counts[int(BisonCount.refusals)], 1l)
+}
+
+[test(description = "a parse that resumes on the token an end_before parse left pending reads that token's cell: '1 + 2 3 * 4' gives (1+2) with 3 pending, then (3*4) from the start state, which takes it")]
+def test_resume_reads_cell(t : T?) {
+    var p : Parser
+    parser_open(p, "1 + 2 3 * 4", "calc.txt")
+    t |> equal(eb_counted(p), "(1+2)")
+    t |> success(p.pending && !p.failed, "the second number pending")
+    t |> equal(eb_counted(p), "(3*4)")
+    t |> success(!p.failed, p.err)
 }
 
 [test(description = "on_error: at a refusal of the reduce bound the record's takes_end is false without a walk - the cycle A ::= B ::= A refuses the end of input at the bound, the hook is handed bound and not takes_end")]
@@ -4404,7 +4570,7 @@ def test_driver_loop_reads_no_global(t : T?) {
         t |> equal(got.aliases, default<array<string>>, func)
     }
     let driver = walk_driver(3, "uf`bison`drive")
-    for (col in ["action", "defred", "defaulted", "kind_terms", "len", "lhs", "goto", "reduce"]) {
+    for (col in ["action", "defred", "no_read", "kind_terms", "len", "lhs", "goto", "reduce"]) {
         t |> success(find(driver.text, "bison`tab`{col}") >= 0, "{col} read through its argument")
     }
 }
@@ -4453,19 +4619,19 @@ def private global_inits(name, text : string) : GlobalInits {
     return <- GlobalInits(inits <- inits, issues = issues)
 }
 
-[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names and defaulted rows stay literals")]
+[test(description = "an int table is a few string chunks however many cells it has: every int table global of a 600-production chain and of a sum grammar is one bison_int_table call, no_default alone wrapped in bison_cell_set, every chunk at most BISON_TABLE_CHUNK bytes, never past 8 KB - an AOT build writes each as one C string literal, and MSVC takes at most 16,380 bytes in one - and the chain's action table more than one chunk; the names row stays a literal and no defaulted row is emitted")]
 def test_int_tables_are_one_string(t : T?) {
     let got = global_inits("tables.das", dispatch_module(600))
     t |> equal(got.issues, "")
     for (f in ["uf", "ch"]) {
-        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_default"]) {
+        for (col in ["action", "goto", "kind_terms", "lhs", "len", "defred", "no_read", "no_default"]) {
             let g = got.inits?["{f}`bison`{col}"] ?? (text = "<none>", strings = 0, longest = 0)
             let head = col == "no_default" ? "bison_parser::bison_cell_set(bison_parser::bison_int_table(" : "bison_parser::bison_int_table("
             t |> success(find(g.text, head) >= 0 && (col == "no_default" || find(g.text, "bison_cell_set") < 0), "{f} {col}: {g.text}")
             t |> success(g.longest <= BISON_TABLE_CHUNK && g.longest <= 8192, "{f} {col}: a chunk of {g.longest} bytes")
         }
         t |> success(find(got.inits?["{f}`bison`names"]?.text ?? "", "to_array_move") >= 0, "{f} names")
-        t |> success(find(got.inits?["{f}`bison`defaulted"]?.text ?? "", "to_array_move") >= 0, "{f} defaulted")
+        t |> success(!key_exists(got.inits, "{f}`bison`defaulted"), "{f}: no defaulted row is emitted, the driver reads no_read")
     }
     let action = got.inits?["ch`bison`action"] ?? (text = "", strings = 0, longest = 0)
     t |> success(action.strings >= 2, "the chain's action table in {action.strings} chunk(s)")
@@ -4589,11 +4755,12 @@ def test_reduce_write_guard_only_unread(t : T?) {
     }
 }
 
-[test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
+[test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action; with no token held it reads the no_read row - lr_no_read_action's answer per state, emitted by the macro - and not the defaulted row")]
 def test_loop_head_inline(t : T?) {
     let got = walk_driver(2, "uf`bison`drive")
     t |> equal(got.issues, "")
-    t |> success(find(got.text, "bison`tab`defaulted[") >= 0, "the head reads the defaulted row")
+    t |> success(find(got.text, "bison`tab`no_read[") >= 0, "the head reads the no_read row")
+    t |> success(find(got.text, "bison`tab`defaulted") < 0, "the head reads no defaulted row")
     for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
         t |> success(find(got.text, helper) < 0, "the body calls {helper}")
     }
@@ -4775,7 +4942,7 @@ def test_operation_counts(t : T?) {
     let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
     t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
     let sum <- {
-        "turns" => 4672l, "defred_reads" => 2002l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "turns" => 4672l, "defred_reads" => 0l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
         "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
         "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
@@ -4786,7 +4953,7 @@ def test_operation_counts(t : T?) {
     }
     let bad <- al_counts("1 + + 2")
     let refused <- {
-        "turns" => 6l, "defred_reads" => 3l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "turns" => 6l, "defred_reads" => 1l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
         "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
         "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
@@ -4939,7 +5106,7 @@ def private bound_reads(func : string) : tuple<copies : array<string>; values : 
     return (copies <- copies, values <- values, text = text, issues = issues)
 }
 
-[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it")]
+[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it: an empty cell or a kind the grammar does not know, at each place the cell's rule is spelled")]
 def test_driver_reads_elements_as_values(t : T?) {
     let got = bound_reads("uf`bison`drive")
     t |> equal(got.issues, "")
@@ -4949,7 +5116,9 @@ def test_driver_reads_elements_as_values(t : T?) {
         t |> success(!empty([for (v in got.values); v; where starts_with(v, "{name} = ")]), "{name} read as a value: {got.values}")
     }
     t |> equal(count(got.text, "bison`states[bison`sp - 1]"), 0, got.text)
-    t |> equal(count(got.text, "let bison`def"), 3, got.text)
+    // the cell's rule at the head's read, the bound's read, the resume and a reduce's end, each reading the
+    // default reduce on its empty-cell and unknown-kind paths, and a unit chain's step on its empty-cell path
+    t |> equal(count(got.text, "let bison`def"), 9, got.text)
 }
 
 //! the `length` guards of the expressions it visits outside a room gate (`bison`room`, the shift's

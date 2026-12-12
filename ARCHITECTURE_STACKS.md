@@ -201,6 +201,17 @@ the compiler infers. The tables are untouched: every unit reduce still runs, in 
 the same states, so the refusals, their stacks and expected sets and the `reclassify` hook see the
 stacks a driver that moves the value sees.
 
+## Unit chains {#unit-chain}
+
+A reduce that ends with a token held reads the cell of the state its goto wrote, the next turn's action, and
+while that is a free unit's reduce (`unit_act[top]`: per state the free unit its default or a cell takes,
+`unit_chain`) runs it in place: the bound tested, `reduces` stepped, the goto by `unit_lhs[top]` written in slot
+`depth`, the new top's cell read. A free unit moves no value, and after a reduce's keep its slot `depth` is not
+below `low`, so it keeps no read-time state; a `reclassify` hook's changed kind counts as a read and sets `low` to
+`sp`, so with a hook the chain starts only while `low <= depth`, else the unit is a turn whose keep saves the state
+(`test_unit_chain_after_retag`). Stacks, refusals and every counter but `turns` are then a turn per unit's; no
+table the error path reads changes (`test_unit_chain_in_reduce_step`). With the hook a unit with an action is a turn.
+
 ## The parse context {#macro-stacks}
 
 The driver's stacks - the states, the shifted tokens, the read-time states, with positions the
@@ -263,7 +274,7 @@ refusal over the context rewrites, so a hook copies what it keeps past its retur
 
 `[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
 `int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
-loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
+loop turns, `defred`, `no_read` (as `defaulted_reads`), ACTION and GOTO reads, lexer calls, shifts, reductions (free
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
 state writes, token writes and the token reads of actions, the values moved out for an action and
 value writes (a value moved out only to be finalized is no value read), read-time

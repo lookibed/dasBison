@@ -108,12 +108,12 @@ conjunction (equal checks once): the code grows with the checks once, not per re
 The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
 terminal names, the left-hand side and length of every production (`prod_columns`, the columns
-`lr_parse` hands `lr_expected` too), `defred` and `defaulted`, and `no_default`, the array of its
+`lr_parse` hands `lr_expected` too), `defred` and `no_read`, and `no_default`, the array of its
 cells made a set by `bison_cell_set`, since a literal of a set has no element type to write. An int
 table is `bison_int_table(n, fill, [chunks])`: decimal cells, a run of the most frequent cell
 (`fill`) as `zN`, cut at cell ends into chunks of at most `BISON_TABLE_CHUNK` bytes (under MSVC's
 16,380-byte string literal of an AOT build), decoded at module init: a node per chunk, not per
-cell. The names and `defaulted` are a `to_array_move` of a fixed array literal. `[bison(default_reduction = "most" | "consistent" | "accepting")]`
+cell. The names are a `to_array_move` of a fixed array literal. `[bison(default_reduction = "most" | "consistent" | "accepting")]`
 is bison's `%define lr.default-reduction` (`ARCHITECTURE.md#default-reductions`), `most` when absent; another value
 fails the compile. The running program builds nothing; the macro module requires the core, the
 user's module only `bison/bison_parser` through it.
@@ -139,15 +139,17 @@ X is visible from here" helper would fold the two.
 
 ## The generated driver {#macro-driver}
 
-The function's body becomes one loop over one state stack (`ARCHITECTURE_STACKS.md#stack-tops`). The top state is a local
-a shift and the goto set; `defred` is read only on a path that takes the default reduce. With no lookahead held, in a `defaulted` state below the reduce bound,
-it takes the reduce by `defred` without calling the lexer - `lr_no_read_action`'s rule. Otherwise,
-with no lookahead held, it calls the lexer: a token's kind goes through the kind map to its
+The function's body becomes one loop over one state stack (`ARCHITECTURE_STACKS.md#stack-tops`). The top state and the
+turn's action are locals; `defred` is read only on a path that takes the default reduce. With no lookahead held the loop reads `no_read[top]`,
+`lr_no_read_action`'s answer per state, which the macro emits: a defaulted state's reduce, taken without calling the lexer, else 0, and then
+it calls the lexer: a token's kind goes through the kind map to its
 terminal, `bison_terminal`'s rule written at the site with the map's length a constant, the lexer's `false` becomes the `<end>` terminal, or a lexer error. It then takes the
 cell's action, or for a zero cell the state's default reduce unless the cell is in `no_default` -
-`lr_action`'s rule, the lookup emitted only for a grammar with a `%nonassoc` error cell
+`lr_action`'s rule (`make_cell`), the lookup emitted only for a grammar with a `%nonassoc` error cell
 (`test_no_nonassoc_lookup`); a kind the grammar does not know, terminal -2, has no cell and takes the
-default reduce alone, and is a held token to those reduces as any other. Both rules are written into the loop rather than called: the loop runs them on
+default reduce alone, and is a held token to those reduces as any other. A reduce that ends with a token held takes the next cell itself
+(`ARCHITECTURE_STACKS.md#unit-chain`); the action is tested by its sign: a reduce below the bound, a shift or the accept, an error last.
+The cell's rule is written into the loop rather than called: the loop runs it on
 every token and every reduce, and a call per turn into another module is what an inner loop pays
 most for under split JIT code generation; `lr_action` and `lr_no_read_action` state the rules for
 `lr_parse` and the refusal's substitution test, and `test_driver_matches_lr_parse` holds the
