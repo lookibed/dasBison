@@ -14,11 +14,14 @@ share one top, `sp`: slot `k` of each is about the symbol in slot `k` of the sta
 reduce of `n` symbols writes the goto state, its value and, for an empty right-hand side, its
 position in slot `sp - n` and sets `sp` to the slot above it. The read-time states (`saved`, with
 the hook's read-time positions `saved_at`) run under their own count, `nsaved`, which a read sets to 0 and a reduce below
-the read-time top steps once per state it keeps. A write is a store; a slot past the stack's length
+the read-time top steps once per state it keeps: a read sets `low` to `sp` and each kept state lowers it by one, so
+`nsaved + low` is the `sp` of the last read, and since no reduce pops the start state's slot 0, a kept state's slot
+`nsaved` is below that `sp`. A write is a store; a slot past the stack's length
 grows the stack first through `bison_grow`, the one `[cold_path]` call - to its capacity when the
 slot is within it, which allocates nothing, else to twice its length, so a deeper parse allocates
 for each stack a logarithmic number of times and a parse no deeper than an earlier one over the
-same context grows none. The stacks a shift writes - states, tokens, positions - and every value stack
+same context grows none. The stacks a shift writes - states, tokens, positions - the read-time stacks a
+reduce keeps states in (`saved`, `saved_at`; `keep_stacks`), and every value stack
 whose values are of a type the driver never finalizes (a basic value, a string, a raw pointer, a function
 value - the `may_finalize` answer the in-place arguments of `#value-slots` use; `room_stacks`) share one
 guard: the local `room`, the shortest of their lengths. The macro decides membership once per stack,
@@ -33,7 +36,10 @@ alias joins or stays out as its target does; an alias declared after the functio
 stays out, and so does a class written both as an alias and as its target, two spellings that differ. A shift tests
 `sp` against `room` and a reduce `depth` before it calls the reduce function, one compare of two locals;
 `sp <= room` holds after every shift and reduce, so a reduce of one symbol or more never takes the guard,
-and an empty one has its slot `depth == sp` grown before its value is written. Past the room both call
+and an empty one has its slot `depth == sp` grown before its value is written. A kept read-time state
+takes no guard: its slot is below the `sp` of the last read, which a shift or a room gate before that read
+covered, and a read before both is at `sp = 1`, below which nothing is kept (`test_keep_in_room`,
+`test_driver_one_guard_per_shift`). Past the room both call
 one cold function per driver (`room_grow_name`), which grows every room stack the slot is past - a
 reduce's the token stack and the room's value stacks of other classes too, which that reduce does not
 write, so a stack can grow at an earlier slot than its own write would ask and the grow count of a parse
@@ -50,7 +56,11 @@ the parse's depth, so its slots above those its class's reduces wrote hold defau
 slots, not values held, as for every stack (`test_refusal_writes_no_value`). That is the room's trade: a
 value stack in the room holds as many slots as the state stack, so a context's memory for such a stack
 follows the deepest parse rather than the deepest write of its class, and a context reserved deeper than
-its parses allocates nothing for it. An action that releases its own context (the misuse of
+its parses allocates nothing for it. The read-time stacks make the same trade: `saved` (`int` slots) and,
+with a hook that reads positions, `saved_at` (`BisonPos` slots: line, column and file) grow to the parse's
+depth, not to the most states a reduce chain keeps, so a deep parse whose reduces keep few states - nested
+parentheses - allocates more on its first parse over an unreserved context, and a deep right recursion,
+which keeps to its full depth anyway, allocates the same; a later parse no deeper allocates nothing. An action that releases its own context (the misuse of
 `#value-slots`) clears only the in-use mark, and a parse it then starts on that context only grows the
 stacks, so `room` stays at most their lengths.
 A value stack outside the room keeps a guard by its own
