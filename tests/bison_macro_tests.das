@@ -4404,7 +4404,7 @@ def test_driver_loop_reads_no_global(t : T?) {
         t |> equal(got.aliases, default<array<string>>, func)
     }
     let driver = walk_driver(3, "uf`bison`drive")
-    for (col in ["action", "defred", "defaulted", "kind_terms", "len", "lhs", "goto", "reduce"]) {
+    for (col in ["action", "defred", "no_read", "kind_terms", "len", "lhs", "goto", "reduce"]) {
         t |> success(find(driver.text, "bison`tab`{col}") >= 0, "{col} read through its argument")
     }
 }
@@ -4589,11 +4589,12 @@ def test_reduce_write_guard_only_unread(t : T?) {
     }
 }
 
-[test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action, and reads the defaulted row itself")]
+[test(description = "the driver's loop head reads the tables inline: the generated body calls neither lr_action nor lr_no_read_action, nor bison_action or bison_no_read_action; with no token held it reads the no_read row - lr_no_read_action's answer per state, emitted by the macro - and not the defaulted row")]
 def test_loop_head_inline(t : T?) {
     let got = walk_driver(2, "uf`bison`drive")
     t |> equal(got.issues, "")
-    t |> success(find(got.text, "bison`tab`defaulted[") >= 0, "the head reads the defaulted row")
+    t |> success(find(got.text, "bison`tab`no_read[") >= 0, "the head reads the no_read row")
+    t |> success(find(got.text, "bison`tab`defaulted") < 0, "the head reads no defaulted row")
     for (helper in ["lr_action", "lr_no_read_action", "bison_action", "bison_no_read_action"]) {
         t |> success(find(got.text, helper) < 0, "the body calls {helper}")
     }
@@ -4775,7 +4776,7 @@ def test_operation_counts(t : T?) {
     let got <- al_counts(repeat("1 + 2 * 3 + ", 333) + "(4)")
     t |> equal(typeinfo sizeof(type<BisonCounts>), 8 * int(BisonCount.total))
     let sum <- {
-        "turns" => 4672l, "defred_reads" => 2002l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
+        "turns" => 4672l, "defred_reads" => 0l, "defaulted_reads" => 4004l, "lexer_calls" => 2002l,
         "action_reads" => 2670l, "shifts" => 2001l, "reductions" => 2670l, "free_units" => 670l,
         "action_calls" => 1999l, "goto_reads" => 2670l, "dispatch_tests" => 0l,
         "state_writes" => 4671l, "token_writes" => 2001l, "token_reads" => 1000l, "value_reads" => 1999l,
@@ -4786,7 +4787,7 @@ def test_operation_counts(t : T?) {
     }
     let bad <- al_counts("1 + + 2")
     let refused <- {
-        "turns" => 6l, "defred_reads" => 3l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
+        "turns" => 6l, "defred_reads" => 1l, "defaulted_reads" => 5l, "lexer_calls" => 3l,
         "action_reads" => 4l, "shifts" => 2l, "reductions" => 3l, "free_units" => 2l,
         "action_calls" => 1l, "goto_reads" => 3l, "dispatch_tests" => 0l,
         "state_writes" => 5l, "token_writes" => 2l, "token_reads" => 1l, "value_reads" => 0l,
@@ -4949,7 +4950,7 @@ def test_driver_reads_elements_as_values(t : T?) {
         t |> success(!empty([for (v in got.values); v; where starts_with(v, "{name} = ")]), "{name} read as a value: {got.values}")
     }
     t |> equal(count(got.text, "bison`states[bison`sp - 1]"), 0, got.text)
-    t |> equal(count(got.text, "let bison`def"), 3, got.text)
+    t |> equal(count(got.text, "let bison`def"), 4, got.text)
 }
 
 //! the `length` guards of the expressions it visits outside a room gate (`bison`room`, the shift's

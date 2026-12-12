@@ -1614,7 +1614,7 @@ def private table_ref(col : string) : string => "bison`tab`{col}"
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
 def private driver_tables(spec : BisonSpec; t : LalrTables) : array<tuple<col : string; global : string>> {
     let f = spec.tables
-    var tables <- [for (col in ["action", "goto", "kind_terms", "names", "kind_names", "lhs", "len", "defred", "defaulted"]);
+    var tables <- [for (col in ["action", "goto", "kind_terms", "names", "kind_names", "lhs", "len", "defred", "no_read"]);
                    (col = col, global = "{f}`bison`{col}")]
     if (!empty(t.no_default) || !empty(spec.on_error) || spec.end_before) {
         tables |> push((col = "no_default", global = "{f}`bison`no_default"))
@@ -1884,7 +1884,7 @@ def private kind_count(g : TextGrammar) : int {
     return top + 1
 }
 
-//! the driver's read with no lookahead held: the lexer's token through the kind map, its `false`
+//! the driver's read, made with no lookahead held: the lexer's token through the kind map, its `false`
 //! as the end of input or its error, and the read-time stack marked, its kept states emptied
 def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; kinds, eof : int) : array<ExpressionPtr> {
     let p = spec.param
@@ -1892,20 +1892,18 @@ def private make_read(spec : BisonSpec; lexer, tab_kind_terms : string; kinds, e
     var calls <- tick(spec, BisonCount.lexer_calls)
     var terminal <- terminal_set(tab_kind_terms, qmacro($i(p).lexer.tok.kind), kinds)
     return <- qmacro_block_to_array() {
-        if (bison`term == -1) {
-            $b(calls)
-            if ($c(lexer)($i(p).lexer)) {
-                $b(terminal)
-            } elif ($i(p).lexer.failed) {
-                bison_parser::bison_lexer_failed($i(p))
-                $b(release)
-                return <- bison`none
-            } else {
-                bison`term = $v(eof)
-            }
-            bison`low = bison`sp
-            bison`nsaved = 0
+        $b(calls)
+        if ($c(lexer)($i(p).lexer)) {
+            $b(terminal)
+        } elif ($i(p).lexer.failed) {
+            bison_parser::bison_lexer_failed($i(p))
+            $b(release)
+            return <- bison`none
+        } else {
+            bison`term = $v(eof)
         }
+        bison`low = bison`sp
+        bison`nsaved = 0
     }
 }
 
@@ -2203,68 +2201,95 @@ def private make_keep(spec : BisonSpec; var keep_at : array<ExpressionPtr>) : ar
     }
 }
 
-//! with `counters = true`, the count of the `defaulted` read the loop head makes with no token held
-def private tick_defaulted(spec : BisonSpec) : array<ExpressionPtr> {
-    var none : array<ExpressionPtr>
-    return <- none if (!spec.counters)
-    var defaulted <- tick(spec, BisonCount.defaulted_reads)
+//! the cell's action on the held terminal, `lr_action`'s rule: the cell, or at an empty cell the default
+//! reduce unless the cell is a `%nonassoc` error (looked up only in a grammar that has one); a kind the
+//! grammar does not know, which has no cell, takes the default reduce alone, else 0. `known` is the
+//! statements after a known terminal's action, `held` adds the test that a terminal is held at all;
+//! `sfx` names the locals, so the rule is spelled at several places of one function
+[arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
+def private make_cell(spec : BisonSpec; t : LalrTables; sfx : string; held : bool; var known : array<ExpressionPtr>) : array<ExpressionPtr> {
+    let tab_action = table_ref("action")
+    let tab_defred = table_ref("defred")
+    let tab_no_default = table_ref("no_default")
+    let cell = "bison`cell{sfx}"
+    let defn = "bison`def{sfx}"
+    var cells <- tick(spec, BisonCount.action_reads)
+    var on_empty <- tick(spec, BisonCount.defred_reads)
+    var on_unknown <- tick(spec, BisonCount.defred_reads)
+    var may_default = qmacro($i(defn) >= 0)
+    if (!empty(t.no_default)) {
+        may_default = qmacro($e(may_default) && !($i(tab_no_default) |> builtin::key_exists($i(cell))))
+    }
+    var on_known <- qmacro_block_to_array() {
+        $b(cells)
+        let $i(cell) = bison`top * $v(t.nterms) + bison`term
+        bison`act = int($i(tab_action)[$i(cell)])
+        if (bison`act == 0) {
+            $b(on_empty)
+            let $i(defn) = int($i(tab_defred)[bison`top])
+            if ($e(may_default)) {
+                bison`act = $i(defn) == 0 ? $v(LALR_ACCEPT) : -1 - $i(defn)
+            }
+        }
+    }
+    on_known |> push_from(known)
+    var unknown <- qmacro_block_to_array() {
+        $b(on_unknown)
+        let $i(defn) = int($i(tab_defred)[bison`top])
+        bison`act = $i(defn) < 0 ? 0 : ($i(defn) == 0 ? $v(LALR_ACCEPT) : -1 - $i(defn))
+    }
+    if (held) {
+        return <- qmacro_block_to_array() {
+            if (bison`term >= 0) {
+                $b(on_known)
+            } elif (bison`term != -1) {
+                $b(unknown)
+            }
+        }
+    }
     return <- qmacro_block_to_array() {
-        if (bison`term == -1) {
-            $b(defaulted)
+        if (bison`term >= 0) {
+            $b(on_known)
+        } else {
+            $b(unknown)
         }
     }
 }
 
-//! the loop head on the top state's local: with no token held in a defaulted state below the bound
-//! its default reduce (`lr_no_read_action`'s rule), else `read` and the cell's action or, at an empty
-//! cell, the default reduce (`lr_action`'s rule) - for a kind the grammar does not know, which has no
-//! cell, the default reduce; the default reduce is read only on those three paths; the `%nonassoc`
-//! error cells are looked up only in a grammar that has one
+//! the loop head on the top state's local: with no token held, `no_read[top]` - `lr_no_read_action`'s
+//! answer at the state, evaluated by the macro: a defaulted state's reduce, else 0 - and on 0 the read
+//! and the cell's action (`make_cell`); with a token held, `held`
 [arch(at="../ARCHITECTURE_MACRO.md#macro-driver")]
-def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>) : array<ExpressionPtr> {
-    let tab_action = table_ref("action")
-    let tab_defaulted = table_ref("defaulted")
-    let tab_no_default = table_ref("no_default")
-    var counted <- tick_defaulted(spec)
-    var cells <- tick(spec, BisonCount.action_reads)
-    var may_default = qmacro(bison`def >= 0)
-    if (!empty(t.no_default)) {
-        may_default = qmacro($e(may_default) && !($i(tab_no_default) |> builtin::key_exists(bison`cell)))
-    }
-    let tab_defred = table_ref("defred")
-    var on_defaulted <- tick(spec, BisonCount.defred_reads)
-    var on_empty <- tick(spec, BisonCount.defred_reads)
-    var on_unknown <- tick(spec, BisonCount.defred_reads)
-    return <- qmacro_block_to_array() {
-        $b(counted)
-        if (bison`term == -1 && $i(tab_defaulted)[bison`top] && bison`reduces < $v(LR_MAX_REDUCES)) {
-            $b(on_defaulted)
-            let bison`def = int($i(tab_defred)[bison`top])
-            bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
-        } else {
-            $b(read)
-            if (bison`term >= 0) {
-                $b(cells)
-                let bison`cell = bison`top * $v(t.nterms) + bison`term
-                bison`act = int($i(tab_action)[bison`cell])
+def private make_look(spec : BisonSpec; t : LalrTables; var read : array<ExpressionPtr>; var held : array<ExpressionPtr>) : array<ExpressionPtr> {
+    let tab_no_read = table_ref("no_read")
+    var counted <- tick(spec, BisonCount.defaulted_reads)
+    var none : array<ExpressionPtr>
+    var cell <- make_cell(spec, t, "", false, none)
+    if (empty(held)) {
+        return <- qmacro_block_to_array() {
+            if (bison`term == -1) {
+                $b(counted)
+                bison`act = int($i(tab_no_read)[bison`top])
                 if (bison`act == 0) {
-                    $b(on_empty)
-                    let bison`def = int($i(tab_defred)[bison`top])
-                    if ($e(may_default)) {
-                        bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
-                    }
-                }
-            } else {
-                $b(on_unknown)
-                let bison`def = int($i(tab_defred)[bison`top])
-                if (bison`def >= 0) {
-                    bison`act = bison`def == 0 ? $v(LALR_ACCEPT) : -1 - bison`def
+                    $b(read)
+                    $b(cell)
                 }
             }
         }
     }
+    return <- qmacro_block_to_array() {
+        if (bison`term == -1) {
+            $b(counted)
+            bison`act = int($i(tab_no_read)[bison`top])
+            if (bison`act == 0) {
+                $b(read)
+                $b(cell)
+            }
+        } else {
+            $b(held)
+        }
+    }
 }
-
 
 //! with `counters = true`, the counts the driver loop makes itself; all empty otherwise
 struct private LoopTicks {
@@ -2336,7 +2361,9 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var retag <- make_retag(p, spec.reclassify, tab_kind_terms, kinds, t.eof)
     var reduce <- make_reduce_step(spec, t, retag)
     var rtype <- clone_type(result_type)
-    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof))
+    var none : array<ExpressionPtr>
+    var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof), make_cell(spec, t, "h", false, none))
+    var bound_read <- make_read(spec, lexer, tab_kind_terms, kinds, t.eof)
     var keep <- make_keep(spec, positions.keep)
     var refused <- make_refused(spec, t, tab_names, tab_kind_terms)
     var end_refuse <- tick(spec, BisonCount.refusals)
@@ -2364,32 +2391,37 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
         var bison`orig_kind = 0
         var bison`top = 0
         var bison`room = 0
+        var bison`act = 0
         $b(room)
         $b(resume)
         while (true) {
             $b(c.turn)
-            var bison`act = 0
             $b(look)
-            if (bison`act > 0 && bison`act != $v(LALR_ACCEPT)) {
-                $b(shift)
-            }
-            if (bison`act == $v(LALR_ACCEPT)) {
+            if (bison`act < 0) {
+                if (bison`reduces < $v(LR_MAX_REDUCES)) {
+                    $b(c.reduce)
+                    bison`reduces++
+                    let bison`prod = -1 - bison`act
+                    let bison`n = int($i(tab_len)[bison`prod])
+                    let bison`depth = bison`sp - bison`n
+                    $b(keep)
+                    $b(reduce)
+                    continue
+                }
+                if (bison`term == -1) {
+                    $b(bound_read)
+                    continue
+                }
+            } elif (bison`act > 0) {
+                if (bison`act != $v(LALR_ACCEPT)) {
+                    $b(shift)
+                }
                 $b(c.accept)
                 $b(accept)
             }
-            if (bison`act == 0 || bison`reduces >= $v(LR_MAX_REDUCES)) {
-                $b(end_before)
-                $b(c.refuse)
-                $b(refused)
-            }
-            $b(c.reduce)
-            bison`reduces++
-            let bison`prod = -1 - bison`act
-            let bison`n = int($i(tab_len)[bison`prod])
-            let bison`depth = bison`sp - bison`n
-            $b(keep)
-            $b(reduce)
-            continue
+            $b(end_before)
+            $b(c.refuse)
+            $b(refused)
         }
     }
     var blk = new ExprBlock(at = at)
@@ -2666,6 +2698,7 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
     var kind_names <- [for (k in range(nkinds)); "token kind {k}"]
     let cols <- prod_columns(t)
     let no_default <- [for (c in keys(t.no_default)); c]
+    let no_read <- [for (s in range(t.nstates)); lr_no_read_action(t.defaulted, t.defred, s, false, 0)]
     return false if (!add_state_items(spec, t, at, errors))
     return (int_table_global("{f}`bison`action", t.action, at, errors)
         && int_table_global("{f}`bison`goto", t.goto_nt, at, errors)
@@ -2676,6 +2709,7 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; at : L
         && int_table_global("{f}`bison`len", cols.len, at, errors)
         && int_table_global("{f}`bison`defred", t.defred, at, errors)
         && table_global("{f}`bison`defaulted", t.defaulted, at, errors)
+        && int_table_global("{f}`bison`no_read", no_read, at, errors)
         && int_table_global("{f}`bison`no_default", no_default, at, errors, "bison_parser::bison_cell_set"))
 }
 
