@@ -201,6 +201,15 @@ the compiler infers. The tables are untouched: every unit reduce still runs, in 
 the same states, so the refusals, their stacks and expected sets and the `reclassify` hook see the
 stacks a driver that moves the value sees.
 
+## Unit chains {#unit-chain}
+
+A reduce that ends with a token held reads the cell of the state its goto wrote, the next turn's action, and
+while that is a free unit's reduce (`unit_act[top]`: per state the free unit its default or a cell takes,
+`unit_chain`) runs it in place: the bound tested, `reduces` stepped, the goto by `unit_lhs[top]` written in slot
+`depth`, the new top's cell read. A free unit moves no value and keeps no read-time state (its slot is `depth`,
+not below `low`), so stacks, refusals and every counter but `turns` are a turn per unit's; no table the error
+path reads changes (`test_unit_chain_in_reduce_step`). With a `reclassify` hook a unit with an action stays a turn.
+
 ## The parse context {#macro-stacks}
 
 The driver's stacks - the states, the shifted tokens, the read-time states, with positions the

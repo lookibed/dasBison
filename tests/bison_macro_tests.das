@@ -4176,13 +4176,28 @@ def gd_units(var p : Parser) : int {
     root("top")
 }
 
-//! the `gd_units` grammar as text rules
-def private gd_units_grammar() : TextGrammar {
+// the unit ladder with a postfix '^' on `u`: a state that reduces `t: u` also shifts '^', so it reads the next
+// token, and `e: t` then runs with that token held - the reduces a held-token unit chain runs
+[bison(tokens = CTok, lexer = calc_lex, on_error = gd_hook, counted = "gd_chain_counted")]
+def gd_chain(var p : Parser) : int {
+    rule("top", "e") <| $(a : int) => gd_seen(0, a)
+    rule("e", "e '+' t") <| $(a, b : int) => gd_seen(1, a + b)
+    rule("e", "t")
+    rule("t", "t '*' u") <| $(a, b : int) => gd_seen(3, a * b)
+    rule("t", "u")
+    rule("u", "'(' e ')'") <| $(a : int) => gd_seen(5, a)
+    rule("u", "NUM") <| $(n : FlexToken) => gd_seen(6, to_int(text(p.lexer, n)))
+    rule("u", "u '^'") <| $(a : int) => gd_seen(7, a * a)
+    root("top")
+}
+
+//! the `gd_units` grammar as text rules, with `u: u '^'` in place of `u: '-' u` when `postfix`
+def private gd_units_grammar(postfix : bool = false) : TextGrammar {
     let rules <- [TextRule(lhs = "top", rhs = "e"), TextRule(lhs = "e", rhs = "e '+' t"),
                   TextRule(lhs = "e", rhs = "t"), TextRule(lhs = "t", rhs = "t '*' u"),
                   TextRule(lhs = "t", rhs = "u"),
                   TextRule(lhs = "u", rhs = "'(' e ')'"), TextRule(lhs = "u", rhs = "NUM"),
-                  TextRule(lhs = "u", rhs = "'-' u")]
+                  TextRule(lhs = "u", rhs = postfix ? "u '^'" : "'-' u")]
     let precs : array<TextPrec>
     return <- grammar_from_text(rules, precs, "top", { "NUM" => 256 })
 }
@@ -4249,6 +4264,33 @@ def test_driver_matches_lr_parse(t : T?) {
     for (src in gd_inputs()) {
         let got = gd_compare(@@gd_units, u, ures.tables, acts, src)
         t |> equal(got.driver, got.tables, "units '{src}'")
+    }
+    let c <- gd_units_grammar(true)
+    t |> equal(c.err, "")
+    let cres <- resolve_precedence(build_lalr(c.builder, c.root), c.builder)
+    var inscope chain_inputs <- gd_inputs()
+    chain_inputs |> push_from <| ["1 ^ + 2", "(1 ^) ^", "1 + 2 ^ * 3", "(1)", "1 + 2 ^ ^", "1 ^ 2"]
+    for (src in chain_inputs) {
+        let got = gd_compare(@@gd_chain, c, cres.tables, acts, src)
+        t |> equal(got.driver, got.tables, "chain '{src}'")
+    }
+}
+
+[test(description = "a free unit's reduce the new top takes on the held token after a reduce runs in that reduce's step, not as a loop turn: on the postfix ladder gd_chain the turns fall short of shifts + reductions + accepts + refusals by exactly the held e: t reduces - 1 on '1 + 2', 2 on '(1)', 1 on the refused '1 2' - while every reduction, free unit, goto and state write is still counted, and the value is the one the turns gave")]
+def test_unit_chain_in_reduce_step(t : T?) {
+    for (row in [(src = "1 + 2", chained = 1l, value = 3, frees = 3l), (src = "(1)", chained = 2l, value = 1, frees = 4l),
+                 (src = "1 2", chained = 1l, value = 0, frees = 2l)]) {
+        var p : Parser
+        parser_open(p, row.src, "calc.txt")
+        var ctx <- make_gd_chain_counted_stacks(0)
+        let v = gd_chain_counted_with(p, ctx)
+        t |> equal(v, row.value, row.src)
+        let k = ctx.counts
+        let turns = k[int(BisonCount.turns)]
+        let made = k[int(BisonCount.shifts)] + k[int(BisonCount.reductions)] + k[int(BisonCount.accepts)] + k[int(BisonCount.refusals)]
+        t |> equal(made - turns, row.chained, "chained reduces '{row.src}'")
+        t |> equal(k[int(BisonCount.free_units)], row.frees, "free units '{row.src}'")
+        t |> equal(k[int(BisonCount.goto_reads)], k[int(BisonCount.reductions)], "a goto per reduce '{row.src}'")
     }
 }
 
@@ -4940,7 +4982,7 @@ def private bound_reads(func : string) : tuple<copies : array<string>; values : 
     return (copies <- copies, values <- values, text = text, issues = issues)
 }
 
-[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it")]
+[test(description = "the driver binds every int element it reads to a local as a value read, never as a copy of the element - one typed set over one fused read in the interpreter - keeps the top state in a local across turns instead of reading states[sp - 1] each turn, and reads the default reduce only on the paths that take it: an empty cell or a kind the grammar does not know, at each place the cell's rule is spelled")]
 def test_driver_reads_elements_as_values(t : T?) {
     let got = bound_reads("uf`bison`drive")
     t |> equal(got.issues, "")
@@ -4950,7 +4992,9 @@ def test_driver_reads_elements_as_values(t : T?) {
         t |> success(!empty([for (v in got.values); v; where starts_with(v, "{name} = ")]), "{name} read as a value: {got.values}")
     }
     t |> equal(count(got.text, "bison`states[bison`sp - 1]"), 0, got.text)
-    t |> equal(count(got.text, "let bison`def"), 4, got.text)
+    // the cell's rule at the head's read, the bound's read, the resume and a reduce's end, each reading the
+    // default reduce on its empty-cell and unknown-kind paths, and a unit chain's step on its empty-cell path
+    t |> equal(count(got.text, "let bison`def"), 9, got.text)
 }
 
 //! the `length` guards of the expressions it visits outside a room gate (`bison`room`, the shift's
