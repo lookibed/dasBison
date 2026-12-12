@@ -272,7 +272,7 @@ refusal over the context rewrites, so a hook copies what it keeps past its retur
 
 `[bison(counters = true)]` gives the context `<func>`Stacks` a field `counts : BisonCounts`, one
 `int64` per `BisonCount`, and makes the driver add one to a counter at each operation it counts:
-loop turns, `defred`, `defaulted`, ACTION and GOTO reads, lexer calls, shifts, reductions (free
+loop turns, `defred`, `no_read` (as `defaulted_reads`), ACTION and GOTO reads, lexer calls, shifts, reductions (free
 unit ones and action calls apart), tests of the production number on a reduce's way to its work,
 state writes, token writes and the token reads of actions, the values moved out for an action and
 value writes (a value moved out only to be finalized is no value read), read-time

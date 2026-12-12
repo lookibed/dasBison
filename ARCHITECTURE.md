@@ -200,9 +200,9 @@ What moves, and what does not:
   three values; `LrParse.state` and the reductions before the refusal are what change.
 - An accepted sentence reduces the same productions in the same order under every value.
 
-The `[bison]` generated driver applies the same rule from the emitted `defred`, `defaulted` and
-`no_default`, `lr_no_read_action`'s and `lr_action`'s rules written into its loop
-(`ARCHITECTURE_MACRO.md#macro-driver`).
+The `[bison]` generated driver applies the same rule from the emitted `no_read` (`lr_no_read_action`'s
+answer per state, which the macro evaluates), `defred` and `no_default`, `lr_action`'s rule written into
+its loop (`ARCHITECTURE_MACRO.md#macro-driver`).
 
 ## The precedence layer {#precedence}
 

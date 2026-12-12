@@ -41,7 +41,8 @@ of step with the rows, and a sentence parses to another tree (`ARCHITECTURE.md#d
 
 **The rules by which a driver holding no token chooses between a reduce and a read, and takes a
 default reduction on a token it holds, have exactly two spellings: `lr_no_read_action` and
-`lr_action` in `bison/lalr.das`, and the loop head `make_look` generates. A diff that changes one
+`lr_action` in `bison/lalr.das`, and the cell code `make_cell` generates, the no-token choice reaching
+the driver only as `lr_no_read_action`'s answers the macro emits in `no_read`. A diff that changes one
 spelling without the other, that adds a third, or that weakens `test_driver_matches_lr_parse`,
 which holds the generated driver's reductions, accept and refusal to `lr_parse`'s over the same
 tables, is a defect** - a default taken elsewhere parses a sentence to another tree, a read
