@@ -2393,6 +2393,28 @@ def private gated_run(checks : TypeChecks; var run : array<ExpressionPtr>; at : 
     return <- static_gate(checks.flag, run, none, at)
 }
 
+//! a reduce below the bound: the production, its length and cut, the read-time states it removes kept,
+//! the reduce step, then with a token held the next cell and the unit chain it starts
+def private make_reduce_turn(spec : BisonSpec; t : LalrTables; kinds : int; var keep_at : array<ExpressionPtr>;
+                             var counted : array<ExpressionPtr>) : array<ExpressionPtr> {
+    let tab_len = table_ref("len")
+    var retag <- make_retag(spec.param, spec.reclassify, table_ref("kind_terms"), kinds, t.eof)
+    var reduce <- make_reduce_step(spec, t, retag)
+    var keep <- make_keep(spec, keep_at)
+    var reduced <- make_cell(spec, t, "r", CellForm.held, make_chain(spec, t))
+    return <- qmacro_block_to_array() {
+        $b(counted)
+        bison`reduces++
+        let bison`prod = -1 - bison`act
+        let bison`n = int($i(tab_len)[bison`prod])
+        let bison`depth = bison`sp - bison`n
+        $b(keep)
+        $b(reduce)
+        $b(reduced)
+        continue
+    }
+}
+
 //! the parser function's body: the value stacks, then the loop that reduces by default in a
 //! defaulted state, else reads a token when it needs one and shifts, reduces, accepts or fails on
 //! its action
@@ -2402,20 +2424,15 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let p = spec.param
     let tab_kind_terms = table_ref("kind_terms")
     let tab_names = table_ref("names")
-    let tab_len = table_ref("len")
     let root_stack = stack_name(vals, g.root)
     var stacks <- make_stacks(spec)
     var positions <- make_positions(spec)
     let kinds = kind_count(g)
-    var retag <- make_retag(p, spec.reclassify, tab_kind_terms, kinds, t.eof)
-    var reduce <- make_reduce_step(spec, t, retag)
     var rtype <- clone_type(result_type)
     var none : array<ExpressionPtr>
     var look <- make_look(spec, t, make_read(spec, lexer, tab_kind_terms, kinds, t.eof), none)
     var bound_read <- make_read(spec, lexer, tab_kind_terms, kinds, t.eof)
     bound_read |> push_from <| make_cell(spec, t, "b", CellForm.read, none)
-    var reduced <- make_cell(spec, t, "r", CellForm.held, make_chain(spec, t))
-    var keep <- make_keep(spec, positions.keep)
     var refused <- make_refused(spec, t, tab_names, tab_kind_terms, make_cell(spec, t, "s", CellForm.read, none))
     var end_refuse <- tick(spec, BisonCount.refusals)
     var end_before <- make_end_before(spec, t, end_refuse, make_cell(spec, t, "e", CellForm.read, none))
@@ -2425,6 +2442,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     var subst <- make_substitution(spec)
     var resume <- make_resume(spec, tab_kind_terms, kinds, make_cell(spec, t, "p", CellForm.read, none))
     var c <- make_loop_ticks(spec)
+    var reduce <- make_reduce_turn(spec, t, kinds, positions.keep, c.reduce)
     var shift <- make_shift(spec, positions.shift, subst.shift, c)
     var accept <- make_accept(spec, root_stack, subst.accept)
     var start <- slot_write(spec, "bison`states", qmacro(0), qmacro(0), false)
@@ -2450,15 +2468,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
             $b(look)
             if (bison`act < 0) {
                 if (bison`reduces < $v(LR_MAX_REDUCES)) {
-                    $b(c.reduce)
-                    bison`reduces++
-                    let bison`prod = -1 - bison`act
-                    let bison`n = int($i(tab_len)[bison`prod])
-                    let bison`depth = bison`sp - bison`n
-                    $b(keep)
                     $b(reduce)
-                    $b(reduced)
-                    continue
                 }
                 if (bison`term == -1) {
                     $b(bound_read)
@@ -2752,10 +2762,8 @@ def private add_tables(spec : BisonSpec; g : TextGrammar; t : LalrTables; uc : U
     let no_default <- [for (c in keys(t.no_default)); c]
     let no_read <- [for (s in range(t.nstates)); lr_no_read_action(t.defaulted, t.defred, s, false, 0)]
     return false if (!add_state_items(spec, t, at, errors))
-    if (uc.any && !(int_table_global("{f}`bison`unit_act", uc.act, at, errors) && int_table_global("{f}`bison`unit_lhs", uc.lhs, at, errors))) {
-        return false
-    }
-    return (int_table_global("{f}`bison`action", t.action, at, errors)
+    return ((!uc.any || (int_table_global("{f}`bison`unit_act", uc.act, at, errors) && int_table_global("{f}`bison`unit_lhs", uc.lhs, at, errors)))
+        && int_table_global("{f}`bison`action", t.action, at, errors)
         && int_table_global("{f}`bison`goto", t.goto_nt, at, errors)
         && int_table_global("{f}`bison`kind_terms", kind_terms, at, errors)
         && table_global("{f}`bison`names", names, at, errors)
