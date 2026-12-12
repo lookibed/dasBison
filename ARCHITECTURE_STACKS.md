@@ -206,9 +206,11 @@ stacks a driver that moves the value sees.
 A reduce that ends with a token held reads the cell of the state its goto wrote, the next turn's action, and
 while that is a free unit's reduce (`unit_act[top]`: per state the free unit its default or a cell takes,
 `unit_chain`) runs it in place: the bound tested, `reduces` stepped, the goto by `unit_lhs[top]` written in slot
-`depth`, the new top's cell read. A free unit moves no value and keeps no read-time state (its slot is `depth`,
-not below `low`), so stacks, refusals and every counter but `turns` are a turn per unit's; no table the error
-path reads changes (`test_unit_chain_in_reduce_step`). With a `reclassify` hook a unit with an action stays a turn.
+`depth`, the new top's cell read. A free unit moves no value, and after a reduce's keep its slot `depth` is not
+below `low`, so it keeps no read-time state; a `reclassify` hook's changed kind counts as a read and sets `low` to
+`sp`, so with a hook the chain starts only while `low <= depth`, else the unit is a turn whose keep saves the state
+(`test_unit_chain_after_retag`). Stacks, refusals and every counter but `turns` are then a turn per unit's; no
+table the error path reads changes (`test_unit_chain_in_reduce_step`). With the hook a unit with an action is a turn.
 
 ## The parse context {#macro-stacks}
 

@@ -4276,6 +4276,23 @@ def test_driver_matches_lr_parse(t : T?) {
     }
 }
 
+//! the reclassify hook of `uc_retag`: 'z' is taken as 'q'
+def uc_retag_kind(p : Parser) : int => p.lexer.tok.kind == 'z' ? 'q' : p.lexer.tok.kind
+
+// `u: p` is a free unit reduced with a token held right after `p`'s action, past which the hook turns 'z' into
+// 'q': a changed kind counts as a read, so the state of `p` belongs to the stack 'q' is refused on
+[bison(tokens = CTok, lexer = letter_lex, reclassify = uc_retag_kind, counted = "uc_retag_counted")]
+def uc_retag(var p : Parser) : string {
+    rule("s", "u 'k'") <| $(u : string) => "{u}k"
+    rule("s", "p 'y'") <| $(x : string) => "{x}y"
+    rule("s", "'q'") <| $() => "q"
+    rule("u", "p")
+    rule("u", "'w'") <| $() => "w"
+    rule("p", "'a'") <| $() => "a"
+    rule("p", "'a' 'b'") <| $() => "ab"
+    root("s")
+}
+
 [test(description = "a free unit's reduce the new top takes on the held token after a reduce runs in that reduce's step, not as a loop turn: on the postfix ladder gd_chain the turns fall short of shifts + reductions + accepts + refusals by exactly the held e: t reduces - 1 on '1 + 2', 2 on '(1)', 1 on the refused '1 2' - while every reduction, free unit, goto and state write is still counted, and the value is the one the turns gave")]
 def test_unit_chain_in_reduce_step(t : T?) {
     for (row in [(src = "1 + 2", chained = 1l, value = 3, frees = 3l), (src = "(1)", chained = 2l, value = 1, frees = 4l),
@@ -4293,6 +4310,22 @@ def test_unit_chain_in_reduce_step(t : T?) {
         t |> equal(k[int(BisonCount.goto_reads)], k[int(BisonCount.reductions)], "a goto per reduce '{row.src}'")
     }
 }
+
+[test(description = "a reclassify hook's changed kind counts as a read, so a free unit reduced after it keeps the state it removes, as a loop turn does: 'a z', 'z' taken as 'q' after p: 'a', is refused with the expected set of the stack 'q' was read on - 'k' and 'y' - with 2 kept states; 'a k' and 'a y' parse")]
+def test_unit_chain_after_retag(t : T?) {
+    for (row in [(src = "a z", res = "1:3: unexpected 'q', expected one of: 'k', 'y'"), (src = "a k", res = "ak"), (src = "a y", res = "ay")]) {
+        var p : Parser
+        parser_open(p, row.src)
+        let v = uc_retag(p)
+        t |> equal(p.failed ? p.err : v, row.res, row.src)
+    }
+    var p : Parser
+    parser_open(p, "a z")
+    var ctx <- make_uc_retag_counted_stacks(0)
+    uc_retag_counted_with(p, ctx)
+    t |> equal(ctx.counts[int(BisonCount.saved_writes)], 2l, "kept states")
+}
+
 
 [test(description = "on_error: at a refusal of the reduce bound the record's takes_end is false without a walk - the cycle A ::= B ::= A refuses the end of input at the bound, the hook is handed bound and not takes_end")]
 def test_takes_end_at_bound(t : T?) {

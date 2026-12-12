@@ -2276,7 +2276,9 @@ def private make_cell(spec : BisonSpec; t : LalrTables; sfx : string; form : Cel
 //! with a token held after a reduce, the free-unit reduces the new top takes on it, each where the loop
 //! would take it - the bound tested, the goto read and written in the slot the unit's symbol keeps
 //! (`depth`, as for any reduce of one symbol) - with the cell of each new top read; none for a grammar
-//! no state of which takes a free unit's reduce
+//! no state of which takes a free unit's reduce. With a `reclassify` hook only while `low <= depth`: a
+//! changed kind counts as a read, which puts the reduce's own state below `low`, and its unit then runs
+//! as a loop turn, whose keep saves that state
 [arch(at="../ARCHITECTURE_STACKS.md#unit-chain")]
 def private make_chain(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> {
     var none : array<ExpressionPtr>
@@ -2290,7 +2292,7 @@ def private make_chain(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> 
     var writes <- tick(spec, BisonCount.state_writes)
     var write = slot_store("bison`states", qmacro(bison`depth), qmacro(bison`top))
     var cell <- make_cell(spec, t, "u", CellForm.known, none)
-    return <- qmacro_block_to_array() {
+    var chain <- qmacro_block_to_array() {
         while (bison`act == int($i(tab_unit_act)[bison`top])) {
             if (bison`reduces >= $v(LR_MAX_REDUCES)) {
                 break
@@ -2301,6 +2303,12 @@ def private make_chain(spec : BisonSpec; t : LalrTables) : array<ExpressionPtr> 
             $b(writes)
             $e(write)
             $b(cell)
+        }
+    }
+    return <- chain if (empty(spec.reclassify))
+    return <- qmacro_block_to_array() {
+        if (bison`low <= bison`depth) {
+            $b(chain)
         }
     }
 }
