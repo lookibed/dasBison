@@ -137,7 +137,7 @@ def private add_room_grow(spec : BisonSpec; at : LineInfo; var errors : das_stri
     blk.list |> push <| new ExprCopy(at = at, op := "=", left = room_field(at), right = var_node("bison`room", at))
     blk.list |> push <| new ExprReturn(at = at, subexpr = var_node("bison`room", at))
     var fn <- new Function(at = at, atDecl = at, name := room_grow_name(spec), flags = FunctionFlags.privateFunction)
-    var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec))
+    var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec, at))
     ctx.flags.generated = true
     fn.arguments |> emplace(ctx)
     var idx <- new Variable(at = at, name := "bison`i", _type <- new TypeDecl(at = at, baseType = Type.tInt))
@@ -1200,10 +1200,10 @@ def private add_context_parse(spec : BisonSpec; vals : BisonValues; t : LalrTabl
 //! marked in use; the driver names its stacks as the context's fields (`stack_fields`), written in
 //! place - no stack is moved or cleared, the parse resets its integer tops
 [arch(at="../ARCHITECTURE_STACKS.md#macro-stacks")]
-def private make_stacks(spec : BisonSpec) : array<ExpressionPtr> {
+def private make_stacks(spec : BisonSpec; at : LineInfo) : array<ExpressionPtr> {
     let p = spec.param
     let fname = context_parse_name(spec)
-    var ctype <- new TypeDecl(baseType = Type.alias, alias := context_name(spec))
+    var ctype <- new TypeDecl(at = at, baseType = Type.alias, alias := context_name(spec))
     var frees : array<ExpressionPtr>
     for (name in spec.stacks) {
         if (name == "bison`refusal") {
@@ -1577,9 +1577,9 @@ def private reduce_fill(spec : BisonSpec) : string => "{spec.func_name}`bison`re
 def private acts_table(spec : BisonSpec) : string => "{spec.func_name}`bison`acts"
 
 //! the context's struct type, once `add_stack_context` has added it
-def private context_type(spec : BisonSpec) : TypeDeclPtr {
+def private context_type(spec : BisonSpec; at : LineInfo) : TypeDeclPtr {
     var st = compiling_module() |> module_find_structure(context_name(spec))
-    return <- new TypeDecl(baseType = Type.tStructure, structType = st)
+    return <- new TypeDecl(at = at, baseType = Type.tStructure, structType = st)
 }
 
 //! rewrites every name of a stack in the code it visits into the field of the context argument
@@ -1683,7 +1683,7 @@ def private add_reduce(spec : BisonSpec; checks : TypeChecks; i : int;
     var fn <- new Function(at = at, atDecl = at, name := reduce_name(spec, i), flags = FunctionFlags.privateFunction)
     param.flags.generated = true
     fn.arguments |> emplace(param)
-    var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec))
+    var ctx <- new Variable(at = at, name := "bison`s", _type <- context_type(spec, at))
     ctx.flags.generated = true
     fn.arguments |> emplace(ctx)
     var depth <- new Variable(at = at, name := "bison`depth", _type <- new TypeDecl(at = at, baseType = Type.tInt))
@@ -2418,7 +2418,7 @@ def private make_driver(spec : BisonSpec; g : TextGrammar; t : LalrTables; vals 
     let tab_kind_terms = table_ref("kind_terms")
     let tab_names = table_ref("names")
     let root_stack = stack_name(vals, g.root)
-    var stacks <- make_stacks(spec)
+    var stacks <- make_stacks(spec, at)
     var positions <- make_positions(spec)
     let kinds = kind_count(g)
     var rtype <- clone_type(result_type)
