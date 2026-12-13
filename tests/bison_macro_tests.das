@@ -5031,21 +5031,48 @@ def test_driver_hot_path_lint(t : T?) {
     }
 }
 
-[test(description = "every node the macro generates carries a source location: the module of a [bison] grammar - plain, with end_before = true, with an on_error hook and positions, with a refusing action, with counters, and with all of them - compiles clean under daslib/ast_verify, whose post-infer walk reports a type, variable or expression with no location")]
+//! `HOT_MODULE` under `daslib/ast_verify` in place of the perf lint, with an exported caller of `hot_calc`: a main
+//! program keeps only what an export reaches, so without it the drive and the functions it calls are gone before
+//! the verifier walks the module
+let private LOCATED_MODULE = (replace(HOT_MODULE, "require daslib/perf_lint", "require daslib/ast_verify")
+    + "\n[export]\ndef located_main() : int \{\n    var p : HotParser\n    return hot_calc(p)\n\}\n")
+
+//! a `%bison~` grammar over a flex lexer under `daslib/ast_verify`, with an exported caller
+let private LOCATED_READER = ("options gen2\nrequire daslib/ast_verify\nrequire strings\nrequire flex/flex_macro\n"
+    + "require bison/bison_macro\n\nenum RdTok \{\n    NUM = 256\n\}\n\n[flex]\ndef rd_lex(var lx : FlexLexer) : bool \{\n"
+    + "    rule(\"[0-9]+\") \{\n        lx |> emit(RdTok.NUM)\n    \}\n    rule(\"[+()]\") \{\n"
+    + "        lx |> emit(first_character(text(lx)))\n    \}\n\}\n\n"
+    + "%bison~ rd_calc : int, tokens = RdTok, lexer = rd_lex\n%left '+'\n%rules\n"
+    + "e : e '+' e \{ $$ = $1 + $3 \}\n  | '(' e ')' \{ $$ = $2 \}\n  | NUM \{ $$ = to_int(text(p.lexer, $1)) \}\n  ;\n%%\n\n"
+    + "[export]\ndef located_main() : int \{\n    var p : Parser\n    return rd_calc(p)\n\}\n")
+
+[test(description = "every node the macro generates carries a source location: a [bison] grammar called from an export - plain, with end_before = true, an on_error hook with positions and state_items, a refusing action, counters, all of them, reclassify, a counted twin, stack_reserve, both non-default default_reduction modes, %nonassoc precedence, a value that owns heap data, and the %bison~ reader - compiles clean under daslib/ast_verify, whose post-infer walk reports a type, variable or expression with no location in the reduce functions, room_grow and the drive")]
 def test_generated_nodes_located(t : T?) {
     let none : array<VirtualFile>
-    let verified = replace(HOT_MODULE, "require daslib/perf_lint", "require daslib/ast_verify")
-    t |> success(verified != HOT_MODULE)
+    let m = LOCATED_MODULE
+    let args = "lexer = hot_scan)"
+    let owned = ("    rule(\"e\", \"'(' l ')'\") <| $(var l : array<int>) : int \{\n        let n = length(l)\n        delete l\n"
+        + "        return n\n    \}\n    rule(\"l\", \"l NUM\") <| $(var l : array<int>; t : HotToken) : array<int> \{\n"
+        + "        l |> push(t.value)\n        return <- l\n    \}\n    rule(\"l\", \"NUM\") <| $(t : HotToken) => [t.value]\n")
+    let retag = "def hot_retag(p : HotParser) : int => p.lexer.tok.kind\n\n"
     var inscope configs <- [
-        verified,
-        replace(verified, "lexer = hot_scan)", "lexer = hot_scan, end_before = true)"),
-        replace(replace(verified, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, positions = true)"), "[bison(", "{HOT_HOOK}[bison("),
-        replace(verified, HOT_PLAIN_NUM, HOT_REFUSING),
-        replace(verified, "lexer = hot_scan)", "lexer = hot_scan, counters = true)"),
-        replace(replace(replace(verified, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, positions = true, end_before = true, counters = true)"),
-                        "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING)]
+        m,
+        replace(m, args, "lexer = hot_scan, end_before = true)"),
+        replace(replace(m, args, "lexer = hot_scan, on_error = hot_hook, positions = true, state_items = \"hot_items\")"), "[bison(", "{HOT_HOOK}[bison("),
+        replace(m, HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(m, args, "lexer = hot_scan, counters = true)"),
+        replace(replace(replace(m, args, "lexer = hot_scan, on_error = hot_hook, positions = true, end_before = true, counters = true)"),
+                        "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(replace(m, args, "lexer = hot_scan, reclassify = hot_retag)"), "[bison(", "{retag}[bison("),
+        replace(replace(m, args, "lexer = hot_scan, counted = \"hot_counted\")"), "return hot_calc(p)", "return hot_calc(p) + hot_counted(p)"),
+        replace(m, args, "lexer = hot_scan, stack_reserve = 64)"),
+        replace(m, args, "lexer = hot_scan, default_reduction = \"consistent\")"),
+        replace(m, args, "lexer = hot_scan, default_reduction = \"accepting\")"),
+        replace(m, "prec_left(\"+\")", "prec_nonassoc(\"+\")"),
+        replace(m, "    rule(\"e\", \"'(' e ')'\")\n", owned),
+        LOCATED_READER]
     for (i, text in count(), configs) {
-        t |> success(i == 0 || text != verified, "config {i}")
+        t |> success(i == 0 || text != m, "config {i}")
         t |> equal(compile_issues("located_{i}.das", text, none), "", "config {i}")
     }
 }
