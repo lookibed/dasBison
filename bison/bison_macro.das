@@ -47,8 +47,9 @@ struct private BisonSpec {
     on_error : string               //!< the `on_error` hook's name, "" when absent
     state_items : string            //!< the global of every state's kernel items in words, "" when not asked
     refuses : bool                  //!< some action calls `bison_refuse`
-    positions : bool                //!< the driver keeps a position per stack entry: some action refuses, or `positions = true`
-    hook_positions : bool           //!< the refusal record carries the read-time positions: the position stack and an `on_error` hook, unless `positions = false`
+    no_positions : bool             //!< `positions = false`: no position stack, so no refusal reads one
+    positions : bool                //!< the driver keeps a position per stack entry: some action refuses and `positions = false` is not given, or `positions = true`
+    hook_positions : bool           //!< the refusal record carries the read-time positions: the position stack and an `on_error` hook
     stacks : array<string>          //!< the driver's stacks, each kept between parses in a field of the context `<func>`Stacks`
     room : array<string>            //!< the value stacks in the shift's room (`room_stacks`)
     stack_reserve : int             //!< the capacity every stack is reserved to when the context is made, 0 when not asked
@@ -301,13 +302,24 @@ def private is_refusal(e : Expression const?) : bool {
     return name == "bison_refuse" || ends_with(name, "::bison_refuse") || ends_with(name, "bison`refuse")
 }
 
+//! whether a `bison_refuse` call names a right-hand-side symbol `k`: three positional arguments, or a named `k`
+def private refusal_names_k(e : Expression const?) : bool {
+    return length((e as ExprCall).arguments) == 3 if (e is ExprCall)
+    for (a in *((e as ExprNamedCall).arguments)) {
+        return true if (a.name == "k")
+    }
+    return false
+}
+
 //! the calls of `bison_refuse` in an action: their number, the first in a block or lambda nested in
-//! it, the first of the action itself that is not a statement in a block's list
+//! it, the first of the action itself that is not a statement in a block's list, the first that
+//! names a right-hand-side symbol `k`
 class private RefuseScan : AstVisitor {
     depth : int
     found : int
     nested : Expression const?
     loose : Expression const?
+    k_form : Expression const?
     statements : array<Expression const?>
     def override preVisitExprMakeBlock(expr : ExprMakeBlock?) {
         depth++
@@ -325,6 +337,9 @@ class private RefuseScan : AstVisitor {
     def take_call(expr : Expression const?) {
         return if (!is_refusal(expr))
         found++
+        if (k_form == null && refusal_names_k(expr)) {
+            k_form = expr
+        }
         if (depth > 0) {
             if (nested == null) {
                 nested = expr
@@ -422,6 +437,8 @@ def private block_refuses(var spec : BisonSpec; var blk : ExprBlock?) : bool {
         fail_at(spec, "bison_refuse must be called in the rule's action itself, not in a block, lambda, generator or match arm inside it: it leaves the action at once", scan.nested)
     } elif (scan.loose != null) {
         fail_at(spec, "bison_refuse must be a statement of its own in the rule's action, outside a finally block: it leaves the action at once", scan.loose)
+    } elif (spec.no_positions && scan.k_form != null) {
+        fail_at(spec, "bison_refuse(p, text, k) reads the position stack, which positions = false drops: name the place with bison_refuse(p, text, line, col)", scan.k_form)
     }
     let refuses = scan.found > 0
     unsafe {
@@ -1761,11 +1778,23 @@ def private add_reduces(spec : BisonSpec; g : TextGrammar; vals : BisonValues; c
 }
 
 //! the check after a reduce function that answers its action refused: the parse stops with the
-//! action's text at its position; empty when no action refuses
+//! action's text at its position - without the position stack only at an explicit one, else with no
+//! place, `p.col` -1 beside the -1 `p.line` the refusal wrote; empty when no action refuses
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
 def private make_refusal(spec : BisonSpec; eof : int) : array<ExpressionPtr> {
     let p = spec.param
     var release <- make_release()
+    if (!spec.positions) {
+        return <- qmacro_block_to_array() {
+            if ($i(p).line >= 0) {
+                bison_parser::bison_error_at($i(p), false, $i(p).line, $i(p).col, $i(p).err)
+            } else {
+                $i(p).col = -1
+            }
+            $b(release)
+            return <- bison`none
+        }
+    }
     return <- qmacro_block_to_array() {
         bison_parser::bison_refused($i(p), bison`at, bison`depth, bison`n, bison`term != -1 && bison`term != $v(eof))
         $b(release)
@@ -2506,7 +2535,7 @@ struct private BisonArgs {
     state_items : string
     counted : string
     positions : bool
-    no_hook_positions : bool
+    no_positions : bool
     stack_reserve : int
     counters : bool
     end_before : bool
@@ -2536,7 +2565,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     let reserve_arg = find_arg(args, "stack_reserve")
     ba.stack_reserve = reserve_arg is tInt ? reserve_arg as tInt : 0
     ba.positions = positions_arg is tBool && positions_arg as tBool
-    ba.no_hook_positions = positions_arg is tBool && !(positions_arg as tBool)
+    ba.no_positions = positions_arg is tBool && !(positions_arg as tBool)
     let counted_arg = find_arg(args, "counted")
     let counters_arg = find_arg(args, "counters")
     ba.counters = counters_arg is tBool && counters_arg as tBool
@@ -2555,7 +2584,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
     } elif (!(items_arg is nothing) && empty(ba.state_items)) {
         ba.err = "[bison] state_items = \"name\" names the global the state -> kernel items table is emitted as"
     } elif (!(positions_arg is nothing) && !(positions_arg is tBool)) {
-        ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook, positions = false keeps none for it: a bool"
+        ba.err = "[bison] positions = true keeps the position of every stack entry for the on_error hook, positions = false keeps no position stack: a bool"
     } elif (!(counted_arg is nothing) && empty(ba.counted)) {
         ba.err = "[bison] counted = \"name\" names a second parse function over the same rules that counts its operations"
     } elif (!(counters_arg is nothing) && !(counters_arg is tBool)) {
@@ -2917,10 +2946,11 @@ class BisonMacro : AstFunctionAnnotation {
             return false
         }
         var spec = BisonSpec(func_name = string(func.name), tables = string(func.name), param = string(func.arguments[0].name),
-                             reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items)
+                             reclassify = ba.reclassify, on_error = ba.on_error, state_items = ba.state_items,
+                             no_positions = ba.no_positions)
         collect(spec, func.body as ExprBlock)
-        spec.positions = spec.refuses || ba.positions
-        spec.hook_positions = spec.positions && !empty(ba.on_error) && !ba.no_hook_positions
+        spec.positions = (spec.refuses && !spec.no_positions) || ba.positions
+        spec.hook_positions = spec.positions && !empty(ba.on_error)
         spec.end_before = ba.end_before
         spec.kind_count = enum_kind_count(tk.by_name)
         return fail_rule(spec.err, spec.err_site, errors) if (!empty(spec.err))

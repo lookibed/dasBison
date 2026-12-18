@@ -50,10 +50,17 @@ is bison's `YYLLOC_DEFAULT` with positions as points, not ranges: bison gives an
 of the symbol before it, which the lexer contract does not carry, so the next token's start stands
 in for it.
 
+Under `positions = false` the driver keeps no position stack (`#stack-positions`), so a refusal has
+only the place it names: with `line, col` and `line` 0 or more that position in the lexer's file;
+without either, or with a negative `line`, no place - `p.err` is the text alone and `p.line` /
+`p.col` are -1 (`test_positions_false_drops_stack`); with positions a negative `line` is the
+production's position (`test_action_refusal_clamp`). The `k` form, which only the stack answers,
+fails the compile at the call under `positions = false`, positional or named.
+
 Actions read positions through the tokens they take as arguments (a named token's `line` and `col`);
 a rule's value or a quoted character carries none, which is what `k` reaches. `k` reads the position
 stack (`#stack-positions`), which the driver keeps whenever some action of the grammar calls
-`bison_refuse`: the macro finds the call in the
+`bison_refuse` and the annotation does not say `positions = false`: the macro finds the call in the
 action's body before inference (`block_refuses`), by its name, in nested blocks too. The macro puts
 a return after each call (`action_leave`): bare in an action without a value, else of a
 default-initialized value of the action's result type - the declared one, or, when the action
@@ -73,12 +80,11 @@ no action of which calls it gets neither the stack nor a test, so its driver is 
 the feature. The macro renames each call it found to `bison`refuse`, the
 function that refuses; `bison_refuse` itself is a `concept_assert`, so a call anywhere else - a
 helper the action calls - fails the compile at that call, and a refusal the check would not see
-cannot be written. A helper that finds the reason returns it, and the action refuses. A negative
-`line` is the production's position. An action that writes `p.failed` itself is not checked after
+cannot be written. A helper that finds the reason returns it, and the action refuses. An action that writes `p.failed` itself is not checked after
 it: the parse goes on, and at the accept - one test per parse - a parse with `failed` set returns
 the default value with `p.err` `file:line:col: text` at the end of input, `text` the one written
 or `an action marked the parse failed`. With the feature, the hot loop gains the position stack's
-work, and each reduce that calls a reduce function one test of its answer.
+work unless `positions = false` drops it, and each reduce that calls a reduce function one test of its answer.
 
 ## The `on_error` hook {#error-hook}
 
@@ -182,8 +188,10 @@ argument's.
 ## Positions of the stack's symbols {#stack-positions}
 
 The driver keeps a position stack - a `BisonPos` (line, col and file) per state-stack entry, the start
-state's `(0, 0, "")` - when some action calls `bison_refuse` or the annotation says `positions = true`; without
-either it keeps none and its driver is the one without the feature. A shift writes the token's
+state's `(0, 0, "")` - when some action calls `bison_refuse` and the annotation does not say
+`positions = false`, or when it says `positions = true`; otherwise it keeps none, writes no position
+per shift or reduce, and its driver is the one without the feature: `positions = false` is how a grammar
+whose refusals name their places, or need none, drops the stack (`test_positions_false_drops_stack`). A shift writes the token's
 position in its slot, with the lexer's `file` at that shift - the file of the token just read, which
 is the one shifted, since the driver holds one token - so a position names the file it is in, and a
 refusal at a symbol prints that symbol's file, not the lexer's latest (`test_refusal_file_of_symbol`).
@@ -195,13 +203,12 @@ symbol's, an empty one's as `#action-refusal` gives it) - the first symbol's is 
 the left-hand side takes, so only an empty right-hand side writes one
 (`ARCHITECTURE_STACKS.md#stack-tops`). An action's refusal reads this stack as it stands.
 
-The read-time positions are the hook's alone, so the driver keeps them only for an `on_error` hook
-that reads them: with the position stack and a hook, unless `positions = false` says the hook reads
-no position. Like the states, the positions the reduces after a read remove below the read-time
+The read-time positions are the hook's alone, so the driver keeps them only with the position stack
+and an `on_error` hook. Like the states, the positions the reduces after a read remove below the read-time
 top are then kept (`saved_at`), and dropped when a new token is held, so the stack the token was
 read on is whole at a refusal under every default-reduction mode: under `most` a construct's opener
 reduced away by the defaults the token triggered still has its position. A grammar without a hook,
-or whose hook reads none, keeps no read-time position and writes none per reduce; its hook gets an
+or under `positions = false`, keeps no read-time position and writes none per reduce; its hook gets an
 empty `read_positions` (`test_positions_only_where_read`). The macro does not read the hook's
 body, so `positions = false` on a hook that does read positions compiles: such a hook gets
 `int2(-1, -1)` from `bison_position_at` at every depth (`test_positions_only_where_read`). The hot loop gains a store per shift,

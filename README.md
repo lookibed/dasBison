@@ -91,7 +91,9 @@ def main() {
   recovery: the action ends at the call, no statement after it runs, its value is not kept, and
   the parse stops; `p.err` is `file:line:col: text`, the file the one the symbol's token came from, at the
   production's first symbol, at its `k`-th symbol with `bison_refuse(p, "text", k)` (bison's
-  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`; a call outside an action - in a helper,
+  `@k`), or at `bison_refuse(p, "text", t.line, t.col)`. Under `positions = false` the driver keeps
+  no position stack: a refusal is placed only by a `line` of 0 or more, any other has `p.err` the
+  text alone and `p.line` / `p.col` -1, and the `k` form fails the compile. A call outside an action - in a helper,
   or in a block, lambda, generator or match arm inside the action - fails the compile, and so
   does a call that is not a statement of its own (an argument, a returned value, a call in a
   `finally`). A statement after an unconditional call in an action without a value never runs,
@@ -99,7 +101,7 @@ def main() {
 - `[bison(on_error = fn)]` words a refused token: `def fn(p; r : BisonRefusal; expected : block<() :
   array<int>>) : BisonAnswer` gets the token's terminal and name, the state stack it was read on
   (its symbols' positions too with `positions = true`, or when an action refuses unless
-  `positions = false` says the hook reads none - **a hook that reads them under `positions = false`
+  `positions = false` drops the position stack - **a hook that reads them under `positions = false`
   still compiles and gets an empty `r.read_positions` and `int2(-1, -1)` from `bison_position_at`**;
   `bison_file_at(r, depth)` names the file of each position, which an answer placed there passes as
   its `file`; an answer without one prints the lexer's file)

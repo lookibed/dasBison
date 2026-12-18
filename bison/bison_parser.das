@@ -453,16 +453,18 @@ def bison_substitute(kind_terms : array<int>; eof : int; ans : BisonAnswer) : in
 
 //! An action refuses the parse, bison's `YYERROR`: the parse stops with `text` at the position of
 //! the reduced production's right-hand-side symbol `k`, counted from 1 as bison's `@k`, or at the
-//! production's own position when `k` is 0 or past its right-hand side. Called only directly in a
-//! rule's action, as a statement of its own, which the macro rewrites to `bison`refuse` and a return
-//! from the action; anywhere else the compile fails.
+//! production's own position when `k` is 0 or past its right-hand side; under `positions = false`,
+//! which keeps no position stack, the two-argument form has no position and the `k` form fails the
+//! compile. Called only directly in a rule's action, as a statement of its own, which the macro
+//! rewrites to `bison`refuse` and a return from the action; anywhere else the compile fails.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), unused_argument(p, text, k)]
 def bison_refuse(var p : auto; text : string; k : int = 0) {
     concept_assert(false, "bison_refuse is called only directly in a [bison] rule's action: a helper returns what it found and the action refuses")
 }
 
 //! An action refuses the parse with `text` at `line`:`col` - a token argument's position, say; a
-//! negative `line` is the production's own position. Called only directly in a rule's action.
+//! negative `line` is the production's own position, and no position under `positions = false`.
+//! Called only directly in a rule's action.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal"), unused_argument(p, text, line, col)]
 def bison_refuse(var p : auto; text : string; line, col : int) {
     concept_assert(false, "bison_refuse is called only directly in a [bison] rule's action: a helper returns what it found and the action refuses")
