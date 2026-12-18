@@ -2145,8 +2145,8 @@ def test_positions_only_where_read(t : T?) {
     t |> success(!(typeinfo has_field<bison`saved_at>(make_rf_most_stacks(0))), "no hook, no read-time positions")
 }
 
-// a list whose item `0` refuses with no place, `1` at its own token, `2` at a negative line, under
-// `positions = false`, with a counted twin
+// a list whose item `0` refuses with no place, `1` at its own token, `2` at a negative line, `3`
+// with no place through named arguments, under `positions = false`, with a counted twin
 [bison(tokens = CTok, lexer = calc_lex, positions = false, counted = "nq_quiet_counted")]
 def nq_quiet(var p : Parser) : string {
     rule("list", "item") <| $(a : string) => a
@@ -2156,6 +2156,7 @@ def nq_quiet(var p : Parser) : string {
         bison_refuse(p, "zero") if (s == "0")
         bison_refuse(p, "one", t.line, t.col) if (s == "1")
         bison_refuse(p, "two", -1, 2) if (s == "2")
+        bison_refuse([p = p, text = "three"]) if (s == "3")
         return s
     }
 }
@@ -2170,6 +2171,7 @@ def nq_kept(var p : Parser) : string {
         bison_refuse(p, "zero") if (s == "0")
         bison_refuse(p, "one", t.line, t.col) if (s == "1")
         bison_refuse(p, "two", -1, 2) if (s == "2")
+        bison_refuse([p = p, text = "three"]) if (s == "3")
         return s
     }
 }
@@ -2182,13 +2184,14 @@ def private nq_run(parse : function<(var p : Parser) : string>; src : string) : 
     return p.failed ? "{p.err} @{p.line},{p.col}" : v
 }
 
-[test(description = "positions = false on a refusing grammar drops the position stack, its counted twin's too: a refusal without a place is its text alone at -1,-1, a negative explicit line is -1,-1 as well, an explicit line of 0 or more keeps its place and file; the grammar without the argument keeps the stack and places every refusal; on a fresh context the twin's stacks grow 8 times, without the argument 10 - the position stack's two - and on a warm one not at all")]
+[test(description = "positions = false on a refusing grammar drops the position stack, its counted twin's too: a refusal without a place - positional or named - is its text alone at -1,-1, a negative explicit line is -1,-1 as well, an explicit line of 0 or more keeps its place; the grammar without the argument keeps the stack and places every refusal; on a fresh context the twin's stacks grow 8 times, without the argument 10 - the position stack's two - and on a warm one not at all")]
 def test_positions_false_drops_stack(t : T?) {
     let rows <- [
         ("5 7 9", "5 7 9", "5 7 9"),
         ("5 0 7", "zero @-1,-1", "a.c:1:3: zero @1,3"),
         ("5\n  1", "a.c:2:3: one @2,3", "a.c:2:3: one @2,3"),
-        ("5 2", "two @-1,-1", "a.c:1:3: two @1,3")
+        ("5 2", "two @-1,-1", "a.c:1:3: two @1,3"),
+        ("5 3", "three @-1,-1", "a.c:1:3: three @1,3")
     ]
     for (r in rows) {
         t |> equal(nq_run(@@nq_quiet, r._0), r._1, r._0)
@@ -2933,12 +2936,12 @@ def test_positions_arg(t : T?) {
                    "[bison] positions = true keeps the stack's positions for the on_error hook, which needs on_error = fn")
 }
 
-[test(description = "under positions = false a bison_refuse that names a right-hand-side symbol k - three positional arguments or a named k - fails the compile at the call, since no position stack is kept; the two- and four-argument forms compile under it, and the k form compiles without the argument")]
+[test(description = "under positions = false a bison_refuse that names a right-hand-side symbol k - three positional arguments, a named k, or a named k after positional arguments - fails the compile at the call, since no position stack is kept; the two- and four-argument forms compile under it, and the k form compiles without the argument")]
 def test_positions_false_k_form(t : T?) {
     let message = "bison_refuse(p, text, k) reads the position stack, which positions = false drops: name the place with bison_refuse(p, text, line, col)"
     let action = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        REFUSAL if (n.line < 0)\n        return 1\n    \}\n"
     let quiet = "lexer = lx, positions = false)"
-    for (call in ["bison_refuse(p, \"no\", 1)", "bison_refuse([p = p, text = \"no\", k = 1])"]) {
+    for (call in ["bison_refuse(p, \"no\", 1)", "bison_refuse([p = p, text = \"no\", k = 1])", "bison_refuse(p, \"no\", k = 1)"]) {
         let body = replace(action, "REFUSAL", call)
         let issues = compile_issues("refuse_k.das", replace(grammar_module(body), "lexer = lx)", quiet))
         t |> has_issue(issues, message)

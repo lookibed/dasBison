@@ -471,7 +471,8 @@ def bison_refuse(var p : auto; text : string; line, col : int) {
 }
 
 //! The refusal a `bison_refuse` call of an action is rewritten to: `p.line` -1 marks the position
-//! as symbol `k`'s, resolved by `bison_refused` after the action.
+//! as symbol `k`'s, resolved by `bison_refused` after the action - with no position stack
+//! (`positions = false`) left unresolved, the refusal placeless.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
 def bison`refuse(var p : auto; text : string; k : int = 0) {
     p.failed = true
@@ -481,7 +482,7 @@ def bison`refuse(var p : auto; text : string; k : int = 0) {
 }
 
 //! The refusal at `line`:`col` a `bison_refuse` call of an action is rewritten to; a negative
-//! `line` is the production's own position.
+//! `line` is the production's own position, or no position under `positions = false`.
 [arch(at="../ARCHITECTURE_ERRORS.md#action-refusal")]
 def bison`refuse(var p : auto; text : string; line, col : int) {
     p.failed = true

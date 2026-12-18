@@ -2106,7 +2106,8 @@ def private make_end_before(spec : BisonSpec; t : LalrTables; var refuse : array
     }
 }
 
-//! the position stack's code, kept only when some action refuses or `positions = true`: the start
+//! the position stack's code, kept only when some action refuses and `positions = false` is not
+//! given, or `positions = true`: the start
 //! state's entry, a shift's write, and the read-time position of a state a reduce removes kept
 struct private PositionCode {
     init : array<ExpressionPtr>
