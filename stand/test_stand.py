@@ -144,7 +144,7 @@ class Tables(unittest.TestCase):
         self.refused("redacted.json is of another manifest")
         with open(os.path.join(folder, "report.md"), "w", encoding="utf-8"):
             pass
-        self.refused("holds ['MANIFEST.sha256', 'redacted.json', 'report.md']")
+        self.refused("holds ['MANIFEST.sha256', 'redacted.json', 'redacted.sha256', 'report.md']")
 
     def test_no_machine_in_the_stand(self):
         host = re.compile(rf"\b{re.escape(socket.gethostname())}\b", re.I)
@@ -289,6 +289,7 @@ class Sealed(Synthetic):
     def keep(self):
         self.write("../../kept/set/synthetic/redacted.json", sealed.redacted(self.rec))
         shutil.copy(os.path.join(self.rec, "MANIFEST.sha256"), os.path.join(self.records, "set", "synthetic"))
+        sealed.write_sum(os.path.join(self.records, "set", "synthetic"))
 
     def found(self, originals=None):
         return sealed.problems(self.records, originals)
@@ -320,6 +321,11 @@ class Sealed(Synthetic):
             text = f.read()
         with open(path, "w", encoding="utf-8") as f:
             f.write(text.replace('"samples": 7', '"samples": 8'))
+        named = "records/set/synthetic: redacted.json is not the file redacted.sha256 names"
+        self.assertEqual(self.found()[0], [named])
+        self.assertEqual(self.found(self.originals)[0], [named, "records/set/synthetic: redacted.json is not what the original gives"])
+        sealed.write_sum(os.path.join(self.records, "set/synthetic"))
+        self.assertEqual(self.found()[0], [])
         self.assertEqual(self.found(self.originals)[0], ["records/set/synthetic: redacted.json is not what the original gives"])
 
     def test_original_changed(self):

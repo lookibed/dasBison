@@ -269,8 +269,9 @@ Speed figures of the C grammar, by kind: a full parse, the automaton alone and t
 figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv`; `python3 stand/gen.py
 --check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
 value the record holds. An empty cell says what is missing. `stand/records` holds the sha256 of each sealed file and a
-generated summary; `--originals <dir>` or `STAND_ORIGINALS` names the folder of the sealed records, and the check then
-compares both with them. `python3 stand/pairs.py <record>` reads the paired ratio of the table drive to the direct-coded
+generated summary with its own sha256, so a figure edited in a summary is refused anywhere; `--originals <dir>` or
+`STAND_ORIGINALS` names the folder of the sealed records, and the check then compares both with them - only that
+comparison shows a summary and its sha256 rewritten together. `python3 stand/pairs.py <record>` reads the paired ratio of the table drive to the direct-coded
 drive out of one sealed run, and says whether that run counts.
 
 <!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
