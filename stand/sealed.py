@@ -4,7 +4,9 @@
 MANIFEST.sha256 is the record's own listing, the sha256 of each of its files. redacted.json is generated here from the
 record: the figures, the commands, the commits and the tool versions, with every absolute path cut to its last part and
 no host name. redacted.sha256 is the sha256 of redacted.json, so a figure edited in the kept summary is refused on a
-machine that has no originals. <id> is the record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
+machine that has no originals. A record whose metric is build_ms is a table build: its figures are the milliseconds of
+the builder's call and the peak memory of each arm, and it has no tokens. <id> is the
+record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
 
 usage: sealed.py --originals DIR <id>...      writes stand/records/<id>/ from DIR/<id>
 """
@@ -20,6 +22,7 @@ import pairs
 
 ABSOLUTE = re.compile(r"(?<![\w.}/])/(?:[^\s/'\"`;:,()]+/)+([^\s/'\"`;:,()]*)")
 LEFT = re.compile(r"/(?:root|home|mnt|Users)\b")
+BUILD_METRIC = "^build_ms="
 UNITS = re.compile(r"^units=([0-9]+) toks=([0-9]+) reps=([0-9]+)$", re.M)
 KEPT = ("MANIFEST.sha256", "redacted.json", "redacted.sha256")
 
@@ -79,12 +82,23 @@ def figures(rec, cells):
     return out
 
 
+def build_figures(rec, cells):
+    """workload -> arm -> the median build_ms as the record's summary gives it, and the peak memory of the scope the arm's
+    one prep run had to itself, in MB of 10^6 bytes. Neither is rounded."""
+    def arm_figures(arm, c):
+        peak = read_json(os.path.join(rec, "prep", f"arm-{arm}.json"))["scope_memory_peak"]
+        return {"build_ms": str(c["median"]), "min_ms": c["min"], "max_ms": c["max"], "runs": c["valid"],
+                "peak_mb": str(peak / 10**6)}
+    return {workload: {"arms": {arm: arm_figures(arm, c) for arm, c in arms.items()}} for workload, arms in cells.items()}
+
+
 def redacted(rec):
     """The text of redacted.json for the record at `rec`."""
     plan, env, summary = (read_json(os.path.join(rec, n)) for n in ("plan.json", "env.json", "summary.json"))
     prep, host = env["prep"], env["prep"]["host"]
     busy = re.search(r"busy=([0-9]+)%", summary["quiet"])
     names = {a["name"] for a in plan["arms"]}
+    figures_of = build_figures if plan["metric"].get("pattern", "").startswith(BUILD_METRIC) else figures
     out = {
         "manifest_sha256": sha256(os.path.join(rec, "MANIFEST.sha256")),
         "plan_id": plan["id"],
@@ -102,7 +116,7 @@ def redacted(rec):
         "arms": {a["name"]: {"cmd": [redact(c, host) for c in a["cmd"]],
                              "build": [redact(c, host) for c in a.get("build", [])],
                              "vars": a.get("vars", {})} for a in plan["arms"]},
-        "figures": figures(rec, summary["cells"]),
+        "figures": figures_of(rec, summary["cells"]),
     }
     if {pairs.T, pairs.T_AA, pairs.D, pairs.D_AA} <= names:
         _, reasons, ratios = pairs.judge(rec)

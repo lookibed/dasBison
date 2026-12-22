@@ -1,0 +1,266 @@
+{
+ "arms": {
+  "stand-dasbison-interp": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{bison_root}",
+    "{tree}/build_bench.das",
+    "--",
+    "lalr",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "-",
+    "tables": "0x7b8b78c05438a6ea"
+   }
+  },
+  "stand-dasbison-jit": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "{tree}/build_bench.das",
+    "--",
+    "lalr",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "-",
+    "tables": "0x7b8b78c05438a6ea"
+   }
+  },
+  "stand-daslr1-interp": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{bison_root}",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "old",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  },
+  "stand-daslr1-jit": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "old",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  },
+  "stand-daslr1-jit-aa": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "old",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  },
+  "stand-daslr1-pr121-interp": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{pr121_root}",
+    "-load_module",
+    "{bison_root}",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "new",
+    "pr121_root": "{tree}/pr121/dasLR1",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  },
+  "stand-daslr1-pr121-jit": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{pr121_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "new",
+    "pr121_root": "{tree}/pr121/dasLR1",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  },
+  "stand-daslr1-pr121-jit-aa": {
+   "build": [],
+   "cmd": [
+    "{das_root}/bin/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{pr121_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "{tree}/build_bench.das",
+    "--",
+    "lr1",
+    "{tables}",
+    "{core}",
+    "{args}"
+   ],
+   "vars": {
+    "core": "new",
+    "pr121_root": "{tree}/pr121/dasLR1",
+    "tables": "0xa183b1a2312afd9e"
+   }
+  }
+ },
+ "busy_percent": 1,
+ "commits": {
+  "bison_root": "58e639857e1116ad9fae79a28e0704ab0a44d0f4 (COMMIT file)",
+  "das_root": "d1a56bff29ca57cfa496471101bee57a02879810",
+  "pr121_root": "7f8aeea26bd0cfea640dde84ccf99a457a5945e6 (COMMIT file)",
+  "tree": "unknown"
+ },
+ "figures": {
+  "cgrammar": {
+   "arms": {
+    "stand-dasbison-interp": {
+     "build_ms": "549.433",
+     "max_ms": 552.166,
+     "min_ms": 543.047,
+     "peak_mb": "63.127552",
+     "runs": 7
+    },
+    "stand-dasbison-jit": {
+     "build_ms": "88.139",
+     "max_ms": 88.706,
+     "min_ms": 86.828,
+     "peak_mb": "130.879488",
+     "runs": 7
+    },
+    "stand-daslr1-interp": {
+     "build_ms": "6382.318",
+     "max_ms": 6440.73,
+     "min_ms": 6331.801,
+     "peak_mb": "466.935808",
+     "runs": 7
+    },
+    "stand-daslr1-jit": {
+     "build_ms": "1131.936",
+     "max_ms": 1146.309,
+     "min_ms": 1124.556,
+     "peak_mb": "534.79424",
+     "runs": 7
+    },
+    "stand-daslr1-jit-aa": {
+     "build_ms": "1138.006",
+     "max_ms": 1166.703,
+     "min_ms": 1126.362,
+     "peak_mb": "532.221952",
+     "runs": 7
+    },
+    "stand-daslr1-pr121-interp": {
+     "build_ms": "554.067",
+     "max_ms": 569.498,
+     "min_ms": 548.517,
+     "peak_mb": "66.707456",
+     "runs": 7
+    },
+    "stand-daslr1-pr121-jit": {
+     "build_ms": "72.325",
+     "max_ms": 72.915,
+     "min_ms": 71.368,
+     "peak_mb": "134.340608",
+     "runs": 7
+    },
+    "stand-daslr1-pr121-jit-aa": {
+     "build_ms": "72.052",
+     "max_ms": 73.039,
+     "min_ms": 70.838,
+     "peak_mb": "133.844992",
+     "runs": 7
+    }
+   }
+  }
+ },
+ "manifest_sha256": "72ccec1a26593fde1fb467e45915dd4e9a338c29aed19cd96685cd55524f4283",
+ "measured": "TABLE BUILD ONLY: build_ms = the one builder call on the C grammar of c2das-re 0d6f7e7f (496 productions, 812 states), one call per process, no parsing and no automaton. dasBison 58e6398 build_lalr; dasLR1 build_grammar at the pin d1a56bff29; the same with fork PR 121's lr1.das (7f8aeea26b), loaded as a shadow module folder. Interpreter and -jit (warm JIT cache, the DLL hashed as an artifact). dasLR1 reads terminal i as byte i. Every run checks its own stored-order table hash against the fixed one and, by the bytes the build allocates, which lr1.das was loaded; a mismatch ends the run non-zero. Prediction PREDICTION_T3.md sha256 7d8b631ca73a4f42d5dfb5dd28c63fac5f365f7a0aa22c5541928fc160bdba33.",
+ "metric": {
+  "kind": "stdout_regex",
+  "pattern": "^build_ms=([0-9.]+)$"
+ },
+ "plan_id": "stand-t3",
+ "plan_sha256": "c7a0ed39f700d26b792dcd16c9125cc2d4bc9ca6d6589446c5f5a850e4cf9586",
+ "quiet": true,
+ "run_dates": [
+  "2026-12-22T08:21:14+0300",
+  "2026-12-22T08:23:17+0300"
+ ],
+ "runs": {
+  "invalid": 0,
+  "total": 56,
+  "valid": 56
+ },
+ "samples": 7,
+ "tools": {
+  "bench-ab sha256": "11e646aa705fb87409c0001d81b5c7e37421cfdd97eca21f94b94bf14c07ce44",
+  "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "clang": "Ubuntu clang version 18.1.8 (++20240731024944+3b5b5c1ec4a3-1~exp1~20240731145000.144)",
+  "cpu": "AMD Ryzen 7 7435HS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "python": "3.10.12"
+ }
+}
