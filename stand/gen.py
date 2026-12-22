@@ -20,6 +20,7 @@ END = "<!-- stand:end -->"
 COLUMNS = ["table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
            "command", "session", "level", "missing", "note"]
 FILLED = ["unit", "measured", "source", "record", "record_sha256", "commits", "command", "session", "level"]
+FIGURES = {"ns/token": "ns_per_token", "ms": "build_ms", "MB": "peak_mb"}
 TABLES = {
     "T1": {
         "title": "Full parse with tree",
@@ -42,10 +43,14 @@ TABLES = {
     },
     "T3": {
         "title": "Table build",
-        "columns": {"time": "s", "peak memory": "MB"},
+        "columns": {"time, interpreter": "ms", "time, -jit": "ms", "peak memory, interpreter": "MB", "peak memory, -jit": "MB"},
+        "corpus": "cgrammar",
         "kinds": ("table build:",),
-        "is": "seconds and peak memory of building the C grammar's LALR tables, once.",
-        "is_not": "the speed of a parser over those tables.",
+        "is": "one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds "
+              "of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy "
+              "scope peak of the arm's one prep run.",
+        "is_not": "the speed of a parser over those tables, or the memory of the builder alone: the scope also holds "
+                  "daslang, the compiled program and the runner that starts it.",
     },
 }
 
@@ -89,11 +94,13 @@ def cell_problems(cell, records):
     if not record.get("gate", {"counts": True})["counts"]:
         out.append(f"{where}: the paired gate says the run of {cell['record']} does not count")
     corpus, _, arm = cell["source"].partition(":")
-    figure = record["figures"].get(corpus, {"arms": {}})["arms"].get(arm, {}).get("ns_per_token")
+    figure = record["figures"].get(corpus, {"arms": {}})["arms"].get(arm, {}).get(FIGURES[table["columns"][cell["column"]]])
     if figure != cell["value"]:
         out.append(f"{where}: value {cell['value']}, the record says {figure}")
-    if corpus != cell["column"]:
+    if corpus != table.get("corpus", cell["column"]):
         out.append(f"{where}: source corpus {corpus}")
+    if "corpus" in table and figure and ("-jit" in record["arms"][arm]["cmd"]) != cell["column"].endswith("-jit"):
+        out.append(f"{where}: arm {arm} does not run in the column's mode")
     return out
 
 

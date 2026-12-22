@@ -305,21 +305,22 @@ Does not measure: a parse - there is no lexer and no tree. The replay drive move
 
 ### Table build
 
-Measures: seconds and peak memory of building the C grammar's LALR tables, once.
+Measures: one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy scope peak of the arm's one prep run.
 
-Does not measure: the speed of a parser over those tables.
+Does not measure: the speed of a parser over those tables, or the memory of the builder alone: the scope also holds daslang, the compiled program and the runner that starts it.
 
-| | time, s | peak memory, MB | what ran | session | evidence |
-|---|---|---|---|---|---|
-| dasBison | not measured: a sealed record of the table build alone | not measured: a sealed record of the table build alone | - | - | - |
-| dasLR1 | not measured: a sealed record (measured unsealed only) | not measured: a sealed record (measured unsealed only) | - | - | - |
-| dasLR1 + fork PR 121 | not measured: a sealed record (measured unsealed only) | not measured: a sealed record (measured unsealed only) | - | - | - |
+| | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
+|---|---|---|---|---|---|---|---|
+| dasBison | 549.433 | 88.139 | 63.127552 | 130.879488 | table build: one call of dasBison's `build_lalr` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
+| dasLR1 | 6382.318 | 1131.936 | 466.935808 | 534.79424 | table build: one call of dasLR1's `build_grammar` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
+| dasLR1 + fork PR 121 | 554.067 | 72.325 | 66.707456 | 134.340608 | table build: one call of dasLR1's `build_grammar` with `lr1.das` of fork PR 121 on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
 
 ### Sessions
 
 A session is one run of one plan on one quiet machine. Two figures are compared only inside one session and one table.
 
 - `parser-refs-86abb7f5`: record `parser-refs-86abb7f5`, sha256 of its manifest `9bdac18478cfed63e25ceac858a047dbd1658288e73c7212dee73527d42bcf9e`; what it holds is in `stand/records/parser-refs-86abb7f5`.
+- `stand-t3-c7a0ed39`: record `stand-t3-c7a0ed39`, sha256 of its manifest `72ccec1a26593fde1fb467e45915dd4e9a338c29aed19cd96685cd55524f4283`; what it holds is in `stand/records/stand-t3-c7a0ed39`.
 - `stand-td-9cadaa18`: record `stand-td-9cadaa18`, sha256 of its manifest `21292ee6de3e78dc939903ddb1749fb8fc51d520beec6e8e5c5e9dbd3049b2aa`; what it holds is in `stand/records/stand-td-9cadaa18`.
   Automaton only, seconds of the table drive over seconds of the direct-coded drive, median of the paired ratios: doom 2.24 (interquartile range 2.20..2.26, 0 outliers); lua 2.09 (interquartile range 2.09..2.10, 2 outliers).
 

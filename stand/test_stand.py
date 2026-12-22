@@ -114,6 +114,15 @@ class Tables(unittest.TestCase):
                 self.refused(text)
                 cell[field] = kept
 
+    def test_table_build_cells(self):
+        cells = [c for c in self.cells if c["table"] == "T3"]
+        self.assertEqual(len(cells), 12)
+        for cell in cells:
+            with self.subTest(row=cell["row"], column=cell["column"]):
+                kept, cell["value"] = cell["value"], cell["value"] + "1"
+                self.refused(f"T3 / {cell['row']} / {cell['column']}: value {kept}1, the record says {kept}")
+                cell["value"] = kept
+
     def test_empty_cell_says_what_is_missing(self):
         self.empty()["missing"] = ""
         self.refused("empty and does not say what is missing")
@@ -174,6 +183,7 @@ class Synthetic(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.originals = tmp.name
         self.rec = os.path.join(tmp.name, "set", "synthetic")
+        self.records = os.path.join(tmp.name, "kept")
 
     def write(self, name, text):
         os.makedirs(os.path.dirname(os.path.join(self.rec, name)), exist_ok=True)
@@ -213,6 +223,11 @@ class Synthetic(unittest.TestCase):
             with open(os.path.join(self.rec, name), "rb") as f:
                 sums.append(f"{hashlib.sha256(f.read()).hexdigest()}  {name}\n")
         self.write("MANIFEST.sha256", "".join(sums))
+
+    def keep(self):
+        self.write("../../kept/set/synthetic/redacted.json", sealed.redacted(self.rec))
+        shutil.copy(os.path.join(self.rec, "MANIFEST.sha256"), os.path.join(self.records, "set", "synthetic"))
+        sealed.write_sum(os.path.join(self.records, "set", "synthetic"))
 
     @staticmethod
     def cell(seconds):
@@ -283,13 +298,7 @@ class Sealed(Synthetic):
     def setUp(self):
         super().setUp()
         self.record(question=f"does -I{'x'} read {BOX}/a.das:{BOX}/b.das on somebox, T/D of doom/lua?")
-        self.records = os.path.join(self.originals, "kept")
         self.keep()
-
-    def keep(self):
-        self.write("../../kept/set/synthetic/redacted.json", sealed.redacted(self.rec))
-        shutil.copy(os.path.join(self.rec, "MANIFEST.sha256"), os.path.join(self.records, "set", "synthetic"))
-        sealed.write_sum(os.path.join(self.records, "set", "synthetic"))
 
     def found(self, originals=None):
         return sealed.problems(self.records, originals)
@@ -347,6 +356,86 @@ class Sealed(Synthetic):
         self.record(t_twin=[1.5] * 7)
         self.keep()
         self.assertIn("does not count", "".join(gen.cell_problems(cell(), self.records)))
+
+
+class Build(Synthetic):
+    """A record of the table build: build_ms per arm, the scope peak in prep, no tokens and no paired gate."""
+
+    ARMS = {"b-interp": ([], 549.433, 63127552), "b-jit": (["-jit"], 88.139, 130879488)}
+    VALUES = {"time, interpreter": "549.433", "time, -jit": "88.139",
+              "peak memory, interpreter": "63.127552", "peak memory, -jit": "130.879488"}
+
+    def build_record(self, metric="build_ms", question="one builder call", variables=None):
+        self.record()
+        plan = {"id": "synthetic", "samples": 7, "question": question, "workloads": [{"name": "cgrammar"}],
+                "metric": {"kind": "stdout_regex", "pattern": f"^{metric}=([0-9.]+)$"},
+                "arms": [{"name": a, "cmd": [BOX + "/bin/daslang", *mode, "{args}"], "vars": variables or {}}
+                         for a, (mode, _, _) in self.ARMS.items()]}
+        self.write("plan.json", json.dumps(plan))
+        cells = {a: {"median": ms, "min": ms - 1, "max": ms + 1, "valid": 7} for a, (_, ms, _) in self.ARMS.items()}
+        self.write("summary.json", json.dumps({"cells": {"cgrammar": cells}, "plan_sha256": "p", "quiet": "quiet: busy=1%",
+                                               "runs": {"total": 14}}))
+        names = ["plan.json", "summary.json", "env.json"]
+        for arm, (_, _, peak) in self.ARMS.items():
+            names.append(f"prep/arm-{arm}.json")
+            self.write(names[-1], json.dumps({"arm": arm, "scope_memory_peak": peak}))
+        self.write("MANIFEST.sha256", "".join(f"{sealed.sha256(os.path.join(self.rec, n))}  {n}\n" for n in names))
+
+    def build_cell(self, column, **changed):
+        arm = "b-jit" if column.endswith("-jit") else "b-interp"
+        return {**dict.fromkeys(gen.COLUMNS, "x"), "table": "T3", "row": "r", "column": column, "value": self.VALUES[column],
+                "unit": gen.TABLES["T3"]["columns"][column], "measured": "table build: x", "source": f"cgrammar:{arm}",
+                "record": "set/synthetic", "level": "E3", "missing": "",
+                "record_sha256": sealed.sha256(os.path.join(self.rec, "MANIFEST.sha256")), **changed}
+
+    def test_kept_summary(self):
+        self.build_record()
+        self.keep()
+        kept = sealed.read_json(os.path.join(self.records, "set/synthetic/redacted.json"))
+        self.assertEqual(kept["figures"], {"cgrammar": {"arms": {
+            "b-interp": {"build_ms": "549.433", "min_ms": 548.433, "max_ms": 550.433, "runs": 7, "peak_mb": "63.127552"},
+            "b-jit": {"build_ms": "88.139", "min_ms": 87.139, "max_ms": 89.139, "runs": 7, "peak_mb": "130.879488"}}}})
+        self.assertNotIn("gate", kept)
+        self.assertEqual(kept["arms"]["b-jit"]["cmd"], ["<path>/daslang", "-jit", "{args}"])
+        self.assertEqual(sealed.problems(self.records, self.originals), ([], []))
+        self.write("prep/arm-b-jit.json", json.dumps({"arm": "b-jit", "scope_memory_peak": 1}))
+        self.assertEqual(sealed.problems(self.records, self.originals)[0],
+                         ["records/set/synthetic: original: prep/arm-b-jit.json is not the sealed file"])
+
+    def test_kind_is_the_metric_of_the_record(self):
+        self.build_record(metric="parse_s")
+        self.assertEqual(sealed.redacted(self.rec).count('"figures": {}'), 1)
+
+    def test_cells(self):
+        self.build_record()
+        self.keep()
+        cells = [self.build_cell(column) for column in self.VALUES]
+        for cell in cells:
+            self.assertEqual(gen.cell_problems(cell, self.records), [])
+        others = [dict(self.build_cell("time, -jit"), table=t, column=c) for t in ("T1", "T2") for c in gen.TABLES[t]["columns"]]
+        text = gen.render(others + cells, self.records)
+        self.assertIn("| | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB |", text)
+        self.assertIn("| r | 549.433 | 88.139 | 63.127552 | 130.879488 | table build: x |", text)
+
+    def test_wrong_cells(self):
+        self.build_record()
+        self.keep()
+        where = "T3 / r / time, -jit: "
+        for changed, finding in [({"value": "88.1"}, "value 88.1, the record says 88.139"),
+                                 ({"value": "130.879488"}, "value 130.879488, the record says 88.139"),
+                                 ({"value": "549.433", "source": "cgrammar:b-interp"}, "arm b-interp does not run in the column's mode"),
+                                 ({"source": "cgrammar:none"}, "value 88.139, the record says None")]:
+            with self.subTest(changed=changed):
+                self.assertEqual(gen.cell_problems(self.build_cell("time, -jit", **changed), self.records), [where + finding])
+        self.assertIn(where + "source corpus doom",
+                      gen.cell_problems(self.build_cell("time, -jit", source="doom:b-jit"), self.records))
+
+    def test_a_path_the_redaction_misses(self):
+        for leak in ({"question": "-I" + BOX + "/a.das"}, {"variables": {"root": BOX}}):
+            with self.subTest(leak=leak):
+                self.build_record(**leak)
+                with self.assertRaises(ValueError):
+                    sealed.redacted(self.rec)
 
 
 if __name__ == "__main__":
