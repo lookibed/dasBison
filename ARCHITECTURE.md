@@ -52,6 +52,14 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   owner's probe grammar, its productions folded into `add_production` literals), which dastest
   skips as a test for its leading `_`, as it skips the other shared helpers (`_compile_issues`,
   `_bison_run`, `_lalr_fixtures`).
+- `stand/` - the speed figures of the C grammar and what they rest on, for no parser to load. `cells.tsv`
+  holds one row per table cell; `gen.py` writes the README's stand section from it and refuses a filled
+  cell that lacks its evidence or differs from its record; `pairs.py` reads the paired ratio of two
+  drives out of one sealed run. `records/<id>/` holds two files of a sealed record: its manifest, the
+  sha256 of each original file, and `redacted.json`, which `sealed.py` generates from the original
+  without the paths and the host name of the machine that ran it; the check compares both with the
+  original where that is present. The scripts
+  are python3 with its standard library; `test_stand.py` holds them, and `tests/stand_tests.das` runs it.
 
 ## Integer terminals {#int-terminals}
 

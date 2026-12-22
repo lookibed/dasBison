@@ -1,0 +1,203 @@
+{
+ "arms": {
+  "kc-D": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "<path>/dasBison",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "D",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "D",
+    "reps": "30"
+   }
+  },
+  "kc-T": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "<path>/dasBison",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "T",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "T",
+    "reps": "30"
+   }
+  },
+  "kc-T-aa": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "<path>/dasBison",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "T",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "T",
+    "reps": "30"
+   }
+  },
+  "lr-replay-jit": {
+   "build": [
+    "mkdir -p {work}/rp/src {work}/rp/dasBison {work}/rp/kstream && git -C <path>/wt-fixj archive fce86e7d frontend/c_grammar.das frontend/c_lr.das | tar -x -C {work}/rp/src && git -C <path>/dasBison archive 30d895e | tar -x -C {work}/rp/dasBison && python3 -I <path>/gen_replay.py {work}/rp/src && cmp {work}/rp/src/kstream/r_grammar.das <path>/r_grammar.kstream.das && python3 -I <path>/strip_dump.py {work}/rp/src/kstream/r_grammar.das {work}/rp/kstream/r_grammar.das && cp <path>/replay_bench.das {work}/rp/kstream/replay_bench.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/rp/dasBison",
+    "-jit",
+    "{work}/rp/kstream/replay_bench.das",
+    "--",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  }
+ },
+ "busy_percent": 1,
+ "commits": {
+  "das_root": "d1a56bff29ca57cfa496471101bee57a02879810",
+  "tree": "unknown"
+ },
+ "figures": {
+  "doom": {
+   "arms": {
+    "kc-D": {
+     "max_s": 0.358167273,
+     "median_s": 0.348819596,
+     "min_s": 0.342467219,
+     "ns_per_token": "18.88",
+     "passes": 30,
+     "runs": 7
+    },
+    "kc-T": {
+     "max_s": 0.774346245,
+     "median_s": 0.76977292,
+     "min_s": 0.763234298,
+     "ns_per_token": "41.66",
+     "passes": 30,
+     "runs": 7
+    },
+    "kc-T-aa": {
+     "max_s": 0.775680172,
+     "median_s": 0.771019811,
+     "min_s": 0.760829401,
+     "ns_per_token": "41.73",
+     "passes": 30,
+     "runs": 7
+    },
+    "lr-replay-jit": {
+     "max_s": 0.774254022,
+     "median_s": 0.767763091,
+     "min_s": 0.764176122,
+     "ns_per_token": "41.55",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 615904
+  },
+  "lua": {
+   "arms": {
+    "kc-D": {
+     "max_s": 0.260463106,
+     "median_s": 0.257626406,
+     "min_s": 0.255217299,
+     "ns_per_token": "21.22",
+     "passes": 30,
+     "runs": 7
+    },
+    "kc-T": {
+     "max_s": 0.551712824,
+     "median_s": 0.53629631,
+     "min_s": 0.531072303,
+     "ns_per_token": "44.17",
+     "passes": 30,
+     "runs": 7
+    },
+    "kc-T-aa": {
+     "max_s": 0.570702213,
+     "median_s": 0.540955699,
+     "min_s": 0.535443324,
+     "ns_per_token": "44.55",
+     "passes": 30,
+     "runs": 7
+    },
+    "lr-replay-jit": {
+     "max_s": 0.556336118,
+     "median_s": 0.540104804,
+     "min_s": 0.53318981,
+     "ns_per_token": "44.48",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 404732
+  }
+ },
+ "manifest_sha256": "6f3db2644972988ca0c9df4f471391b6f9ce72c84d99728744bfeccab0a0e953",
+ "measured": "Owner order 2026-12-18: repeat the existing 'k on C' comparison (logs_kc) of the table drive T and the generated direct-coded drive D for the full C grammar (812-state replay tables) under equal conditions on a quiet machine. doom / lua: in-process parse seconds summed over 30 in-process passes (stream decoded and checked before the clock, -jit). Arms: lr-replay-jit = the sealed parser-refs-86abb7f5 arm exactly (same build commands with {tree} written as <path>/wt-fixj, same cmd and env); kc-T = r_parse (table drive) in logs_kc/bench/kc_bench.das; kc-T-aa = its A/A twin; kc-D = d_parse (direct-coded drive) in the same program and DLL (warm JIT cache logs_kc/bench/.cache). daslang d1a56bff29, dasBison 30d895e, dasFlex a1cd8ca. Reference arm kc-T. Rules and prediction: rerun-2026-12-18/PREDICTION_RERUN.md (sha256 in PREDICTION_RERUN.sha256).",
+ "metric": {
+  "kind": "stdout_regex",
+  "pattern": "^parse_s=([0-9.]+)$"
+ },
+ "plan_id": "kc-rerun",
+ "plan_sha256": "da69b43e733f7be24f93d72b930d8876f03bbfc06d82886dbea2178320a748b6",
+ "quiet": true,
+ "run_dates": [
+  "2026-12-18T22:51:36+0300",
+  "2026-12-18T22:56:35+0300"
+ ],
+ "runs": {
+  "invalid": 0,
+  "total": 56,
+  "valid": 56
+ },
+ "samples": 7,
+ "tools": {
+  "bench-ab sha256": "068ff8f4934cf8b19c000c1563c314b8f18fb608aa9fe21e4629dd7438192e52",
+  "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "clang": "Ubuntu clang version 18.1.8 (++20240731024944+3b5b5c1ec4a3-1~exp1~20240731145000.144)",
+  "cpu": "AMD Ryzen 7 7435HS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "python": "3.10.12"
+ }
+}

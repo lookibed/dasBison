@@ -1,0 +1,220 @@
+{
+ "arms": {
+  "stand-d": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{flex_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "D",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "D",
+    "reps": "30"
+   }
+  },
+  "stand-d-aa": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{flex_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "D",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "D",
+    "reps": "30"
+   }
+  },
+  "stand-t": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{flex_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "T",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "T",
+    "reps": "30"
+   }
+  },
+  "stand-t-aa": {
+   "build": [],
+   "cmd": [
+    "<path>/daslang",
+    "-no-module-cache",
+    "-load_module",
+    "{flex_root}",
+    "-load_module",
+    "{bison_root}",
+    "-jit",
+    "<path>/kc_bench.das",
+    "--",
+    "T",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "arm": "T",
+    "reps": "30"
+   }
+  }
+ },
+ "busy_percent": 2,
+ "commits": {
+  "bison_root": "30d895e89727985f9cae15fb3e6a05d656a543c4",
+  "das_root": "d1a56bff29ca57cfa496471101bee57a02879810",
+  "flex_root": "a1cd8ca43c0ef189e203eb899628e6f22cb4defb",
+  "tree": "f8494d5bd54f471c9655dc8572631cb60d0b5589"
+ },
+ "figures": {
+  "doom": {
+   "arms": {
+    "stand-d": {
+     "max_s": 0.366781202,
+     "median_s": 0.347524703,
+     "min_s": 0.343745201,
+     "ns_per_token": "18.81",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-d-aa": {
+     "max_s": 0.352136201,
+     "median_s": 0.346899004,
+     "min_s": 0.345042294,
+     "ns_per_token": "18.77",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-t": {
+     "max_s": 0.792065894,
+     "median_s": 0.780184404,
+     "min_s": 0.767161903,
+     "ns_per_token": "42.22",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-t-aa": {
+     "max_s": 0.802271307,
+     "median_s": 0.783719603,
+     "min_s": 0.768405197,
+     "ns_per_token": "42.42",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 615904
+  },
+  "lua": {
+   "arms": {
+    "stand-d": {
+     "max_s": 0.264248002,
+     "median_s": 0.2567093,
+     "min_s": 0.2560822,
+     "ns_per_token": "21.14",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-d-aa": {
+     "max_s": 0.2597037,
+     "median_s": 0.2580385,
+     "min_s": 0.256537199,
+     "ns_per_token": "21.25",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-t": {
+     "max_s": 0.551503101,
+     "median_s": 0.540584696,
+     "min_s": 0.535648902,
+     "ns_per_token": "44.52",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-t-aa": {
+     "max_s": 0.561648198,
+     "median_s": 0.544684501,
+     "min_s": 0.536188902,
+     "ns_per_token": "44.86",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 404732
+  }
+ },
+ "gate": {
+  "counts": true,
+  "reasons": [],
+  "table / direct-coded": {
+   "doom": {
+    "median": 2.2371,
+    "outliers": 0,
+    "q1": 2.1983,
+    "q3": 2.2567
+   },
+   "lua": {
+    "median": 2.0898,
+    "outliers": 2,
+    "q1": 2.089,
+    "q3": 2.1038
+   }
+  }
+ },
+ "manifest_sha256": "21292ee6de3e78dc939903ddb1749fb8fc51d520beec6e8e5c5e9dbd3049b2aa",
+ "measured": "CONFIRMATION RUN, gate rule v2, tree head f8494d5bd54f471c9655dc8572631cb60d0b5589. AUTOMATON ONLY (empty actions, recorded kind streams, -jit): the paired ratio T / D inside one run. stand-t = r_parse, the table drive; stand-d = d_parse, the generated direct-coded drive of the same 812-state tables, same program and DLL (warm JIT cache, hashed as an artifact); stand-t-aa, stand-d-aa = their twins. parse_s = in-process seconds SUMMED over 30 passes, stream decoded and both drives checked before the clock. Read by stand/pairs.py of dasBison: ratio per sample index, median and interquartile range of 7; per workload the run counts when the median of T / T-aa and of D / D-aa is within 1.00 +- 0.02 and at least 80 % of the 14 A/A ratios are within 1.00 +- 0.05. No figure of another session enters. GATE_RULE_V2.md (rule and prediction) sha256 8140a95b4776b2a6b8b4656716668fbcb0e0de12c3e577d22dfd91b7f42d569f.",
+ "metric": {
+  "kind": "stdout_regex",
+  "pattern": "^parse_s=([0-9.]+)$"
+ },
+ "plan_id": "stand-td",
+ "plan_sha256": "9cadaa18c1a20c6635ae94457540e167692d50db0632ad70eeeabe1b1f88c75a",
+ "quiet": true,
+ "run_dates": [
+  "2026-12-22T04:20:56+0300",
+  "2026-12-22T04:27:15+0300"
+ ],
+ "runs": {
+  "invalid": 0,
+  "total": 56,
+  "valid": 56
+ },
+ "samples": 7,
+ "tools": {
+  "bench-ab sha256": "11e646aa705fb87409c0001d81b5c7e37421cfdd97eca21f94b94bf14c07ce44",
+  "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "clang": "Ubuntu clang version 18.1.8 (++20240731024944+3b5b5c1ec4a3-1~exp1~20240731145000.144)",
+  "cpu": "AMD Ryzen 7 7435HS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "python": "3.10.12"
+ }
+}
