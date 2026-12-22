@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""The stand's own tests: README.md against cells.tsv, the refusals of gen.py, and pairs.py on synthetic records."""
+import csv
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import gen  # noqa: E402
+import pairs  # noqa: E402
+import sealed  # noqa: E402
+
+RECORD = "parser-refs-86abb7f5"
+
+
+def run(script, *args):
+    p = subprocess.run([sys.executable, "-B", os.path.join(HERE, script), *args], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, encoding="utf-8")
+    return p.returncode, p.stdout
+
+
+class Tables(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        shutil.copy(os.path.join(ROOT, "README.md"), self.root)
+        shutil.copytree(HERE, os.path.join(self.root, "stand"), ignore=shutil.ignore_patterns("__pycache__"))
+        self.cells_path = os.path.join(self.root, "stand", "cells.tsv")
+        self.cells = gen.read_cells(self.cells_path)
+
+    def check(self, *args):
+        return run("gen.py", "--root", self.root, *args)
+
+    def write_cells(self):
+        with open(self.cells_path, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, gen.COLUMNS, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None, lineterminator="\n")
+            w.writeheader()
+            w.writerows(self.cells)
+
+    def refused(self, text):
+        self.write_cells()
+        code, out = self.check("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn(text, out)
+
+    def filled(self):
+        return next(c for c in self.cells if c["value"])
+
+    def empty(self):
+        return next(c for c in self.cells if not c["value"])
+
+    def edit(self, name, old, new):
+        path = os.path.join(self.root, name)
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        self.assertIn(old, text)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace(old, new, 1))
+
+    def test_repository_is_up_to_date(self):
+        code, out = run("gen.py", "--check")
+        self.assertEqual(code, 0, out)
+
+    def test_edited_readme_is_refused_and_rewritten(self):
+        self.edit("README.md", "| 14.94 |", "| 13.94 |")
+        code, out = self.check("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("README.md: the stand section", out)
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check("--check")[0], 0)
+
+    def test_edited_note_of_an_empty_cell_is_refused(self):
+        self.empty()["missing"] = "something else"
+        self.refused("README.md: the stand section")
+
+    def test_readme_without_markers(self):
+        self.edit("README.md", gen.END, "")
+        self.assertEqual(self.check("--check")[0], 1)
+
+    def test_every_evidence_field_is_required(self):
+        for field in gen.FILLED:
+            with self.subTest(field=field):
+                cell = self.filled()
+                kept, cell[field] = cell[field], ""
+                self.refused(f"a filled cell without {field}")
+                cell[field] = kept
+
+    def test_wrong_fields(self):
+        for field, value, text in [("value", "14.95", "value 14.95, the record says 14.94"),
+                                   ("unit", "s", "unit s in a column of ns/token"),
+                                   ("measured", "automaton only: x", "measured does not start with"),
+                                   ("level", "sure", "evidence level sure"),
+                                   ("record", "other", "record other with manifest"),
+                                   ("record_sha256", "0" * 64, "with manifest 000000000000 is not in records/"),
+                                   ("source", "doom:no-such-arm", "the record says None"),
+                                   ("source", "none:rd-jit", "the record says None"),
+                                   ("source", "lua:rd-jit", "source corpus lua"),
+                                   ("missing", "x", "filled and says something is missing"),
+                                   ("column", "sqlite", "no such table or column")]:
+            with self.subTest(field=field, value=value):
+                cell = self.filled()
+                kept, cell[field] = cell[field], value
+                self.refused(text)
+                cell[field] = kept
+
+    def test_empty_cell_says_what_is_missing(self):
+        self.empty()["missing"] = ""
+        self.refused("empty and does not say what is missing")
+
+    def test_grid(self):
+        first = self.cells.pop(0)
+        self.refused(f"{first['row']} / {first['column']}: no cell")
+        self.cells += [first, first]
+        self.refused("two cells")
+        self.cells = [c for c in self.cells if c["table"] != "T3"]
+        self.refused("T3: no rows")
+
+    def test_one_session_is_one_record(self):
+        cell = {"table": "T1", "row": "r", "value": "1", "session": "s"}
+        cells = [dict(cell, column="doom", record_sha256="a"), dict(cell, column="lua", record_sha256="b")]
+        for c in cells:
+            c.update((k, "") for k in gen.COLUMNS if k not in c)
+        found = gen.problems(cells, os.path.join(HERE, "records"))
+        self.assertIn("T1 / r / lua: session s names two records", found)
+
+    def test_columns(self):
+        self.edit("stand/cells.tsv", "record_sha256", "record_sha")
+        self.assertEqual(self.check("--check")[0], 1)
+
+    def test_kept_files(self):
+        folder = os.path.join(self.root, "stand", "records", RECORD)
+        self.edit(f"stand/records/{RECORD}/MANIFEST.sha256", "report.md", "report.txt")
+        self.refused("redacted.json is of another manifest")
+        with open(os.path.join(folder, "report.md"), "w", encoding="utf-8"):
+            pass
+        self.refused("holds ['MANIFEST.sha256', 'redacted.json', 'report.md']")
+
+    def test_no_machine_in_the_stand(self):
+        host = re.compile(rf"\b{re.escape(socket.gethostname())}\b", re.I)
+        paths = [os.path.join(ROOT, "README.md")]
+        for folder, _, names in os.walk(HERE):
+            paths += [os.path.join(folder, n) for n in names if not folder.endswith("__pycache__")]
+        for path in paths:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            for left in ("/" + "root/", "/" + "mnt/"):
+                self.assertFalse(left in text, f"{path} holds {left}")
+            self.assertIsNone(host.search(text), f"{path} holds the host name")
+
+
+ARMS = [pairs.T_AA, pairs.T, pairs.D, pairs.D_AA]
+D_SECONDS = [0.30, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36]
+RATIO = [2.0, 2.3, 2.1, 2.2, 2.4, 1.9, 2.5]
+BOX = "/" + "root/box"
+TWIN = [0.99, 1.01, 1.0, 0.98, 1.02, 1.0, 1.0]
+
+
+class Synthetic(unittest.TestCase):
+    """Records whose T / D ratios are RATIO: the drift of D_SECONDS is common to both and must not show."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.originals = tmp.name
+        self.rec = os.path.join(tmp.name, "set", "synthetic")
+
+    def write(self, name, text):
+        os.makedirs(os.path.dirname(os.path.join(self.rec, name)), exist_ok=True)
+        with open(os.path.join(self.rec, name), "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def record(self, t_twin=TWIN, d_twin=TWIN, ratio=RATIO, quiet="quiet: test busy=1%", change=None, question="a question"):
+        runs = []
+        for w in ("doom", "lua"):
+            for i, d in enumerate(D_SECONDS):
+                seconds = {pairs.D: d, pairs.T: d * ratio[i], pairs.D_AA: d / d_twin[i], pairs.T_AA: d * ratio[i] / t_twin[i]}
+                turn = (i + 2) // 2
+                arms = [ARMS[(k + turn) % 4] for k in range(4)][::1 if i % 2 == 0 else -1]
+                for pos, arm in enumerate(arms):
+                    runs.append({"workload": w, "sample": i + 1, "position": pos, "arm": arm, "metric": seconds[arm],
+                                 "valid": True, "start_ns": len(runs)})
+        order = [{k: r[k] for k in ("workload", "sample", "position", "arm")} for r in runs]
+        if change:
+            change(runs)
+        plan = {"id": "synthetic", "samples": 7, "workloads": [{"name": "doom"}, {"name": "lua"}], "question": question,
+                "metric": {"kind": "wall"}, "arms": [{"name": a, "cmd": [BOX + "/bin/tool", "{args}"]} for a in ARMS]}
+        self.write("plan.json", json.dumps(plan))
+        self.write("order.json", json.dumps(order))
+        self.write("report.md", quiet + "\n")
+        cells = {w: {a: self.cell([r["metric"] for r in runs if (r["workload"], r["arm"]) == (w, a)]) for a in ARMS}
+                 for w in ("doom", "lua")}
+        cells["doom-clang"] = {"clang-syntax": self.cell([0.03]), "clang-start": self.cell([0.01])}
+        self.write("summary.json", json.dumps({"cells": cells, "plan_sha256": "p", "quiet": quiet, "runs": {"total": 56}}))
+        self.write("prep/out/doom__stand-t.txt", "units=2 toks=1000002 reps=30\n")
+        self.write("prep/out/lua__stand-t.txt", "units=2 toks=1000002 reps=30\n")
+        prep = {"host": "somebox", "roots": {"stand-t:das_root": {"commit": "c0", "path": BOX}}, "tree_commit": "c1",
+                "tool_sha256": "t", "cc": "", "clang": "", "python": "", "kernel": "", "cpu": ""}
+        self.write("env.json", json.dumps({"prep": prep, "run": {"start_date": "a", "end_date": "b"}}))
+        self.write("raw/samples.jsonl", "".join(json.dumps(r) + "\n" for r in runs))
+        sums = []
+        for name in pairs.SEALED + ("summary.json", "env.json", "prep/out/doom__stand-t.txt", "prep/out/lua__stand-t.txt"):
+            with open(os.path.join(self.rec, name), "rb") as f:
+                sums.append(f"{hashlib.sha256(f.read()).hexdigest()}  {name}\n")
+        self.write("MANIFEST.sha256", "".join(sums))
+
+    @staticmethod
+    def cell(seconds):
+        return {"median": sorted(seconds)[len(seconds) // 2], "min": min(seconds), "max": max(seconds), "valid": len(seconds)}
+
+    def judged(self, code, *texts):
+        got, out = run("pairs.py", self.rec)
+        self.assertEqual(got, code, out)
+        for text in texts:
+            self.assertIn(text, out)
+        return out
+
+
+class Pairs(Synthetic):
+    def test_known_ratios(self):
+        self.record()
+        out = self.judged(0, "VALID", "T / D     median 2.2000  IQR 2.0500..2.3500  outliers 0  adjacent in 5 of 7 samples",
+                          "T / T-aa  median 1.0000  IQR 0.9950..1.0050", "14 of 14 A/A ratios within 1.00 +- 0.05",
+                          "sample 1: stand-t, stand-d, stand-d-aa, stand-t-aa", "1:2.0000(+1)", "3:2.1000(+3)")
+        self.assertEqual(out.count("== "), 2)
+
+    def test_control_median(self):
+        self.record(t_twin=[1.02] * 7, d_twin=[0.98] * 7)
+        self.judged(0, "VALID")
+        self.record(t_twin=[1.03] * 7)
+        self.judged(3, "THE RUN DOES NOT COUNT", "doom: median of T / T-aa 1.0300 is not within 1.00 +- 0.02")
+        self.record(d_twin=[0.97] * 7)
+        self.judged(3, "THE RUN DOES NOT COUNT", "lua: median of D / D-aa 0.9700 is not within 1.00 +- 0.02")
+
+    def test_control_share(self):
+        self.record(t_twin=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.3], d_twin=[1.05, 0.95, 1.0, 1.0, 1.0, 1.0, 0.7])
+        self.judged(0, "VALID", "12 of 14 A/A ratios")
+        self.record(t_twin=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.3], d_twin=[1.0, 1.0, 1.0, 1.0, 1.0, 1.06, 0.7])
+        out = self.judged(3, "doom: 11 of 14 A/A ratios within 1.00 +- 0.05, fewer than 80 %")
+        self.assertNotIn("median of", out)
+
+    def test_outlier_stays_in_the_figure(self):
+        self.record(ratio=[2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 9.0])
+        self.judged(0, "VALID", "T / D     median 2.3000  IQR 2.1500..2.4500  outliers 1 (sample 7)", "7:9.0000(+1)")
+
+    def test_noisy_run_does_not_count(self):
+        self.record(quiet="NOT quiet: test")
+        self.judged(3, "not a quiet exclusive one")
+
+    def test_invalid_or_missing_run_does_not_count(self):
+        self.record(change=lambda runs: runs[5].update(valid=False))
+        self.judged(3, "doom: a run is missing or invalid")
+        self.record(change=lambda runs: runs.pop())
+        self.judged(3, "lua: a run is missing or invalid")
+
+    def test_order_differs(self):
+        self.record(change=lambda runs: runs[0].update(start_ns=1.5))
+        self.judged(3, "did not start in the order")
+
+    def test_changed_sample_is_not_sealed(self):
+        self.record()
+        with open(os.path.join(self.rec, "raw/samples.jsonl"), "a", encoding="utf-8") as f:
+            f.write("\n")
+        self.judged(3, "raw/samples.jsonl is not the sealed file")
+
+    def test_no_record(self):
+        self.judged(2, "cannot read the record")
+
+
+class Sealed(Synthetic):
+    """A kept record against its original, in a records folder of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.record(question=f"does -I{'x'} read {BOX}/a.das:{BOX}/b.das on somebox, T/D of doom/lua?")
+        self.records = os.path.join(self.originals, "kept")
+        self.keep()
+
+    def keep(self):
+        self.write("../../kept/set/synthetic/redacted.json", sealed.redacted(self.rec))
+        shutil.copy(os.path.join(self.rec, "MANIFEST.sha256"), os.path.join(self.records, "set", "synthetic"))
+
+    def found(self, originals=None):
+        return sealed.problems(self.records, originals)
+
+    def test_redacted(self):
+        kept = sealed.read_json(os.path.join(self.records, "set/synthetic/redacted.json"))
+        self.assertEqual(kept["measured"], "does -Ix read <path>/a.das:<path>/b.das on <host>, T/D of doom/lua?")
+        self.assertEqual(kept["arms"]["stand-t"]["cmd"], ["<path>/tool", "{args}"])
+        self.assertEqual(kept["commits"], {"das_root": "c0", "tree": "c1"})
+        self.assertEqual(kept["busy_percent"], 1)
+        self.assertEqual(kept["figures"]["doom"]["arms"]["stand-d"]["ns_per_token"], "11.00")
+        self.assertEqual(kept["figures"]["doom"]["arms"]["clang-net"]["ns_per_token"], "20.00")
+        self.assertEqual(kept["gate"]["counts"], True)
+        self.assertEqual(kept["gate"]["table / direct-coded"]["doom"], {"median": 2.2, "q1": 2.05, "q3": 2.35, "outliers": 0})
+
+    def test_a_path_the_redaction_misses(self):
+        self.record(question="-I" + BOX + "/a.das")
+        with self.assertRaises(ValueError):
+            sealed.redacted(self.rec)
+
+    def test_original_present_or_not(self):
+        self.assertEqual(self.found(self.originals), ([], []))
+        for originals in (None, self.records + "none"):
+            self.assertEqual(self.found(originals), ([], ["records/set/synthetic: skipped: original not present"]))
+
+    def test_kept_file_differs(self):
+        path = os.path.join(self.records, "set/synthetic/redacted.json")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace('"samples": 7', '"samples": 8'))
+        self.assertEqual(self.found(self.originals)[0], ["records/set/synthetic: redacted.json is not what the original gives"])
+
+    def test_original_changed(self):
+        self.write("report.md", "quiet: other\n")
+        self.assertEqual(self.found(self.originals)[0], ["records/set/synthetic: original: report.md is not the sealed file"])
+        self.record()
+        self.assertEqual(self.found(self.originals)[0], ["records/set/synthetic: the original has another manifest"])
+
+    def test_gate_and_the_cell(self):
+        def cell():
+            kept = sealed.read_json(os.path.join(self.records, "set/synthetic/redacted.json"))
+            return dict(dict.fromkeys(gen.COLUMNS, "x"), table="T2", row="r", column="doom", value="11.00", unit="ns/token",
+                        measured="automaton only: x", source="doom:stand-d", record="set/synthetic", session="s", level="E3",
+                        record_sha256=kept["manifest_sha256"], missing="")
+        self.assertEqual(gen.cell_problems(cell(), self.records), [])
+        self.assertIn("doom 2.20 (interquartile range 2.05..2.35, 0 outliers)", gen.render([dict(cell(), column=c) for c in
+                      ("doom", "lua")] + [dict(cell(), table=t, column=c) for t in ("T1", "T3") for c in gen.TABLES[t]["columns"]],
+                      self.records))
+        self.record(t_twin=[1.5] * 7)
+        self.keep()
+        self.assertIn("does not count", "".join(gen.cell_problems(cell(), self.records)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -263,6 +263,68 @@ The C11 example (`examples/c11`, and `tests/c11_showcase_tests.das` through it) 
 lexer by a relative path, `../../../dasFlex/examples/c_lexer/c_lexer.das`: it assumes a dasFlex
 checkout beside the dasBison one (`<dir>/dasBison`, `<dir>/dasFlex`).
 
+## Stand
+
+Speed figures of the C grammar, by kind: a full parse, the automaton alone and the table build are three tables, and no
+figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv`; `python3 stand/gen.py
+--check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
+value the record holds. An empty cell says what is missing. `stand/records` holds the sha256 of each sealed file and a
+generated summary; `--originals <dir>` or `STAND_ORIGINALS` names the folder of the sealed records, and the check then
+compares both with them. `python3 stand/pairs.py <record>` reads the paired ratio of the table drive to the direct-coded
+drive out of one sealed run, and says whether that run counts.
+
+<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
+### Full parse with tree
+
+Measures: nanoseconds per preprocessed token of one pass over a corpus (PureDOOM, Lua): the parser reads the preprocessed tokens and builds its tree. Every daslang parser runs under `-jit`.
+
+Does not measure: an automaton without its actions, the building of tables, preprocessing. A row marked "other scope" does other work than the rest and is no like-for-like neighbour.
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| RD (hand-written recursive descent) | 14.94 | 18.65 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-table (dasBison) | 85.95 | 90.59 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-code (direct-coded) | not measured: a direct-coded driver of the C grammar with its actions | not measured: a direct-coded driver of the C grammar with its actions | - | - | - |
+| GNU Bison with actions | not measured: a GNU Bison parser of the C grammar whose actions build the tree | not measured: a GNU Bison parser of the C grammar whose actions build the tree | - | - | - |
+| clang `-fsyntax-only` | 416.6 | 439.7 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | parser-refs-86abb7f5 | E3 PROPERTY |
+
+### Automaton only
+
+Measures: nanoseconds per preprocessed token of one pass over a recorded stream of token kinds, with empty actions: shifts, reductions and gotos of the C grammar.
+
+Does not measure: a parse - there is no lexer and no tree. The replay drive moves no values and no positions and takes another number of loop turns than the live parser, so its figure is neither an upper nor a lower bound of the live engine's cost.
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| LR-table (dasBison, replay drive) | 40.59 | 43.31 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-code (direct-coded) | 18.81 | 21.14 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-td-9cadaa18 | E3 PROPERTY |
+| GNU Bison | 29.50 | 32.26 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | parser-refs-86abb7f5 | E3 PROPERTY |
+| GNU Bison, `most` | 26.50 | 28.78 | automaton only: the same with `lr.default-reduction=most` | parser-refs-86abb7f5 | E3 PROPERTY |
+| dasLR1 executor | not measured: a run of dasLR1's own executor over the recorded kinds | not measured: a run of dasLR1's own executor over the recorded kinds | - | - | - |
+
+### Table build
+
+Measures: seconds and peak memory of building the C grammar's LALR tables, once.
+
+Does not measure: the speed of a parser over those tables.
+
+| | time, s | peak memory, MB | what ran | session | evidence |
+|---|---|---|---|---|---|
+| dasBison | not measured: a sealed record of the table build alone | not measured: a sealed record of the table build alone | - | - | - |
+| dasLR1 | not measured: a sealed record (measured unsealed only) | not measured: a sealed record (measured unsealed only) | - | - | - |
+| dasLR1 + fork PR 121 | not measured: a sealed record (measured unsealed only) | not measured: a sealed record (measured unsealed only) | - | - | - |
+
+### Sessions
+
+A session is one run of one plan on one quiet machine. Two figures are compared only inside one session and one table.
+
+- `parser-refs-86abb7f5`: record `parser-refs-86abb7f5`, sha256 of its manifest `9bdac18478cfed63e25ceac858a047dbd1658288e73c7212dee73527d42bcf9e`; what it holds is in `stand/records/parser-refs-86abb7f5`.
+- `stand-td-9cadaa18`: record `stand-td-9cadaa18`, sha256 of its manifest `21292ee6de3e78dc939903ddb1749fb8fc51d520beec6e8e5c5e9dbd3049b2aa`; what it holds is in `stand/records/stand-td-9cadaa18`.
+  Automaton only, seconds of the table drive over seconds of the direct-coded drive, median of the paired ratios: doom 2.24 (interquartile range 2.20..2.26, 0 outliers); lua 2.09 (interquartile range 2.09..2.10, 2 outliers).
+
+Each cell's commits, command, record and evidence level are its row of `stand/cells.tsv`.
+<!-- stand:end -->
+
 ## The C11 example
 
 `examples/c11/c11_parser.das` is the C11 grammar of Degener/Lee through `[bison]`, every yacc

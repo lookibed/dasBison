@@ -1,0 +1,355 @@
+{
+ "arms": {
+  "bison-c": {
+   "build": [
+    "mkdir -p {work}/bc && <path>/clang -O2 -std=gnu17 -I <path>/bison -I <path>/main -c <path>/c_grammar.tab.c -o {work}/bc/tab.o && <path>/clang -O2 -std=gnu17 -DE5_CHECK -De5_cur=e5_cur_chk -Dyyparse=e5c_yyparse -I <path>/bison -I <path>/check -c <path>/c_grammar.tab.c -o {work}/bc/check.o && <path>/clang -O2 -std=gnu17 -Wall -I <path>/bison -I <path>/main <path>/e5_bench.c {work}/bc/tab.o {work}/bc/check.o -o {work}/bc/e5_bench"
+   ],
+   "cmd": [
+    "{work}/bc/e5_bench",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "bison-c-aa": {
+   "build": [
+    "mkdir -p {work}/bc && <path>/clang -O2 -std=gnu17 -I <path>/bison -I <path>/main -c <path>/c_grammar.tab.c -o {work}/bc/tab.o && <path>/clang -O2 -std=gnu17 -DE5_CHECK -De5_cur=e5_cur_chk -Dyyparse=e5c_yyparse -I <path>/bison -I <path>/check -c <path>/c_grammar.tab.c -o {work}/bc/check.o && <path>/clang -O2 -std=gnu17 -Wall -I <path>/bison -I <path>/main <path>/e5_bench.c {work}/bc/tab.o {work}/bc/check.o -o {work}/bc/e5_bench"
+   ],
+   "cmd": [
+    "{work}/bc/e5_bench",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "bison-c-most": {
+   "build": [
+    "mkdir -p {work}/bm && <path>/clang -O2 -std=gnu17 -I <path>/bison -I <path>/most -c <path>/c_grammar.tab.c -o {work}/bm/tab.o && <path>/clang -O2 -std=gnu17 -DE5_CHECK -De5_cur=e5_cur_chk -Dyyparse=e5c_yyparse -I <path>/bison -I <path>/most_check -c <path>/c_grammar.tab.c -o {work}/bm/check.o && <path>/clang -O2 -std=gnu17 -Wall -I <path>/bison -I <path>/most <path>/e5_bench.c {work}/bm/tab.o {work}/bm/check.o -o {work}/bm/e5_bench"
+   ],
+   "cmd": [
+    "{work}/bm/e5_bench",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "clang-start": {
+   "build": [
+    "mkdir -p {work}/cl && <path>/clang -O2 -std=gnu17 -Wall <path>/clang_loop.c -o {work}/cl/clang_loop"
+   ],
+   "cmd": [
+    "{work}/cl/clang_loop",
+    "<path>/i",
+    "start",
+    "{args}",
+    "--",
+    "<path>/clang",
+    "-target",
+    "x86_64-unknown-linux-gnu",
+    "-funsigned-char",
+    "-w",
+    "-undef",
+    "-fsyntax-only"
+   ],
+   "vars": {}
+  },
+  "clang-syntax": {
+   "build": [
+    "mkdir -p {work}/cl && <path>/clang -O2 -std=gnu17 -Wall <path>/clang_loop.c -o {work}/cl/clang_loop"
+   ],
+   "cmd": [
+    "{work}/cl/clang_loop",
+    "<path>/i",
+    "syntax",
+    "{args}",
+    "--",
+    "<path>/clang",
+    "-target",
+    "x86_64-unknown-linux-gnu",
+    "-funsigned-char",
+    "-w",
+    "-undef",
+    "-fsyntax-only"
+   ],
+   "vars": {}
+  },
+  "lr-live-jit": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive fce86e7d frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive 30d895e | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "lr",
+    "reps": "30"
+   }
+  },
+  "lr-replay-jit": {
+   "build": [
+    "mkdir -p {work}/rp/src {work}/rp/dasBison {work}/rp/kstream && git -C {tree} archive fce86e7d frontend/c_grammar.das frontend/c_lr.das | tar -x -C {work}/rp/src && git -C <path>/dasBison archive 30d895e | tar -x -C {work}/rp/dasBison && python3 -I <path>/gen_replay.py {work}/rp/src && cmp {work}/rp/src/kstream/r_grammar.das <path>/r_grammar.kstream.das && python3 -I <path>/strip_dump.py {work}/rp/src/kstream/r_grammar.das {work}/rp/kstream/r_grammar.das && cp <path>/replay_bench.das {work}/rp/kstream/replay_bench.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/rp/dasBison",
+    "-jit",
+    "{work}/rp/kstream/replay_bench.das",
+    "--",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "rd-jit": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive fce86e7d frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive 30d895e | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "rd",
+    "reps": "30"
+   }
+  },
+  "rd-jit-aa": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive fce86e7d frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive 30d895e | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "rd",
+    "reps": "30"
+   }
+  }
+ },
+ "busy_percent": 1,
+ "commits": {
+  "das_root": "d1a56bff29ca57cfa496471101bee57a02879810",
+  "tree": "a8d4c9a6dc66e5687deb75b2f04c9a3e782b60e6"
+ },
+ "figures": {
+  "doom": {
+   "arms": {
+    "bison-c": {
+     "max_s": 0.546361801,
+     "median_s": 0.545099001,
+     "min_s": 0.5442089,
+     "ns_per_token": "29.50",
+     "passes": 30,
+     "runs": 7
+    },
+    "bison-c-aa": {
+     "max_s": 0.5515813,
+     "median_s": 0.545957201,
+     "min_s": 0.544298,
+     "ns_per_token": "29.55",
+     "passes": 30,
+     "runs": 7
+    },
+    "bison-c-most": {
+     "max_s": 0.493850016,
+     "median_s": 0.4897074,
+     "min_s": 0.488900306,
+     "ns_per_token": "26.50",
+     "passes": 30,
+     "runs": 7
+    },
+    "clang-net": {
+     "median_s": 0.25659840300000003,
+     "ns_per_token": "416.6",
+     "passes": 1
+    },
+    "lr-live-jit": {
+     "max_s": 1.624843,
+     "median_s": 1.588193,
+     "min_s": 1.578874,
+     "ns_per_token": "85.95",
+     "passes": 30,
+     "runs": 7
+    },
+    "lr-replay-jit": {
+     "max_s": 0.757098103,
+     "median_s": 0.750040001,
+     "min_s": 0.7448011,
+     "ns_per_token": "40.59",
+     "passes": 30,
+     "runs": 7
+    },
+    "rd-jit": {
+     "max_s": 0.280448,
+     "median_s": 0.275979,
+     "min_s": 0.273732,
+     "ns_per_token": "14.94",
+     "passes": 30,
+     "runs": 7
+    },
+    "rd-jit-aa": {
+     "max_s": 0.279837,
+     "median_s": 0.276211,
+     "min_s": 0.274632,
+     "ns_per_token": "14.95",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 615904
+  },
+  "lua": {
+   "arms": {
+    "bison-c": {
+     "max_s": 0.392198782,
+     "median_s": 0.391706501,
+     "min_s": 0.390062815,
+     "ns_per_token": "32.26",
+     "passes": 30,
+     "runs": 7
+    },
+    "bison-c-aa": {
+     "max_s": 0.394427703,
+     "median_s": 0.390784002,
+     "min_s": 0.390114902,
+     "ns_per_token": "32.18",
+     "passes": 30,
+     "runs": 7
+    },
+    "bison-c-most": {
+     "max_s": 0.351012403,
+     "median_s": 0.349388713,
+     "min_s": 0.348293101,
+     "ns_per_token": "28.78",
+     "passes": 30,
+     "runs": 7
+    },
+    "clang-net": {
+     "median_s": 0.17796200199999995,
+     "ns_per_token": "439.7",
+     "passes": 1
+    },
+    "lr-live-jit": {
+     "max_s": 1.110736,
+     "median_s": 1.099943,
+     "min_s": 1.093858,
+     "ns_per_token": "90.59",
+     "passes": 30,
+     "runs": 7
+    },
+    "lr-replay-jit": {
+     "max_s": 0.52893169,
+     "median_s": 0.525907803,
+     "min_s": 0.520106102,
+     "ns_per_token": "43.31",
+     "passes": 30,
+     "runs": 7
+    },
+    "rd-jit": {
+     "max_s": 0.229585,
+     "median_s": 0.226423,
+     "min_s": 0.225328,
+     "ns_per_token": "18.65",
+     "passes": 30,
+     "runs": 7
+    },
+    "rd-jit-aa": {
+     "max_s": 0.227136,
+     "median_s": 0.226276,
+     "min_s": 0.224706,
+     "ns_per_token": "18.64",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 404732
+  }
+ },
+ "manifest_sha256": "9bdac18478cfed63e25ceac858a047dbd1658288e73c7212dee73527d42bcf9e",
+ "measured": "Parser references (owner's order 2026-12-17: E5 GNU Bison, E6 clang) for our C parsers on PureDOOM and Lua, daslang pin d1a56bff29, c2das-re fce86e7d, dasBison 30d895e, clang 22.1.8, GNU Bison 3.8.2. doom / lua: in-process parse seconds summed over 30 in-process passes, per unit, as parser_bench_fe.das; doom-clang / lua-clang: wall seconds of the whole command. Arms: rd-jit (and its A/A twin rd-jit-aa) = the hand-written parser building the AST, -jit; lr-live-jit = our dasBison LR parser building the AST, -jit; lr-replay-jit = our generated LR driver for the same grammar with empty actions, -jit, replaying the recorded kind stream (a different drive than live: no unit chain, no values); bison-c (and its A/A twin bison-c-aa) = GNU Bison's LALR(1) C parser of the exported grammar, default reductions consistent, EMPTY actions, the same recorded stream, clang -O2; bison-c-most = the same with Bison's default (most) default reductions; clang-syntax = one `clang -fsyntax-only` process per preprocessed unit (.i with line markers), i.e. lexing + parsing + semantic analysis + process start; clang-start = the same number of clang processes on an empty unit (the start floor, reported beside, not subtracted). Reference arm rd-jit (doom, lua), clang-syntax (doom-clang, lua-clang). PREDICTION.md sha256 57e6c7ec2e5698c1978b26e81badb151d8aad204abf752ff34bf5fb0ce2e4979.",
+ "metric": {
+  "kind": "stdout_regex",
+  "pattern": "^parse_s=([0-9.]+)$"
+ },
+ "plan_id": "parser-refs",
+ "plan_sha256": "86abb7f540b9b5f48fe99de4dbca13a48126701a63316b3b73b78cc38ece3749",
+ "quiet": true,
+ "run_dates": [
+  "2026-12-18T05:51:27+0300",
+  "2026-12-18T05:57:43+0300"
+ ],
+ "runs": {
+  "invalid": 0,
+  "total": 126,
+  "valid": 126
+ },
+ "samples": 7,
+ "tools": {
+  "bench-ab sha256": "068ff8f4934cf8b19c000c1563c314b8f18fb608aa9fe21e4629dd7438192e52",
+  "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "clang": "Ubuntu clang version 18.1.8 (++20240731024944+3b5b5c1ec4a3-1~exp1~20240731145000.144)",
+  "cpu": "AMD Ryzen 7 7435HS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "python": "3.10.12"
+ }
+}
