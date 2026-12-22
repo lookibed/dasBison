@@ -48,7 +48,7 @@ TABLES = {
         "kinds": ("table build:",),
         "is": "one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds "
               "of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy "
-              "scope peak of the arm's one prep run.",
+              "scope peak of the arm's one prep run. Shown to one decimal; `stand/cells.tsv` holds the record's figure.",
         "is_not": "the speed of a parser over those tables, or the memory of the builder alone: the scope also holds "
                   "daslang, the compiled program and the runner that starts it.",
     },
@@ -125,7 +125,10 @@ def problems(cells, records):
 
 
 def cell_text(cell):
-    return cell["value"] if cell["value"] else f"not measured: {cell['missing']}"
+    """The cell as README.md shows it: a table-build figure to one decimal, the others as cells.tsv has them."""
+    if not cell["value"]:
+        return f"not measured: {cell['missing']}"
+    return f"{float(cell['value']):.1f}" if cell["table"] == "T3" else cell["value"]
 
 
 def joined(values):

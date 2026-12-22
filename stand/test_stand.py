@@ -415,7 +415,7 @@ class Build(Synthetic):
         others = [dict(self.build_cell("time, -jit"), table=t, column=c) for t in ("T1", "T2") for c in gen.TABLES[t]["columns"]]
         text = gen.render(others + cells, self.records)
         self.assertIn("| | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB |", text)
-        self.assertIn("| r | 549.433 | 88.139 | 63.127552 | 130.879488 | table build: x |", text)
+        self.assertIn("| r | 549.4 | 88.1 | 63.1 | 130.9 | table build: x |", text)
 
     def test_wrong_cells(self):
         self.build_record()

@@ -305,15 +305,15 @@ Does not measure: a parse - there is no lexer and no tree. The replay drive move
 
 ### Table build
 
-Measures: one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy scope peak of the arm's one prep run.
+Measures: one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy scope peak of the arm's one prep run. Shown to one decimal; `stand/cells.tsv` holds the record's figure.
 
 Does not measure: the speed of a parser over those tables, or the memory of the builder alone: the scope also holds daslang, the compiled program and the runner that starts it.
 
 | | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
 |---|---|---|---|---|---|---|---|
-| dasBison | 549.433 | 88.139 | 63.127552 | 130.879488 | table build: one call of dasBison's `build_lalr` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
-| dasLR1 | 6382.318 | 1131.936 | 466.935808 | 534.79424 | table build: one call of dasLR1's `build_grammar` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
-| dasLR1 + fork PR 121 | 554.067 | 72.325 | 66.707456 | 134.340608 | table build: one call of dasLR1's `build_grammar` with `lr1.das` of fork PR 121 on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
+| dasBison | 549.4 | 88.1 | 63.1 | 130.9 | table build: one call of dasBison's `build_lalr` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
+| dasLR1 | 6382.3 | 1131.9 | 466.9 | 534.8 | table build: one call of dasLR1's `build_grammar` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
+| dasLR1 + fork PR 121 | 554.1 | 72.3 | 66.7 | 134.3 | table build: one call of dasLR1's `build_grammar` with `lr1.das` of fork PR 121 on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-t3-c7a0ed39 | E3 PROPERTY |
 
 ### Sessions
 
