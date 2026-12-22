@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""A sealed bench-ab record as the repository keeps it: two files in stand/records/<id>/.
+"""A sealed bench-ab record as the repository keeps it: three files in stand/records/<id>/.
 
 MANIFEST.sha256 is the record's own listing, the sha256 of each of its files. redacted.json is generated here from the
 record: the figures, the commands, the commits and the tool versions, with every absolute path cut to its last part and
-no host name. <id> is the record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
+no host name. redacted.sha256 is the sha256 of redacted.json, so a figure edited in the kept summary is refused on a
+machine that has no originals. <id> is the record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
 
 usage: sealed.py --originals DIR <id>...      writes stand/records/<id>/ from DIR/<id>
 """
@@ -20,7 +21,7 @@ import pairs
 ABSOLUTE = re.compile(r"(?<![\w.}/])/(?:[^\s/'\"`;:,()]+/)+([^\s/'\"`;:,()]*)")
 LEFT = re.compile(r"/(?:root|home|mnt|Users)\b")
 UNITS = re.compile(r"^units=([0-9]+) toks=([0-9]+) reps=([0-9]+)$", re.M)
-KEPT = ("MANIFEST.sha256", "redacted.json")
+KEPT = ("MANIFEST.sha256", "redacted.json", "redacted.sha256")
 
 
 def sha256(path):
@@ -112,6 +113,12 @@ def redacted(rec):
     return text
 
 
+def write_sum(folder):
+    """Writes redacted.sha256 of a kept record."""
+    with open(os.path.join(folder, "redacted.sha256"), "w", encoding="utf-8", newline="") as f:
+        f.write(f"{sha256(os.path.join(folder, 'redacted.json'))}  redacted.json\n")
+
+
 def original_problems(rec):
     """A sealed record against its own manifest."""
     sums = read_sums(os.path.join(rec, "MANIFEST.sha256"))
@@ -135,6 +142,8 @@ def problems(records, originals):
         manifest = sha256(os.path.join(folder, "MANIFEST.sha256"))
         if read_json(os.path.join(folder, "redacted.json"))["manifest_sha256"] != manifest:
             found.append(f"records/{rec}: redacted.json is of another manifest")
+        if read_sums(os.path.join(folder, "redacted.sha256")) != {"redacted.json": sha256(os.path.join(folder, "redacted.json"))}:
+            found.append(f"records/{rec}: redacted.json is not the file redacted.sha256 names")
         original = os.path.join(originals, rec) if originals else None
         if original is None or not os.path.isdir(original):
             notes.append(f"records/{rec}: skipped: original not present")
@@ -177,6 +186,7 @@ def main():
             f.write(manifest)
         with open(os.path.join(folder, "redacted.json"), "w", encoding="utf-8", newline="") as f:
             f.write(redacted(original))
+        write_sum(folder)
     return 0
 
 
