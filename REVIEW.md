@@ -10,6 +10,12 @@ docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTUR
 is a defect** - the package is installed by `daspkg` into projects that load nothing else under
 `modules/` but its one declared dependency, dasFlex.
 
+**A diff that makes `daslr1/pin.json` name a commit, a source path or a blob id that
+`python3 daslr1/check.py --repo <clone of the fork lookibed/daScript>` reports as wrong, or that
+weakens `daslr1/check.py` or a run of it, is a defect** - change the dasLR1 core in the fork, then
+replace the copy under `daslr1/_pinned/` and its record together; the suite and the workflow compare
+the copy with the record only, never the record with the commit (`ARCHITECTURE.md#core-snapshot`).
+
 **A diff that resolves a table cell more than one action claims by keeping one action and dropping
 the others is a defect** - the cell keeps its first action in `action` and every other in `alt`,
 keyed by the cell index (`ARCHITECTURE.md#conflicts`).

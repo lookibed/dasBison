@@ -1,0 +1,21 @@
+{
+  "repository": "the fork lookibed/daScript",
+  "commit": "51c94a82cd0ef60d5fd1fc748a4aa984ac9aa68d",
+  "files": {
+    "LICENSE": {
+      "source": "LICENSE",
+      "blob": "314e897df993e0f485ce55d6d7d862d8e3e49575"
+    },
+    "lr1.das": {
+      "source": "modules/dasLR1/lr1/lr1.das",
+      "blob": "7685049df69dfdeb309a050762a372b08e5b4bfa"
+    }
+  },
+  "conditions": [
+    "The original of these files lives in the fork, and it changes only there.",
+    "_pinned/ is an exact snapshot of the commit named here; each blob is the git blob id of source in that commit.",
+    "The copy is never edited by hand; it is replaced whole, together with this record.",
+    "check.py fails when a byte of the copy differs from this record, and with --repo when this record differs from the commit.",
+    "The copy is deleted when the core author's own tree has the declared terminals and the state kernels."
+  ]
+}

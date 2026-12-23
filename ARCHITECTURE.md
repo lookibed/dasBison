@@ -51,7 +51,7 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
 - `tests/` - the package's tests; `tests/_grammar_c11.das` is the C11 grammar fixture (the
   owner's probe grammar, its productions folded into `add_production` literals), which dastest
   skips as a test for its leading `_`, as it skips the other shared helpers (`_compile_issues`,
-  `_bison_run`, `_lalr_fixtures`).
+  `_bison_run`, `_lalr_fixtures`, `_python_check`, which runs a python script of the package).
 - `stand/` - the speed figures of the C grammar and what they rest on, for no parser to load. `cells.tsv`
   holds one row per table cell; `gen.py` writes the README's stand section from it and refuses a filled
   cell that lacks its evidence or differs from its record; `pairs.py` reads the paired ratio of two
@@ -60,6 +60,9 @@ dasFlex's runtime module `flex/flex`, the only package dasBison requires.
   without the paths and the host name of the machine that ran it; the check compares both with the
   original where that is present. The scripts
   are python3 with its standard library; `test_stand.py` holds them, and `tests/stand_tests.das` runs it.
+- `daslr1/` - a pinned copy of the shared dasLR1 core and what holds it to its commit (`#core-snapshot`). `_pinned/`
+  holds the copied files and nothing else; `pin.json` is the record; `check.py` compares them (python3 with its standard
+  library); `test_check.py` holds the check, and `tests/daslr1_snapshot_tests.das` runs it.
 
 ## Integer terminals {#int-terminals}
 
@@ -84,6 +87,24 @@ The adapter is a front end, not a second builder: one LALR implementation serves
 and byte grammars, and a fix to the construction reaches both. The C11 gate shows the two paths
 agree: the probe grammar builds to 479 states and 2 conflicts both through 98 byte classes and
 with one integer terminal per token.
+
+## The pinned copy of the dasLR1 core {#core-snapshot}
+
+`daslr1/_pinned/lr1.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, and
+`daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
+lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
+have a dasLR1 with declared terminals and state kernels. No file of the package requires it, and `.das_module` registers no path to it.
+`daslr1/pin.json` names the commit, and per file its path there and its git blob id.
+
+`daslr1/check.py` has two strengths. Alone it proves that the copy is what the record says, no file missing or extra;
+the suite and the workflow `.github/workflows/core-snapshot.yml` run it so, with nothing but this repository. It cannot
+see a record that names blob ids the commit does not hold. With `--repo <git dir of the fork>` it also reads the
+commit's tree and compares the record with it, and the two together say that the copy is the commit's bytes. File
+modes are not compared: a blob id holds none, and the file is read, never run.
+
+Of dasLR1's own files the snapshot holds `lr1.das` alone. The `[arch]` citations in it name dasLR1's architecture document, some of whose
+sections only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks out of it, so
+neither the citations nor the copy's style are this package's findings. `.gitattributes` keeps a checkout from changing its line ends.
 
 ## Item keys {#item-key}
 
