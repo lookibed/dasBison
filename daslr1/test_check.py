@@ -94,8 +94,10 @@ class Snapshot(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "--repo needs git")
     def test_against_a_repository(self):
         self.red(f"pin.json: commit {self.pin['commit']} is not in ", "--repo", self.repo)
-        os.makedirs(os.path.join(self.repo, os.path.dirname(SOURCE)))
-        shutil.copy(self.core, os.path.join(self.repo, SOURCE))
+        for name, entry in self.pin["files"].items():
+            at = os.path.join(self.repo, entry["source"])
+            os.makedirs(os.path.dirname(at), exist_ok=True)
+            shutil.copy(os.path.join(self.root, "_pinned", name), at)
         self.git("init", "-q")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "x")

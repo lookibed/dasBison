@@ -90,7 +90,8 @@ with one integer terminal per token.
 
 ## The pinned copy of the dasLR1 core {#core-snapshot}
 
-`daslr1/_pinned/lr1.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it. The original
+`daslr1/_pinned/lr1.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, and
+`daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
 lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
 have a dasLR1 with declared terminals and state kernels. No file of the package requires it, and `.das_module` registers no path to it.
 `daslr1/pin.json` names the commit, and per file its path there and its git blob id. The copy is replaced

@@ -2,6 +2,10 @@
   "repository": "the fork lookibed/daScript",
   "commit": "51c94a82cd0ef60d5fd1fc748a4aa984ac9aa68d",
   "files": {
+    "LICENSE": {
+      "source": "LICENSE",
+      "blob": "314e897df993e0f485ce55d6d7d862d8e3e49575"
+    },
     "lr1.das": {
       "source": "modules/dasLR1/lr1/lr1.das",
       "blob": "7685049df69dfdeb309a050762a372b08e5b4bfa"
