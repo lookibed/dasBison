@@ -94,9 +94,7 @@ with one integer terminal per token.
 `daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
 lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
 have a dasLR1 with declared terminals and state kernels. No file of the package requires it, and `.das_module` registers no path to it.
-`daslr1/pin.json` names the commit, and per file its path there and its git blob id. The copy is replaced
-whole with its record, and it is deleted when the core author's own tree has the declared terminals and the state
-kernels.
+`daslr1/pin.json` names the commit, and per file its path there and its git blob id.
 
 `daslr1/check.py` has two strengths. Alone it proves that the copy is what the record says, no file missing or extra;
 the suite and the workflow `.github/workflows/core-snapshot.yml` run it so, with nothing but this repository. It cannot
@@ -104,7 +102,7 @@ see a record that names blob ids the commit does not hold. With `--repo <git dir
 commit's tree and compares the record with it, and the two together say that the copy is the commit's bytes. File
 modes are not compared: a blob id holds none, and the file is read, never run.
 
-The snapshot is the core file alone. Its `[arch]` citations name dasLR1's architecture document, some of whose
+Of dasLR1's own files the snapshot holds `lr1.das` alone. The `[arch]` citations in it name dasLR1's architecture document, some of whose
 sections only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks out of it, so
 neither the citations nor the copy's style are this package's findings. `.gitattributes` keeps a checkout from changing its line ends.
 
