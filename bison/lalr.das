@@ -664,13 +664,16 @@ def build_lalr(gb : LalrBuilder; root : int; policy : DefaultReduction = Default
     }
     t.prods <- b.prods
     if (b.first_cell >= 0) {
-        let have = t.action[b.first_cell]
-        let kind = is_shift(have) ? "shift/reduce" : "reduce/reduce"
-        let on = t.term_names[b.first_cell % t.nterms]
-        let what = describe_action(t, b.first_want)
-        t.first_conflict = "{kind} conflict in state {b.first_cell / t.nterms} on {on}: {what}"
+        t.first_conflict = describe_conflict(t, b.first_cell, b.first_want)
     }
     return <- t
+}
+
+//! A conflict in one line: the cell, by what its kept action is, and `want`, an action beside it.
+def describe_conflict(t : LalrTables; cell, want : int) : string {
+    let kind = is_shift(t.action[cell]) ? "shift/reduce" : "reduce/reduce"
+    let on = t.term_names[cell % t.nterms]
+    return "{kind} conflict in state {cell / t.nterms} on {on}: {describe_action(t, want)}"
 }
 
 //! Every conflicting cell in words, one line each: the state, the terminal, then every action.

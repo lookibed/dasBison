@@ -6,18 +6,20 @@ of them, a deterministic driver, and the `[bison]` macro, which builds the table
 and generates a typed parser over a dasFlex lexer or any lexer with its field names, and the `%bison~` reader, its yacc-like text form.
 The core (`lalr`, `prec`, `bytes`,
 `grammar_text`) depends on `daslib/` alone; `bison_parser` and `bison_macro` also depend on
-dasFlex's runtime module `flex/flex`, the only package dasBison requires.
+dasFlex's runtime module `flex/flex`, the only package dasBison requires. `core_tables` also requires the pinned
+dasLR1 core, a file of this package (`#core-snapshot`).
 
 ## File charters
 
 - `bison/lalr.das` - the core: `LalrBuilder` (`term_id`, `declare_terms`, `rule_id`,
   `add_production`, `term_sym`, `rule_sym`; `intern`, the name table under `term_id`, `rule_id`
   and the byte adapter's rules), `build_lalr` and its result `LalrTables`, the conflict report
-  (`describe_conflicts`, `describe_prod`, `describe_action`), the default reductions
+  (`describe_conflicts`, `describe_conflict`, `describe_prod`, `describe_action`), the default reductions
   (`DefaultReduction`, `set_default_reductions`, `lr_action`), the driver (`lr_parse`, `LrParse`),
   and `lr_expected`, the expected-set walk over flat tables that `lr_parse` and a `[bison]`
   parser both call. Knows nothing of bytes or text. `LalrBuilder.prec_terms` and `prec_prods`
   hold the precedence declarations; only `bison/prec.das` writes or reads them.
+- `bison/core_tables.das` - `build_lalr_core`, `build_lalr`'s contract over the pinned dasLR1 core (`#core-adapter`).
 - `bison/prec.das` - the precedence layer: the declarations (`prec_left`, `prec_right`,
   `prec_nonassoc`, `prec_of_production`), `resolve_precedence` and its `PrecResult` /
   `PrecReport` / `PrecCell`, and `format_report`. Reads the core's tables, never builds them.
@@ -93,7 +95,7 @@ with one integer terminal per token.
 `daslr1/_pinned/lr1_core.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, and
 `daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
 lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
-have a dasLR1 with declared terminals and state kernels. No file of the package requires it, and `.das_module` registers no path to it.
+have a dasLR1 with declared terminals and state kernels. `bison/core_tables.das` alone requires it, by path, and `.das_module` registers no path to it.
 `daslr1/pin.json` names the commit, and per file its path there and its git blob id.
 
 The copy is the module `lr1_core`, and the pinned commit differs from its parent in that line alone: a daslang may ship
@@ -109,6 +111,20 @@ modes are not compared: a blob id holds none, and the file is read, never run.
 Of dasLR1's own files the snapshot holds the core file alone. The `[arch]` citations in it name dasLR1's architecture document, some of whose
 sections only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks out of it, so
 neither the citations nor the copy's style are this package's findings. `.gitattributes` keeps a checkout from changing its line ends.
+
+## Tables from the pinned core {#core-adapter}
+
+`build_lalr_core(gb, root, policy)` hands the builder's grammar to the core and lays the result out as `LalrTables`. Terminal,
+rule and production numbers go through unchanged, and the core numbers states and orders kernel items as `build_lalr`
+does, so both return the same `goto_nt`, `prods`, `kernels` and the same set of actions in every cell. The core leaves
+open what the adapter chooses: the end of input is the last terminal, named `<end>`; a cell holds its shift first and then its
+reduces by ascending production; `conflicts` counts cells and `first_conflict` names the lowest with its second action;
+`consistent` is read off the raw row, and the default reductions are `set_default_reductions`'. `build_lalr` keeps the
+order its walk meets the reduces and the conflicts in, so on a grammar with conflicts the raw `action`, `alt`, `defred`, `defaulted`
+and `first_conflict` of the two can differ. After `resolve_precedence`, which sorts the reduces, no field differs.
+
+A builder that declares no terminal is `build_lalr`'s: the core takes such a grammar for one over bytes. The core keeps some
+heap of every build it does; the adapter keeps none of its own. `[bison]` and the byte layer build with `build_lalr`.
 
 ## Item keys {#item-key}
 
