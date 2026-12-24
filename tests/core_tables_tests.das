@@ -207,3 +207,88 @@ def test_core_heap(t : T?) {
         }
     }
 }
+
+//! `S: S S; S: x; S: A y; A: x` whole against the same tables after `blk`: state 2 reduces by 2 on `x` and by 4 on `y`,
+//! state 4 shifts to 2 or reduces by 1 on `x`
+def private damage(raw : bool; blk : block<(var o : LalrTables) : void>) : TablesDiff {
+    let gb <- grammar("S: S S; S: x; S: A y; A: x")
+    let whole <- build_lalr(gb, 0)
+    var other <- build_lalr(gb, 0)
+    invoke(blk, other)
+    return <- compare_tables(whole, other, raw)
+}
+
+//! the damage `blk` is a failure that starts with `want`, before precedence and after it
+def private expect_difference(t : T?; want : string; blk : block<(var o : LalrTables) : void>) {
+    for (raw in [true, false]) {
+        let d <- damage(raw, blk)
+        t |> success(starts_with(d.failure, want), "{want}, raw {raw}: {d.failure}")
+        t |> equal(length(d.notes), 0, want)
+    }
+}
+
+[test(description = "compare_tables names the first difference of two tables, before and after precedence: the refusal and its rule, a size, the policy, a symbol, a production, then by state and symbol an action, a second action too many or missing, a cell closed to the default, a goto, a consistent state, the kernel items' order, and last the states and the conflicts")]
+def test_compare_names_the_difference(t : T?) {
+    t |> expect_difference("the refusal: build_lalr has '' about rule '', the dasLR1 core has 'no' about rule ''") $(var o) { o.err = "no"; }
+    t |> expect_difference("the refusal: build_lalr has '' about rule '', the dasLR1 core has '' about rule 'S'") $(var o) { o.err_rule = "S"; }
+    t |> expect_difference("the sizes: ") $(var o) { o.root = 1; }
+    t |> expect_difference("the sizes: ") $(var o) { o.default_reduction = DefaultReduction.accepting; }
+    t |> expect_difference("terminal 1: build_lalr has y, the dasLR1 core has z") $(var o) { o.term_names[1] = "z"; }
+    t |> expect_difference("rule 1: build_lalr has A, the dasLR1 core has B") $(var o) { o.rule_names[1] = "B"; }
+    t |> expect_difference("production 3: ") $(var o) { o.prods[3].rhs[1] = 0; }
+    t |> expect_difference("state 2 on x: build_lalr has reduce S ::= x, the dasLR1 core has reduce A ::= x") $(var o) { o.action[6] = -5; }
+    t |> expect_difference("state 2 on y: build_lalr has reduce A ::= x, the dasLR1 core has reduce A ::= x | reduce S ::= x") $(var o) { o.alt[7] <- [-3]; }
+    t |> expect_difference("state 4 on x: build_lalr has shift to 2 | reduce S ::= S S, the dasLR1 core has shift to 2") $(var o) { o.alt |> erase(12); }
+    t |> expect_difference("state 4 on y, closed to the default: build_lalr has false, the dasLR1 core has true") $(var o) { o.no_default |> insert(13); }
+    t |> expect_difference("state 4 after rule S: build_lalr has state 4, the dasLR1 core has state 5") $(var o) { o.goto_nt[12] = 5; }
+    t |> expect_difference("state 5, its one production: build_lalr has 3, the dasLR1 core has -1") $(var o) { o.consistent[5] = -1; }
+    t |> expect_difference("state 4, kernel items (production, dot): ") $(var o) { swap(o.kernels[4][0], o.kernels[4][1]); }
+    t |> expect_difference("the counts: build_lalr has 6 states, 1 conflicts, the dasLR1 core has 5 states, 1 conflicts") $(var o) { o.nstates = 5; }
+    t |> expect_difference("the counts: build_lalr has 6 states, 1 conflicts, the dasLR1 core has 6 states, 2 conflicts") $(var o) { o.conflicts = 2; }
+    t |> expect_difference("state 1 after rule S: ") $(var o) {
+        o.action[6] = -5
+        o.goto_nt[3] = 5
+    }
+}
+
+[test(description = "the order of a cell's actions and the wording of first_conflict are notes before precedence and failures after it; the default reductions, which follow that order, are compared after it alone")]
+def test_compare_raw_and_resolved(t : T?) {
+    let order = "state 4 on x: build_lalr has shift to 2 | reduce S ::= S S, the dasLR1 core has reduce S ::= S S | shift to 2"
+    let words = "the first conflict: build_lalr has 'shift/reduce conflict in state 4 on x: reduce S ::= S S', the dasLR1 core has 'other'"
+    for (raw in [true, false]) {
+        let reordered <- damage(raw) $(var o) {
+            o.action[12] = -2
+            o.alt[12] <- [3]
+        }
+        t |> equal(reordered.failure, raw ? "" : order)
+        t |> equal(join(reordered.notes, "\n"), raw ? "{order}; the same actions in another order" : "")
+        let worded <- damage(raw) $(var o) { o.first_conflict = "other"; }
+        t |> equal(worded.failure, raw ? "" : words)
+        t |> equal(join(worded.notes, "\n"), raw ? words : "")
+        let defred <- damage(raw) $(var o) { o.defred[2] = 4; }
+        t |> equal(defred.failure, raw ? "" : "state 2, default reduction: build_lalr has 2, the dasLR1 core has 4")
+        let defaulted <- damage(raw) $(var o) { o.defaulted[5] = false; }
+        t |> equal(defaulted.failure, raw ? "" : "state 5, reduces unread: build_lalr has true, the dasLR1 core has false")
+    }
+}
+
+[test(description = "compare_builders is clean on the two builders' tables and on a refusal both give, stops at a raw difference, and compares what precedence makes of them: two shifts of one cell in another order are the same raw actions and resolve apart")]
+def test_compare_builders(t : T?) {
+    let gb <- grammar("S: S S; S: x; S: A y; A: x")
+    let today <- build_lalr(gb, 0)
+    var core <- core_most(gb, 0)
+    let clean <- compare_builders(today, core, gb)
+    t |> equal("{clean.failure}{length(clean.notes)}", "0")
+    var shifts <- build_lalr(gb, 0)
+    var turned <- build_lalr(gb, 0)
+    shifts.action[12] = 4
+    shifts.alt[12] <- [3]
+    turned.alt[12] <- [4]
+    let apart <- compare_builders(shifts, turned, gb)
+    t |> equal(length(apart.notes), 1)
+    t |> equal(apart.failure, "after precedence, state 4 on x: build_lalr has shift to 2, the dasLR1 core has shift to 3")
+    core.goto_nt[0] = 5
+    t |> equal(compare_builders(today, core, gb).failure, "state 0 after rule S: build_lalr has state 1, the dasLR1 core has state 5")
+    let refused <- grammar("S: S x")
+    t |> equal(compare_builders(build_lalr(refused, 0), core_most(refused, 0), refused).failure, "")
+}

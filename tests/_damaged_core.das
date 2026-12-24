@@ -25,7 +25,7 @@ def main() {
     let head = ("options gen2\nrequire flex/flex_macro\nrequire bison/bison_macro\nenum Tok \{\n    NUM = 256\n\}\n"
         + "[flex]\ndef lx(var lx : FlexLexer) : bool \{\n    rule(\"[0-9]+\") \{\n        lx |> emit(256)\n    \}\n\}\n")
     for (name, rule in ["built", "refused"], ["rule(\"e\", \"NUM\") <| $(n : FlexToken) => 1", "rule(\"e\", \"e NUM\") <| $(e : int; n : FlexToken) => 1"]) {
-        for (args in ["", ", builder = \"dasLR1\""]) {
+        for (args in ["", ", builder = \"dasLR1\"", ", builder_check = true", ", builder = \"dasLR1\", builder_check = true"]) {
             let src = "{head}[bison(tokens = Tok, lexer = lx{args})]\ndef calc(var p : Parser) : int \{\n    {rule}\n\}\n"
             let issues = compile_issues("damaged.das", src, [(name = core, text = text)])
             print("{name}{args}: {replace(issues, "\n", " ")}\n")

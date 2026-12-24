@@ -81,7 +81,8 @@ def main() {
   seen by the lexer at that token; a reduce in a state that also shifts reads the next token
   first (`S: t X; X: n | n l r` on `t n`: `S ::= t X` runs with the end already read).
 - `[bison(builder = "dasLR1")]` builds the tables with the package's pinned copy of the dasLR1 core, `"lalr"` (the
-  default) with the package's own builder; the parser is the same. `%bison~` text does not take it.
+  default) with the package's own builder; the parser is the same. `[bison(builder_check = true)]` builds with both, fails the
+  compile at the first difference and logs what differs before precedence only in order or wording. `%bison~` text takes neither.
 - `[bison(reclassify = fn)]` re-decides the held token after an action: `def fn(var p) : int`
   returns the kind of `p.lexer.tok` as the parser's scopes now have it (a name an action declared
   or a closed scope removed), and the driver goes on with that kind. It is called after every

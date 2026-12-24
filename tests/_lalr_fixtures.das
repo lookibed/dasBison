@@ -57,15 +57,6 @@ def expect_heap_flat(t : T?; name : string; blk : block<() : void>) {
     t |> equal(heap_left(20, blk), 0ul, name)
 }
 
-//! the actions of the table cell `cell`, the kept one first
-def cell_actions(t : LalrTables; cell : int) : array<int> {
-    var acts <- [t.action[cell]]
-    t.alt |> get(cell) $(more) {
-        acts |> push_from(more)
-    }
-    return <- acts
-}
-
 //! the names of the fields `a` and `b` differ in, "" for equal tables; every field of `LalrTables` is compared
 def tables_diff(a, b : LalrTables) : string {
     let fa <- table_fields(a)

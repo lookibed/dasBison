@@ -2498,7 +2498,7 @@ def private string_arg(args : AnnotationArgumentList; name, absent : string) : s
 
 //! The annotation's arguments: the token enum, the lexer, `expected` and `expected_rr` (-1 when
 //! absent), `default_reduction` (`most` when absent), the `reclassify` and `on_error` hooks ("" when
-//! absent), whether the dasLR1 core builds the tables (`builder`).
+//! absent), whether the dasLR1 core builds the tables (`builder`) and whether both builders do (`builder_check`).
 struct private BisonArgs {
     tokens : string
     lexer : string
@@ -2515,18 +2515,22 @@ struct private BisonArgs {
     expected_rr : int
     default_reduction : DefaultReduction
     core : bool
+    builder_check : bool
     err : string
 }
 
-//! whether `builder` names the dasLR1 core, `err` when it names no builder
-def private builder_args(args : AnnotationArgumentList) : tuple<core : bool; err : string> {
+//! the `builder` and `builder_check` arguments, `err` when one has a value it does not take
+def private builder_args(args : AnnotationArgumentList) : tuple<core : bool; check : bool; err : string> {
     let builder_arg = find_arg(args, "builder")
+    let check_arg = find_arg(args, "builder_check")
     let builder = string_arg(args, "builder", "")
     var err = ""
     if (!(builder_arg is nothing) && builder != "lalr" && builder != "dasLR1") {
         err = "[bison] builder names what builds the tables: \"lalr\" or \"dasLR1\""
+    } elif (!(check_arg is nothing) && !(check_arg is tBool)) {
+        err = "[bison] builder_check = true builds the tables with both builders and compares them, a bool"
     }
-    return (core = builder == "dasLR1", err = err)
+    return (core = builder == "dasLR1", check = check_arg is tBool && check_arg as tBool, err = err)
 }
 
 //! the annotation's arguments; `err` when `tokens` or `lexer` is missing or `expected` is not an
@@ -2540,6 +2544,7 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
                        counted = string_arg(args, "counted", ""))
     let by = builder_args(args)
     ba.core = by.core
+    ba.builder_check = by.check
     ba.err = by.err
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
@@ -2703,14 +2708,45 @@ def private bison_warning(msg : string; at : LineInfo) {
     if (style_lint_armed()) {
         compiling_program() |> macro_style_warning(at, msg)
     } else {
-        to_log(LOG_WARNING, "{at.fileInfo.name}:{int(at.line)}: {msg}")
+        log_line(msg, at)
     }
 }
 
-[arch(at="../ARCHITECTURE.md#builder-option")]
+def private log_line(msg : string; at : LineInfo) {
+    to_log(LOG_WARNING, "{at.fileInfo.name}:{int(at.line)}: {msg}")
+}
+
 def private build_tables(core : bool; g : TextGrammar; policy : DefaultReduction) : LalrTables {
     return <- build_lalr_core(g.builder, g.root, policy) if (core)
     return <- build_lalr(g.builder, g.root, policy)
+}
+
+//! with `builder_check`, `built` against the other builder's tables: a difference fails the compile, a note is logged and
+//! never a style warning, which would fail it too
+[arch(at="../ARCHITECTURE.md#builder-option")]
+def private check_builders(ba : BisonArgs; g : TextGrammar; built : LalrTables; func : FunctionPtr; var errors : das_string) : bool {
+    return true if (!ba.builder_check)
+    let head = "[bison] {func.name}: builder_check"
+    if (empty(g.builder.term_names)) {
+        log_line("{head}: not checked, the grammar declares no terminal and build_lalr builds it under either name", func.at)
+        return true
+    }
+    let other <- build_tables(!ba.core, g, ba.default_reduction)
+    let diff <- ba.core ? compare_builders(other, built, g.builder) : compare_builders(built, other, g.builder)
+    for (note in diff.notes) {
+        log_line("{head}: note: {note}", func.at)
+    }
+    return empty(diff.failure) || fail_line("{head}: {diff.failure}", func.at, errors)
+}
+
+//! whether `built` passes `builder_check` and is no refusal, which is reported at the first production of its rule
+def private check_built(ba : BisonArgs; spec : BisonSpec; g : TextGrammar; built : LalrTables; func : FunctionPtr;
+                        var errors : das_string) : bool {
+    return false if (!check_builders(ba, g, built, func, errors))
+    return true if (empty(built.err))
+    let rule = g.builder.rule_index?[built.err_rule] ?? -1
+    let at_rule = find_index_if(g.builder.prods) $(pr) => pr.lhs == rule
+    return fail_rule("[bison] {built.err}", at_rule >= 0 ? spec.rules[at_rule].site : null, errors)
 }
 
 //! the conflicts precedence left to yacc's default: an error at the function when `expected` or
@@ -2954,12 +2990,7 @@ class BisonMacro : AstFunctionAnnotation {
             return fail_rule("[bison] {g.err}", site, errors)
         }
         let built <- build_tables(ba.core, g, ba.default_reduction)
-        if (!empty(built.err)) {
-            let rule = g.builder.rule_index?[built.err_rule] ?? -1
-            let at_rule = find_index_if(g.builder.prods) $(pr) => pr.lhs == rule
-            return fail_rule("[bison] {built.err}", at_rule >= 0 ? spec.rules[at_rule].site : null,
-                             errors)
-        }
+        return false if (!check_built(ba, spec, g, built, func, errors))
         let res <- resolve_precedence(built, g.builder)
         return false if (!check_conflicts(spec.func_name, res.report, ba.expected, ba.expected_rr, func.at, errors))
         let vals <- plan_values(spec, g)

@@ -676,21 +676,27 @@ def describe_conflict(t : LalrTables; cell, want : int) : string {
     return "{kind} conflict in state {cell / t.nterms} on {on}: {describe_action(t, want)}"
 }
 
+//! The actions of the table cell `cell`, the kept one first.
+def cell_actions(t : LalrTables; cell : int) : array<int> {
+    var acts <- [t.action[cell]]
+    t.alt |> get(cell) $(more) {
+        acts |> push_from(more)
+    }
+    return <- acts
+}
+
+//! A cell's actions in words, the kept one first: `shift to 4 | reduce A ::= x`.
+def describe_cell(t : LalrTables; cell : int) : string {
+    var inscope acts <- cell_actions(t, cell)
+    var inscope words <- [for (a in acts); describe_action(t, a)]
+    return join(words, " | ")
+}
+
 //! Every conflicting cell in words, one line each: the state, the terminal, then every action.
 def describe_conflicts(t : LalrTables) : array<string> {
     var inscope cells <- [for (c in keys(t.alt)); c]
     sort(cells)
-    var out <- [for (cell in cells); build_string() $(var w) {
-            w |> write("state {cell / t.nterms} on {t.term_names[cell % t.nterms]}: ")
-            w |> write(describe_action(t, t.action[cell]))
-            t.alt |> get(cell) $(extra) {
-                for (a in extra) {
-                    w |> write(" | ")
-                    w |> write(describe_action(t, a))
-                }
-            }
-        }]
-    return <- out
+    return <- [for (c in cells); "state {c / t.nterms} on {t.term_names[c % t.nterms]}: {describe_cell(t, c)}"]
 }
 
 //! What `lr_parse` found: acceptance, or where it stopped and what it would have taken there.

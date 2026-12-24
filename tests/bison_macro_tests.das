@@ -1653,16 +1653,24 @@ def test_default_reduction_arg(t : T?) {
     }
 }
 
-[test(description = "builder takes lalr and dasLR1: any other value fails the compile naming what is taken, unless another argument is wrong too; each value compiles")]
+[test(description = "builder takes lalr and dasLR1 and builder_check a bool: any other value fails the compile naming what is taken, unless another argument is wrong too; each value compiles, both builders agreeing under every default_reduction")]
 def test_builder_args(t : T?) {
     let tok = "enum Tok \{\n    NUM = 256\n\}\n"
     let names = "[bison] builder names what builds the tables: \"lalr\" or \"dasLR1\""
-    for (args, why in ["builder = \"dasLR\"", "builder = \"\"", "builder = 1", "builder", "builder = \"x\", expected = -1"],
-                      [names, names, names, names, "[bison] expected = N takes"]) {
+    let flag = "[bison] builder_check = true builds the tables with both builders and compares them, a bool"
+    for (args, why in ["builder = \"dasLR\"", "builder = \"\"", "builder = 1", "builder", "builder_check = 1", "builder_check = \"true\"", "builder = \"x\", expected = -1"],
+                      [names, names, names, names, flag, flag, "[bison] expected = N takes"]) {
         t |> has_issue(compile_issues("by_bad.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})")), why)
     }
-    for (args in ["builder = \"lalr\"", "builder = \"dasLR1\""]) {
-        t |> equal(compile_issues("by_good.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})")), "", args)
+    for (args in ["builder = \"lalr\"", "builder = \"dasLR1\"", "builder_check = false", "builder_check = true", "builder = \"dasLR1\", builder_check = true",
+                  "default_reduction = \"most\", builder_check = true", "default_reduction = \"consistent\", builder_check = true",
+                  "default_reduction = \"accepting\", builder_check = true"]) {
+        var issues = ""
+        let hits = logged_hits("builder_check") $ {
+            issues = compile_issues("by_good.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})"))
+        }
+        t |> equal(issues, "", args)
+        t |> equal(hits, 0, args)
     }
 }
 
@@ -1822,8 +1830,43 @@ def test_conflict_warning_reduce_reduce_only(t : T?) {
     t |> equal(hits, 1)
 }
 
-[test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not", timeout = 300)]
-def test_builder_core_builds(t : T?) {
+[test(description = "builder_check logs a cell whose reduces the two builders order differently and a first_conflict they word differently, by state and symbol, under either builder: the compile stays clean, in a module that requires daslib/style_lint too; without it nothing is logged")]
+def test_builder_check_notes(t : T?) {
+    let body = ("    rule(\"A\", \"B\") <| $(b : int) => b\n    rule(\"S\", \"B\") <| $(b : int) => b\n"
+        + "    rule(\"B\", \"A\")\n    rule(\"B\", \"NUM\") <| $(n : FlexToken) => 1\n    root(\"S\")\n")
+    let at = "notes.das:14: [bison] calc: builder_check: note: "
+    let cell = "{at}state 2 on <end>: build_lalr has reduce S ::= B | reduce A ::= B, the dasLR1 core has reduce A ::= B | reduce S ::= B; the same actions in another order"
+    let first = "{at}the first conflict: build_lalr has 'reduce/reduce conflict in state 2 on <end>: reduce A ::= B', the dasLR1 core has 'reduce/reduce conflict in state 2 on <end>: reduce S ::= B'"
+    let checked = ", builder_check = true"
+    for (args, needle, want in [checked, checked, "{checked}, builder = \"dasLR1\"", "{checked}, builder = \"dasLR1\"", "", ", builder = \"dasLR1\""],
+                               [cell, first, cell, first, "note: ", "note: "], [1, 1, 1, 1, 0, 0]) {
+        for (head in ["", "require daslib/style_lint "]) {
+            let src = replace(grammar_module(body), "lexer = lx)", "lexer = lx, expected_rr = 1{args})")
+            var issues = ""
+            let hits = logged_hits(needle) $ {
+                issues = compile_issues("notes.das", replace(src, "require flex/flex_macro", "{head}; require flex/flex_macro"))
+            }
+            t |> equal(issues, "", "{head}{args}")
+            t |> equal(hits, want, "{head}{args}: {needle}")
+        }
+    }
+}
+
+[test(description = "builder_check over a grammar that names no token logs that it was not checked, under either builder, and the compile fails as without it")]
+def test_builder_check_without_terminals(t : T?) {
+    for (args, want in [", builder_check = true", ", builder = \"dasLR1\", builder_check = true", ""], [1, 1, 0]) {
+        let src = replace(grammar_module("    rule(\"e\", \"\") <| $() => 1\n"), "lexer = lx)", "lexer = lx{args})")
+        var issues = ""
+        let hits = logged_hits("[bison] calc: builder_check: not checked, the grammar declares no terminal") $ {
+            issues = compile_issues("none.das", src)
+        }
+        t |> has_issue(issues, "the grammar names no token")
+        t |> equal(hits, want, args)
+    }
+}
+
+[test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not, and builder_check fails the compile at the [bison] function under either, with the first differing state and symbol or both refusals", timeout = 300)]
+def test_builder_check_fails(t : T?) {
     let raw <- get_command_line_arguments()
     var inscope args <- [get_host_binary(), "-no-module-cache", "-dasroot", get_das_root()]
     for (i in range(length(raw) - 1)) {
@@ -1839,9 +1882,12 @@ def test_builder_core_builds(t : T?) {
     let rc = run_and_capture(args, test_temp_dir(), env, output, 200.0)
     t |> equal(rc, 0, output)
     let text = "rule 'e' derives no terminal string"
+    let state = "damaged.das:14:4|[bison] calc: builder_check: state 0 after rule <start>: build_lalr has state -1, the dasLR1 core has state -2"
+    let refusal = "damaged.das:14:4|[bison] calc: builder_check: the refusal: build_lalr has '{text}' about rule 'e', the dasLR1 core has '{text} (damaged)' about rule 'e'"
     let by_core = ", builder = \"dasLR1\""
-    for (line, want in ["built", "built{by_core}", "refused", "refused{by_core}"],
-                       ["", "", "damaged.das:15:4|[bison] {text} damaged.das", "damaged.das:15:4|[bison] {text} (damaged)"]) {
+    let check = ", builder_check = true"
+    for (line, want in ["built", "built{by_core}", "built{check}", "built{by_core}{check}", "refused", "refused{by_core}", "refused{check}", "refused{by_core}{check}"],
+                       ["", "", state, state, "damaged.das:15:4|[bison] {text} damaged.das", "damaged.das:15:4|[bison] {text} (damaged)", refusal, refusal]) {
         var inscope found <- [for (l in split(output, "\n")); slice(l, length(line) + 2); where starts_with(l, "{line}: ")]
         t |> equal(length(found), 1, output)
         continue if (empty(found))
