@@ -1,14 +1,14 @@
 {
   "repository": "the fork lookibed/daScript",
-  "commit": "51c94a82cd0ef60d5fd1fc748a4aa984ac9aa68d",
+  "commit": "0273e7f7b5ec2eab76fdbe6ed3a1116e893bbc3d",
   "files": {
     "LICENSE": {
       "source": "LICENSE",
       "blob": "314e897df993e0f485ce55d6d7d862d8e3e49575"
     },
-    "lr1.das": {
+    "lr1_core.das": {
       "source": "modules/dasLR1/lr1/lr1.das",
-      "blob": "7685049df69dfdeb309a050762a372b08e5b4bfa"
+      "blob": "d562ae9d726b61ce4b44258dc5738ec7f82ddd47"
     }
   },
   "conditions": [

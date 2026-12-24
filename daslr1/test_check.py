@@ -23,12 +23,12 @@ class Snapshot(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = os.path.join(tmp.name, "daslr1")
-        self.core = os.path.join(self.root, "_pinned", "lr1.das")
+        self.core = os.path.join(self.root, "_pinned", "lr1_core.das")
         self.repo = os.path.join(tmp.name, "repo")
         shutil.copytree(HERE, self.root, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
         with open(os.path.join(self.root, "pin.json"), encoding="utf-8") as f:
             self.pin = json.load(f)
-        self.entry = self.pin["files"]["lr1.das"]
+        self.entry = self.pin["files"]["lr1_core.das"]
 
     def write_pin(self):
         with open(os.path.join(self.root, "pin.json"), "w", encoding="utf-8") as f:
@@ -52,16 +52,16 @@ class Snapshot(unittest.TestCase):
 
     def test_changed_bytes(self):
         self.append(b"\n")
-        self.red("_pinned/lr1.das: blob ")
+        self.red("_pinned/lr1_core.das: blob ")
 
     def test_missing_file(self):
         os.unlink(self.core)
-        self.red("_pinned/lr1.das: in the record, not in the snapshot")
+        self.red("_pinned/lr1_core.das: in the record, not in the snapshot")
 
     def test_extra_file(self):
         os.mkdir(os.path.join(self.root, "_pinned", "sub"))
         shutil.copy(self.core, os.path.join(self.root, "_pinned", "sub"))
-        self.red("_pinned/sub/lr1.das: in the snapshot, not in the record")
+        self.red("_pinned/sub/lr1_core.das: in the snapshot, not in the record")
 
     @unittest.skipIf(os.name == "nt", "a link needs a privilege there")
     def test_links(self):
@@ -71,13 +71,13 @@ class Snapshot(unittest.TestCase):
         os.unlink(up)
         os.rename(self.core, os.path.join(self.root, "elsewhere"))
         os.symlink("../elsewhere", self.core)
-        self.red("_pinned/lr1.das: not a regular file")
+        self.red("_pinned/lr1_core.das: not a regular file")
 
     def test_broken_records(self):
         commit = self.pin["commit"]
         for changed, finding in [({"commit": commit[:12]}, "pin.json: commit "), ({"commit": commit + "\n"}, "pin.json: commit "),
                                  ({"commit": 1}, "pin.json: commit "), ({"files": {}}, "pin.json: names no file"),
-                                 ({"files": {"lr1.das": "x"}}, "pin.json: not a pin record")]:
+                                 ({"files": {"lr1_core.das": "x"}}, "pin.json: not a pin record")]:
             with self.subTest(changed=changed):
                 kept = dict(self.pin)
                 self.pin.update(changed)

@@ -2,7 +2,7 @@ options gen2
 options indenting = 4
 options strict_smart_pointers = true
 
-module lr1 shared public
+module lr1_core shared public
 
 require daslib/strings_boost
 require math
