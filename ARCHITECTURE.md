@@ -14,12 +14,13 @@ also requires the pinned dasLR1 core, a file of this package (`#core-snapshot`).
 - `bison/lalr.das` - the core: `LalrBuilder` (`term_id`, `declare_terms`, `rule_id`,
   `add_production`, `term_sym`, `rule_sym`; `intern`, the name table under `term_id`, `rule_id`
   and the byte adapter's rules), `build_lalr` and its result `LalrTables`, the conflict report
-  (`describe_conflicts`, `describe_conflict`, `describe_prod`, `describe_action`), the default reductions
+  (`describe_conflicts`, `describe_conflict`, `describe_cell`, `cell_actions`, `describe_prod`, `describe_action`), the default reductions
   (`DefaultReduction`, `set_default_reductions`, `lr_action`), the driver (`lr_parse`, `LrParse`),
   and `lr_expected`, the expected-set walk over flat tables that `lr_parse` and a `[bison]`
   parser both call. Knows nothing of bytes or text. `LalrBuilder.prec_terms` and `prec_prods`
   hold the precedence declarations; only `bison/prec.das` writes or reads them.
-- `bison/core_tables.das` - `build_lalr_core`, `build_lalr`'s contract over the pinned dasLR1 core (`#core-adapter`).
+- `bison/core_tables.das` - `build_lalr_core`, `build_lalr`'s contract over the pinned dasLR1 core (`#core-adapter`), and `compare_builders`,
+  the difference of the two builders' tables in words (`#builder-option`).
 - `bison/prec.das` - the precedence layer: the declarations (`prec_left`, `prec_right`,
   `prec_nonassoc`, `prec_of_production`), `resolve_precedence` and its `PrecResult` /
   `PrecReport` / `PrecCell`, and `format_report`. Reads the core's tables, never builds them.
@@ -128,9 +129,12 @@ heap of every build it does; the adapter keeps none of its own. The byte layer b
 
 ## The builder option {#builder-option}
 
-`[bison(builder = "dasLR1")]` builds with `build_lalr_core`, `"lalr"` or no `builder` with `build_lalr`.
-Every later step, the refusal, precedence and the conflict counts included, is the same for both. `%bison~` text has no
-spelling for the option.
+`[bison(builder = "dasLR1")]` builds with `build_lalr_core`, `"lalr"` or no `builder` with `build_lalr`. `builder_check = true`
+builds with both and compares them before the refusal and the conflict counts are looked at: the raw tables, a cell as a set of
+actions, then the resolved tables exactly. The first difference, by state and symbol, fails the compile; the tables used
+are `builder`'s. What each builder chooses for itself in raw tables, the order in a cell and `first_conflict`, is a log line and
+not a style warning, which fails a compile. Raw `defred` and `defaulted` follow that order and are compared resolved.
+A grammar without a terminal is logged as not checked. `%bison~` text has no spelling for either option.
 
 ## Item keys {#item-key}
 

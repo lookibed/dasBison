@@ -5,6 +5,7 @@ options strict_smart_pointers = true
 module core_tables shared public
 
 require bison/lalr
+require bison/prec
 require math
 require ../daslr1/_pinned/lr1_core.das
 
@@ -103,4 +104,111 @@ def build_lalr_core(gb : LalrBuilder; root : int; policy : DefaultReduction) : L
     set_default_reductions(t, policy)
     t.kernels <- [for (s in range(t.nstates)); lr_state_items(g, s)]
     return <- t
+}
+
+//! What the two builders' tables of one grammar differ in: `failure` is the first difference in words, "" for none, and
+//! `notes` are the differences in what each builder chooses for itself.
+struct TablesDiff {
+    failure : string
+    notes : array<string>
+}
+
+def private differ(what, today, core : string) : string => "{what}: build_lalr has {today}, the dasLR1 core has {core}"
+
+//! what the cells are counted by: the refusal, the sizes, then every symbol and production
+def private head_rows(t : LalrTables) : array<tuple<what : string; text : string>> {
+    var rows : array<tuple<what : string; text : string>>
+    rows |> push((what = "the refusal", text = "'{t.err}' about rule '{t.err_rule}'"))
+    let sizes = "{t.nterms} terminals, the end {t.eof}, {t.nrules} rules, {length(t.prods)} productions, root {t.root}"
+    rows |> push((what = "the sizes", text = "{sizes}, default_reduction {t.default_reduction}"))
+    for (n, i in t.term_names, count()) {
+        rows |> push((what = "terminal {i}", text = n))
+    }
+    for (n, i in t.rule_names, count()) {
+        rows |> push((what = "rule {i}", text = n))
+    }
+    for (p, i in t.prods, count()) {
+        rows |> push((what = "production {i}", text = "{p.lhs} ::= {p.rhs}"))
+    }
+    return <- rows
+}
+
+//! the first cell of state `s` whose actions differ, "" for none; before precedence, in `raw` tables, a cell whose actions
+//! are the same in another order goes to `notes`
+def private cell_difference(a, b : LalrTables; s : int; raw : bool; var notes : array<string>) : string {
+    for (term in range(a.nterms)) {
+        let cell = s * a.nterms + term
+        let what = "state {s} on {a.term_names[term]}"
+        if (key_exists(a.no_default, cell) != key_exists(b.no_default, cell)) {
+            return differ("{what}, closed to the default", "{key_exists(a.no_default, cell)}", "{key_exists(b.no_default, cell)}")
+        }
+        var inscope x <- cell_actions(a, cell)
+        var inscope y <- cell_actions(b, cell)
+        continue if ("{x}" == "{y}")
+        let words = differ(what, describe_cell(a, cell), describe_cell(b, cell))
+        sort(x)
+        sort(y)
+        return words if (!raw || "{x}" != "{y}")
+        notes |> push("{words}; the same actions in another order")
+    }
+    return ""
+}
+
+//! the first difference of state `s` outside its cells, "" for none; the defaults follow the order of a cell's actions, so
+//! they are compared after precedence
+def private row_difference(a, b : LalrTables; s : int; raw : bool) : string {
+    for (rule in range(a.nrules)) {
+        let x = a.goto_nt[s * a.nrules + rule]
+        let y = b.goto_nt[s * a.nrules + rule]
+        return differ("state {s} after rule {a.rule_names[rule]}", "state {x}", "state {y}") if (x != y)
+    }
+    let what = "state {s}, "
+    return differ("{what}its one production", "{a.consistent[s]}", "{b.consistent[s]}") if (a.consistent[s] != b.consistent[s])
+    let x = "{a.kernels[s]}"
+    let y = "{b.kernels[s]}"
+    return differ("{what}kernel items (production, dot)", x, y) if (x != y)
+    return "" if (raw)
+    return differ("{what}default reduction", "{a.defred[s]}", "{b.defred[s]}") if (a.defred[s] != b.defred[s])
+    let same = a.defaulted[s] == b.defaulted[s]
+    return same ? "" : differ("{what}reduces unread", "{a.defaulted[s]}", "{b.defaulted[s]}")
+}
+
+//! `build_lalr`'s tables `a` against the core's `b`, state by state. In `raw` tables, those before precedence, the order of
+//! a cell's actions and the wording of `first_conflict` are each builder's own and go to `notes`.
+def compare_tables(a, b : LalrTables; raw : bool) : TablesDiff {
+    var d : TablesDiff
+    for (x, y in head_rows(a), head_rows(b)) {
+        return <- TablesDiff(failure = differ(x.what, x.text, y.text)) if (x.text != y.text)
+    }
+    for (s in range(min(a.nstates, b.nstates))) {
+        d.failure = cell_difference(a, b, s, raw, d.notes)
+        return <- d if (!empty(d.failure))
+        d.failure = row_difference(a, b, s, raw)
+        return <- d if (!empty(d.failure))
+    }
+    let x = "{a.nstates} states, {a.conflicts} conflicts"
+    let y = "{b.nstates} states, {b.conflicts} conflicts"
+    if (x != y) {
+        d.failure = differ("the counts", x, y)
+    } elif (a.first_conflict != b.first_conflict) {
+        let words = differ("the first conflict", "'{a.first_conflict}'", "'{b.first_conflict}'")
+        if (raw) {
+            d.notes |> push(words)
+        } else {
+            d.failure = words
+        }
+    }
+    return <- d
+}
+
+//! The two builders' raw tables of `gb`, then what precedence resolves them to.
+[arch(at="../ARCHITECTURE.md#builder-option")]
+def compare_builders(today, core : LalrTables; gb : LalrBuilder) : TablesDiff {
+    var d <- compare_tables(today, core, true)
+    return <- d if (!empty(d.failure) || !empty(today.err))
+    let a <- resolve_precedence(today, gb)
+    let b <- resolve_precedence(core, gb)
+    let resolved <- compare_tables(a.tables, b.tables, false)
+    d.failure = empty(resolved.failure) ? "" : "after precedence, {resolved.failure}"
+    return <- d
 }
