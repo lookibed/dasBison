@@ -686,7 +686,11 @@ def cell_actions(t : LalrTables; cell : int) : array<int> {
 }
 
 //! A cell's actions in words, the kept one first: `shift to 4 | reduce A ::= x`.
-def describe_cell(t : LalrTables; cell : int) : string => join([for (a in cell_actions(t, cell)); describe_action(t, a)], " | ")
+def describe_cell(t : LalrTables; cell : int) : string {
+    var inscope acts <- cell_actions(t, cell)
+    var inscope words <- [for (a in acts); describe_action(t, a)]
+    return join(words, " | ")
+}
 
 //! Every conflicting cell in words, one line each: the state, the terminal, then every action.
 def describe_conflicts(t : LalrTables) : array<string> {
