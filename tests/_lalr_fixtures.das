@@ -5,7 +5,9 @@ module _lalr_fixtures shared public
 
 require bison/lalr
 require dastest/testing_boost
+require daslib/apply
 require daslib/strings_boost
+require daslib/json_boost
 
 //! `lhs ::= words` into `gb`: a word starting with an upper-case letter is a rule, any other a
 //! terminal; the production's index in the builder
@@ -53,4 +55,34 @@ def expect_heap_flat(t : T?; name : string; blk : block<() : void>) {
     heap_left(3, blk)
     t |> equal(heap_left(10, blk), 0ul, name)
     t |> equal(heap_left(20, blk), 0ul, name)
+}
+
+//! the actions of the table cell `cell`, the kept one first
+def cell_actions(t : LalrTables; cell : int) : array<int> {
+    var acts <- [t.action[cell]]
+    t.alt |> get(cell) $(more) {
+        acts |> push_from(more)
+    }
+    return <- acts
+}
+
+//! the names of the fields `a` and `b` differ in, "" for equal tables; every field of `LalrTables` is compared
+def tables_diff(a, b : LalrTables) : string {
+    let fa <- table_fields(a)
+    let fb <- table_fields(b)
+    return join([for (x, y in fa, fb); x.name; where x.text != y.text], " ")
+}
+
+def private table_fields(t : LalrTables) : array<tuple<name : string; text : string>> {
+    var fields : array<tuple<name : string; text : string>>
+    apply(t) $(name : string; field) {
+        static_if (typeinfo is_table(field)) {
+            var cells <- [for (c in keys(field)); c]
+            sort(cells)
+            fields |> push((name = name, text = join([for (c in cells); "{c}: {cell_actions(t, c)}"], "; ")))
+        } else {
+            fields |> push((name = name, text = sprint_json(field, false)))
+        }
+    }
+    return <- fields
 }

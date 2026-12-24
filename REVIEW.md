@@ -7,6 +7,7 @@ docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTUR
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
 `math`), or - in `bison/bison_parser.das` and `bison/bison_macro.das` only - dasFlex's `flex/flex`,
+or - in `bison/core_tables.das` only - the pinned core `daslr1/_pinned/lr1_core.das`,
 is a defect** - the package is installed by `daspkg` into projects that load nothing else under
 `modules/` but its one declared dependency, dasFlex.
 

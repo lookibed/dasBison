@@ -3,11 +3,13 @@ options indenting = 4
 
 require dastest/testing_boost public
 require bison/bytes
+require bison/core_tables
 require bison/prec
 require daslib/strings_boost
 require daslib/fio
 require daslib/module_path
 require _grammar_c11
+require _lalr_fixtures
 
 // the C11 grammar with one terminal id per token and no byte layer: every byte set it uses is one
 // byte, named by its token
@@ -72,6 +74,7 @@ def test_c11_int(t : T?) {
     t |> equal(tb.nterms, length(lb.term_names) + 1)
     t |> equal(tb.nstates, 479)
     t |> equal(tb.conflicts, 2)
+    t |> equal(tables_diff(build_lalr_core(lb, root, DefaultReduction.most), tb), "", "over the pinned core")
     let lines <- describe_conflicts(tb)
     t |> success(has_line(lines, "on '(': shift", "reduce type_qualifier ::= ATOMIC"), "_Atomic (")
     let if_reduce = "reduce selection_statement ::= IF '(' expression ')' statement"
