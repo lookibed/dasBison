@@ -12,6 +12,7 @@ require math
 require daslib/strings_boost
 
 require bison/lalr
+require bison/core_tables
 require bison/prec
 require bison/grammar_text
 require bison/bison_parser public
@@ -2497,7 +2498,7 @@ def private string_arg(args : AnnotationArgumentList; name, absent : string) : s
 
 //! The annotation's arguments: the token enum, the lexer, `expected` and `expected_rr` (-1 when
 //! absent), `default_reduction` (`most` when absent), the `reclassify` and `on_error` hooks ("" when
-//! absent).
+//! absent), whether the dasLR1 core builds the tables (`builder`).
 struct private BisonArgs {
     tokens : string
     lexer : string
@@ -2513,7 +2514,19 @@ struct private BisonArgs {
     expected : int
     expected_rr : int
     default_reduction : DefaultReduction
+    core : bool
     err : string
+}
+
+//! whether `builder` names the dasLR1 core, `err` when it names no builder
+def private builder_args(args : AnnotationArgumentList) : tuple<core : bool; err : string> {
+    let builder_arg = find_arg(args, "builder")
+    let builder = string_arg(args, "builder", "")
+    var err = ""
+    if (!(builder_arg is nothing) && builder != "lalr" && builder != "dasLR1") {
+        err = "[bison] builder names what builds the tables: \"lalr\" or \"dasLR1\""
+    }
+    return (core = builder == "dasLR1", err = err)
 }
 
 //! the annotation's arguments; `err` when `tokens` or `lexer` is missing or `expected` is not an
@@ -2525,6 +2538,9 @@ def private bison_args(args : AnnotationArgumentList) : BisonArgs {
                        on_error = string_arg(args, "on_error", ""),
                        state_items = string_arg(args, "state_items", ""),
                        counted = string_arg(args, "counted", ""))
+    let by = builder_args(args)
+    ba.core = by.core
+    ba.err = by.err
     let expected_arg = find_arg(args, "expected")
     ba.expected = expected_arg is tInt ? expected_arg as tInt : -1
     let rr_arg = find_arg(args, "expected_rr")
@@ -2689,6 +2705,12 @@ def private bison_warning(msg : string; at : LineInfo) {
     } else {
         to_log(LOG_WARNING, "{at.fileInfo.name}:{int(at.line)}: {msg}")
     }
+}
+
+[arch(at="../ARCHITECTURE.md#builder-option")]
+def private build_tables(core : bool; g : TextGrammar; policy : DefaultReduction) : LalrTables {
+    return <- build_lalr_core(g.builder, g.root, policy) if (core)
+    return <- build_lalr(g.builder, g.root, policy)
 }
 
 //! the conflicts precedence left to yacc's default: an error at the function when `expected` or
@@ -2931,7 +2953,7 @@ class BisonMacro : AstFunctionAnnotation {
             let site = g.err_rule >= 0 ? spec.rules[g.err_rule].site : prec_site
             return fail_rule("[bison] {g.err}", site, errors)
         }
-        let built <- build_lalr(g.builder, g.root, ba.default_reduction)
+        let built <- build_tables(ba.core, g, ba.default_reduction)
         if (!empty(built.err)) {
             let rule = g.builder.rule_index?[built.err_rule] ?? -1
             let at_rule = find_index_if(g.builder.prods) $(pr) => pr.lhs == rule

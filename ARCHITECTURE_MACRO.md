@@ -105,7 +105,7 @@ conjunction (equal checks once): the code grows with the checks once, not per re
 
 ## Compile-time tables {#compile-time-tables}
 
-The annotation's `apply` builds the tables through `build_lalr` and `resolve_precedence` and stores
+The annotation's `apply` builds the tables through its `builder` (`ARCHITECTURE.md#builder-option`) and `resolve_precedence` and stores
 the resolved copy as private globals of the user's module - `action`, `goto`, the kind map, the
 terminal names, the left-hand side and length of every production (`prod_columns`, the columns
 `lr_parse` hands `lr_expected` too), `defred` and `no_read`, and `no_default`, the array of its
