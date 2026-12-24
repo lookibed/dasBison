@@ -16,6 +16,9 @@ require daslib/ast_boost
 require daslib/templates_boost
 require daslib/strings_boost
 require daslib/enum_trait
+require daslib/clargs
+require daslib/fio
+require daslib/module_path
 require math
 require _compile_issues
 require _bison_run
@@ -1650,6 +1653,19 @@ def test_default_reduction_arg(t : T?) {
     }
 }
 
+[test(description = "builder takes lalr and dasLR1: any other value fails the compile naming what is taken, unless another argument is wrong too; each value compiles")]
+def test_builder_args(t : T?) {
+    let tok = "enum Tok \{\n    NUM = 256\n\}\n"
+    let names = "[bison] builder names what builds the tables: \"lalr\" or \"dasLR1\""
+    for (args, why in ["builder = \"dasLR\"", "builder = \"\"", "builder = 1", "builder", "builder = \"x\", expected = -1"],
+                      [names, names, names, names, "[bison] expected = N takes"]) {
+        t |> has_issue(compile_issues("by_bad.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})")), why)
+    }
+    for (args in ["builder = \"lalr\"", "builder = \"dasLR1\""]) {
+        t |> equal(compile_issues("by_good.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})")), "", args)
+    }
+}
+
 //! a module with the dangling else, `[bison(tokens = Tok, lexer = lx{args})]` on line 19 and its
 //! function on line 20, after `line4` on line 4
 def private dangling_module(line4, args : string) : string {
@@ -1804,6 +1820,36 @@ def test_conflict_warning_reduce_reduce_only(t : T?) {
     }
     t |> equal(issues, "")
     t |> equal(hits, 1)
+}
+
+[test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not", timeout = 300)]
+def test_builder_core_builds(t : T?) {
+    let raw <- get_command_line_arguments()
+    var inscope args <- [get_host_binary(), "-no-module-cache", "-dasroot", get_das_root()]
+    for (i in range(length(raw) - 1)) {
+        break if (raw[i] == "--")
+        if (raw[i] == "-load_module") {
+            args |> push(raw[i])
+            args |> push(raw[i + 1])
+        }
+    }
+    args |> push(path_join(get_this_module_dir(), "_damaged_core.das"))
+    let env : array<string>
+    var output : string
+    let rc = run_and_capture(args, test_temp_dir(), env, output, 200.0)
+    t |> equal(rc, 0, output)
+    let text = "rule 'e' derives no terminal string"
+    let by_core = ", builder = \"dasLR1\""
+    for (line, want in ["built", "built{by_core}", "refused", "refused{by_core}"],
+                       ["", "", "damaged.das:15:4|[bison] {text} damaged.das", "damaged.das:15:4|[bison] {text} (damaged)"]) {
+        var inscope found <- [for (l in split(output, "\n")); slice(l, length(line) + 2); where starts_with(l, "{line}: ")]
+        t |> equal(length(found), 1, output)
+        continue if (empty(found))
+        t |> equal(empty(found[0]), empty(want), "{line}: {found[0]}")
+        for (part in split(want, "|")) {
+            t |> has_issue(found[0], part) if (!empty(want))
+        }
+    }
 }
 
 [test(description = "expected_rr alone, matching the grammar's reduce/reduce count, leaves its shift/reduce conflicts a warning: the dangling else with expected_rr = 0 compiles clean and logs the shift/reduce line")]

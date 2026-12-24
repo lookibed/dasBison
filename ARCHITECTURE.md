@@ -6,8 +6,8 @@ of them, a deterministic driver, and the `[bison]` macro, which builds the table
 and generates a typed parser over a dasFlex lexer or any lexer with its field names, and the `%bison~` reader, its yacc-like text form.
 The core (`lalr`, `prec`, `bytes`,
 `grammar_text`) depends on `daslib/` alone; `bison_parser` and `bison_macro` also depend on
-dasFlex's runtime module `flex/flex`, the only package dasBison requires. `core_tables` also requires the pinned
-dasLR1 core, a file of this package (`#core-snapshot`).
+dasFlex's runtime module `flex/flex`, the only package dasBison requires. `core_tables`, which `bison_macro` requires,
+also requires the pinned dasLR1 core, a file of this package (`#core-snapshot`).
 
 ## File charters
 
@@ -124,7 +124,13 @@ order its walk meets the reduces and the conflicts in, so on a grammar with conf
 and `first_conflict` of the two can differ. After `resolve_precedence`, which sorts the reduces, no field differs.
 
 A builder that declares no terminal is `build_lalr`'s: the core takes such a grammar for one over bytes. The core keeps some
-heap of every build it does; the adapter keeps none of its own. `[bison]` and the byte layer build with `build_lalr`.
+heap of every build it does; the adapter keeps none of its own. The byte layer builds with `build_lalr`, `[bison]` with the builder it is asked for.
+
+## The builder option {#builder-option}
+
+`[bison(builder = "dasLR1")]` builds with `build_lalr_core`, `"lalr"` or no `builder` with `build_lalr`.
+Every later step, the refusal, precedence and the conflict counts included, is the same for both. `%bison~` text has no
+spelling for the option.
 
 ## Item keys {#item-key}
 

@@ -470,6 +470,8 @@ def private reader_errors() : array<ReaderError> {
                     line = 0),
         ReaderError(text = " e : int, tokens = T, lexer = lx, other = 1\n%rules\ne : N ;\n",
                     err = "{usage}, not `other = 1`", line = 0),
+        ReaderError(text = " e : int, tokens = T, lexer = lx, builder = \"dasLR1\"\n%rules\ne : N ;\n",
+                    err = "{usage}, not `builder = \"dasLR1\"`", line = 0),
         ReaderError(text = " e : int, tokens = T\n%rules\ne : N ;\n", err = usage, line = 0),
         ReaderError(text = " e : int, tokens = T, lexer = lx\n%type int e\n%rules\ne : N ;\n",
                     err = "%type is `%type <Type> name ...`", line = 1),
