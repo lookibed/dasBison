@@ -205,7 +205,7 @@ def compare_tables(a, b : LalrTables; raw : bool) : TablesDiff {
 [arch(at="../ARCHITECTURE.md#builder-option")]
 def compare_builders(today, core : LalrTables; gb : LalrBuilder) : TablesDiff {
     var d <- compare_tables(today, core, true)
-    return <- d if (!empty(d.failure) || !empty(today.err))
+    return <- d if (!empty(d.failure))
     let a <- resolve_precedence(today, gb)
     let b <- resolve_precedence(core, gb)
     let resolved <- compare_tables(a.tables, b.tables, false)

@@ -272,7 +272,7 @@ def test_compare_raw_and_resolved(t : T?) {
     }
 }
 
-[test(description = "compare_builders is clean on the two builders' tables, stops at a raw difference and at a refusal both give, and compares what precedence makes of them: two shifts of one cell in another order are the same raw actions and resolve apart")]
+[test(description = "compare_builders is clean on the two builders' tables and on a refusal both give, stops at a raw difference, and compares what precedence makes of them: two shifts of one cell in another order are the same raw actions and resolve apart")]
 def test_compare_builders(t : T?) {
     let gb <- grammar("S: S S; S: x; S: A y; A: x")
     let today <- build_lalr(gb, 0)

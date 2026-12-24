@@ -1653,7 +1653,7 @@ def test_default_reduction_arg(t : T?) {
     }
 }
 
-[test(description = "builder takes lalr and dasLR1 and builder_check a bool: any other value fails the compile naming what is taken, unless another argument is wrong too; each value compiles, both builders agreeing")]
+[test(description = "builder takes lalr and dasLR1 and builder_check a bool: any other value fails the compile naming what is taken, unless another argument is wrong too; each value compiles, both builders agreeing under every default_reduction")]
 def test_builder_args(t : T?) {
     let tok = "enum Tok \{\n    NUM = 256\n\}\n"
     let names = "[bison] builder names what builds the tables: \"lalr\" or \"dasLR1\""
@@ -1662,7 +1662,9 @@ def test_builder_args(t : T?) {
                       [names, names, names, names, flag, flag, "[bison] expected = N takes"]) {
         t |> has_issue(compile_issues("by_bad.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})")), why)
     }
-    for (args in ["builder = \"lalr\"", "builder = \"dasLR1\"", "builder_check = false", "builder_check = true", "builder = \"dasLR1\", builder_check = true"]) {
+    for (args in ["builder = \"lalr\"", "builder = \"dasLR1\"", "builder_check = false", "builder_check = true", "builder = \"dasLR1\", builder_check = true",
+                  "default_reduction = \"most\", builder_check = true", "default_reduction = \"consistent\", builder_check = true",
+                  "default_reduction = \"accepting\", builder_check = true"]) {
         var issues = ""
         let hits = logged_hits("builder_check") $ {
             issues = compile_issues("by_good.das", replace(tok_module(tok), "lexer = lx)", "lexer = lx, {args})"))
