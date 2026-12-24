@@ -5,7 +5,6 @@ options strict_smart_pointers = true
 module core_tables shared public
 
 require bison/lalr
-require daslib/cmp
 require math
 require ../daslr1/_pinned/lr1_core.das
 
@@ -42,9 +41,13 @@ def private name_symbols(var t : LalrTables; gb : LalrBuilder) {
 def private order_cells(var t : LalrTables) {
     for (cell, more in keys(t.alt), values(t.alt)) {
         more |> push(t.action[cell])
-        more |> sort() <| cmp_by(-_)
-        t.action[cell] = more[0]
-        more |> erase(0)
+        sort(more)
+        let rest = length(more) - 1
+        t.action[cell] = more[rest]
+        more |> pop()
+        for (i in range(rest / 2)) {
+            swap(more[i], more[rest - 1 - i])
+        }
     }
 }
 

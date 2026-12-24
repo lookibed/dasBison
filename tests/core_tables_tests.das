@@ -8,7 +8,6 @@ require bison/core_tables
 require bison/lalr
 require bison/prec
 require ../daslr1/_pinned/lr1_core.das
-require daslib/cmp
 require daslib/strings_boost
 require _lalr_fixtures
 
@@ -33,9 +32,10 @@ def private core_most(gb : LalrBuilder; root : int) : LalrTables => <- build_lal
 def private ascending(var t : LalrTables) {
     for (cell in [for (c in keys(t.alt)); c]) {
         var inscope acts <- cell_actions(t, cell)
-        sort(acts) <| cmp_by(-_)
-        t.action[cell] = acts[0]
-        t.alt[cell] <- [for (i in range(1, length(acts))); acts[i]]
+        sort(acts)
+        let last = length(acts) - 1
+        t.action[cell] = acts[last]
+        t.alt[cell] <- [for (i in range(last)); acts[last - 1 - i]]
     }
     set_default_reductions(t, t.default_reduction) if (empty(t.err))
 }
