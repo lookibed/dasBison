@@ -2107,7 +2107,7 @@ def oe_most(var p : Parser) : string {
     root("expr")
 }
 
-// `oe_most` whose hook reads no position: `positions = false`
+// `oe_most` without the position stack: `positions = false`
 [bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, positions = false)]
 def oe_quiet(var p : Parser) : string {
     rule("expr", "expr '+' term") <| $(a, b : string) => "({a}+{b})"
@@ -2121,19 +2121,99 @@ def oe_quiet(var p : Parser) : string {
     root("expr")
 }
 
-[test(description = "positions = false: a hook that reads no position gets none, and one that reads them anyway gets an empty read_positions and -1,-1 from bison_position_at - the driver keeps the position stack its refusing action reads but no read-time positions, and the action's refusal, the values, the hook's other facts and the substitutions are those of the grammar without the argument")]
+[test(description = "positions = false: the driver keeps no position stack, though an action refuses - a hook that reads positions anyway gets an empty read_positions and -1,-1 from bison_position_at, the action's two-argument refusal is its text alone at -1,-1, and the values, the hook's other facts, the token refusals and the substitutions are those of the grammar without the argument")]
 def test_positions_only_where_read(t : T?) {
+    let placed <- {"(0) 1" => "calc.txt:1:1: ", "1 + (0)" => "calc.txt:1:5: "}
     for (mode in ["", "end", "plus", "stacks", "expected", "at"]) {
         for (src in ["1 + 2", "1 + ) 3", "1 2", "1 ) 2", "(0) 1", "1 + (0)", "(3) * 2 + (0"]) {
-            t |> equal(oe_run(@@oe_quiet, mode, src), oe_run(@@oe_most, mode, src), "{mode} '{src}'")
+            let kept = oe_run(@@oe_most, mode, src)
+            let place = placed?[src] ?? ""
+            t |> success(empty(place) || starts_with(kept, "{place}zero in parentheses"), "{mode} '{src}': {kept}")
+            t |> equal(oe_run(@@oe_quiet, mode, src), empty(place) ? kept : slice(kept, length(place)), "{mode} '{src}'")
         }
     }
+    var p : Parser
+    parser_open(p, "1 + (0)", "calc.txt")
+    oe_quiet(p)
+    t |> equal("{p.err} @{p.line},{p.col}", "zero in parentheses @-1,-1")
     t |> equal(oe_run(@@oe_most, "positions", "(1 2"), "calc.txt:1:4: NUM positions [ 0,0, 1,1, 1,2] top 1,2 | 1 | 3 | 2")
     t |> equal(oe_run(@@oe_quiet, "positions", "(1 2"), "calc.txt:1:4: NUM positions [] top -1,-1 | 1 | 3 | 2")
-    t |> success(typeinfo has_field<bison`at>(make_oe_quiet_stacks(0)), "the refusing action's positions")
+    t |> success(!(typeinfo has_field<bison`at>(make_oe_quiet_stacks(0))), "no position stack")
+    t |> success(typeinfo has_field<bison`at>(make_oe_most_stacks(0)), "the refusing action's positions")
     t |> success(!(typeinfo has_field<bison`saved_at>(make_oe_quiet_stacks(0))), "no read-time positions")
     t |> success(typeinfo has_field<bison`saved_at>(make_oe_most_stacks(0)), "the hook's read-time positions")
     t |> success(!(typeinfo has_field<bison`saved_at>(make_rf_most_stacks(0))), "no hook, no read-time positions")
+}
+
+// a list whose item `0` refuses with no place, `1` at its own token, `2` at a negative line, `3`
+// with no place through named arguments, under `positions = false`, with a counted twin
+[bison(tokens = CTok, lexer = calc_lex, positions = false, counted = "nq_quiet_counted")]
+def nq_quiet(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        let s = text(p.lexer, t)
+        bison_refuse(p, "zero") if (s == "0")
+        bison_refuse(p, "one", t.line, t.col) if (s == "1")
+        bison_refuse(p, "two", -1, 2) if (s == "2")
+        bison_refuse([p = p, text = "three"]) if (s == "3")
+        return s
+    }
+}
+
+// `nq_quiet` without the argument: it keeps the position stack
+[bison(tokens = CTok, lexer = calc_lex, counted = "nq_kept_counted")]
+def nq_kept(var p : Parser) : string {
+    rule("list", "item") <| $(a : string) => a
+    rule("list", "list item") <| $(a, b : string) => "{a} {b}"
+    rule("item", "NUM") <| $(t : FlexToken) : string {
+        let s = text(p.lexer, t)
+        bison_refuse(p, "zero") if (s == "0")
+        bison_refuse(p, "one", t.line, t.col) if (s == "1")
+        bison_refuse(p, "two", -1, 2) if (s == "2")
+        bison_refuse([p = p, text = "three"]) if (s == "3")
+        return s
+    }
+}
+
+//! `parse` over `src` read as `a.c`: its value, or the error with `p.line` and `p.col`
+def private nq_run(parse : function<(var p : Parser) : string>; src : string) : string {
+    var p : Parser
+    parser_open(p, src, "a.c")
+    let v = invoke(parse, p)
+    return p.failed ? "{p.err} @{p.line},{p.col}" : v
+}
+
+[test(description = "positions = false on a refusing grammar drops the position stack, its counted twin's too: a refusal without a place - positional or named - is its text alone at -1,-1, a negative explicit line is -1,-1 as well, an explicit line of 0 or more keeps its place; the grammar without the argument keeps the stack and places every refusal; on a fresh context the twin's stacks grow 8 times, without the argument 10 - the position stack's two - and on a warm one not at all")]
+def test_positions_false_drops_stack(t : T?) {
+    let rows <- [
+        ("5 7 9", "5 7 9", "5 7 9"),
+        ("5 0 7", "zero @-1,-1", "a.c:1:3: zero @1,3"),
+        ("5\n  1", "a.c:2:3: one @2,3", "a.c:2:3: one @2,3"),
+        ("5 2", "two @-1,-1", "a.c:1:3: two @1,3"),
+        ("5 3", "three @-1,-1", "a.c:1:3: three @1,3")
+    ]
+    for (r in rows) {
+        t |> equal(nq_run(@@nq_quiet, r._0), r._1, r._0)
+        t |> equal(nq_run(@@nq_kept, r._0), r._2, r._0)
+        t |> equal(nq_run(@@nq_quiet_counted, r._0), r._1, r._0)
+    }
+    t |> success(!(typeinfo has_field<bison`at>(make_nq_quiet_stacks(0))), "no position stack")
+    t |> success(!(typeinfo has_field<bison`at>(make_nq_quiet_counted_stacks(0))), "the twin keeps none either")
+    t |> success(typeinfo has_field<bison`at>(make_nq_kept_counted_stacks(0)), "the stack without the argument")
+    let grows = int(BisonCount.stack_grows)
+    var quiet <- make_nq_quiet_counted_stacks(0)
+    var kept <- make_nq_kept_counted_stacks(0)
+    var p : Parser
+    parser_open(p, "5 7 9", "")
+    nq_quiet_counted_with(p, quiet)
+    parser_open(p, "5 7 9", "")
+    nq_kept_counted_with(p, kept)
+    t |> equal(quiet.counts[grows], 8l)
+    t |> equal(kept.counts[grows], 10l, "the position stack's two grows")
+    parser_open(p, "5 7 9", "")
+    nq_quiet_counted_with(p, quiet)
+    t |> equal(quiet.counts[grows], 8l, "a warm parse grows nothing")
 }
 
 [bison(tokens = CTok, lexer = rf_lex, on_error = oe_hook, default_reduction = "consistent")]
@@ -2854,6 +2934,24 @@ def test_positions_arg(t : T?) {
     let src = replace(tok_module(tok), "lexer = lx)", "lexer = lx, positions = true)")
     t |> has_issue(compile_issues("positions.das", src),
                    "[bison] positions = true keeps the stack's positions for the on_error hook, which needs on_error = fn")
+}
+
+[test(description = "under positions = false a bison_refuse that names a right-hand-side symbol k - three positional arguments, a named k, or a named k after positional arguments - fails the compile at the call, since no position stack is kept; the two- and four-argument forms compile under it, and the k form compiles without the argument")]
+def test_positions_false_k_form(t : T?) {
+    let message = "bison_refuse(p, text, k) reads the position stack, which positions = false drops: name the place with bison_refuse(p, text, line, col)"
+    let action = "    rule(\"e\", \"NUM\") <| $(n : FlexToken) : int \{\n        REFUSAL if (n.line < 0)\n        return 1\n    \}\n"
+    let quiet = "lexer = lx, positions = false)"
+    for (call in ["bison_refuse(p, \"no\", 1)", "bison_refuse([p = p, text = \"no\", k = 1])", "bison_refuse(p, \"no\", k = 1)"]) {
+        let body = replace(action, "REFUSAL", call)
+        let issues = compile_issues("refuse_k.das", replace(grammar_module(body), "lexer = lx)", quiet))
+        t |> has_issue(issues, message)
+        t |> has_issue(issues, "refuse_k.das:16:")
+        t |> equal(compile_issues("refuse_k_kept.das", grammar_module(body)), "", call)
+    }
+    for (call in ["bison_refuse(p, \"no\")", "bison_refuse(p, \"no\", n.line, n.col)", "bison_refuse([p = p, text = \"no\", line = -1, col = 2])"]) {
+        let body = replace(action, "REFUSAL", call)
+        t |> equal(compile_issues("refuse_placed.das", replace(grammar_module(body), "lexer = lx)", quiet)), "", call)
+    }
 }
 
 [flex]
@@ -5005,7 +5103,7 @@ let private HOT_HOOK = "//! a hook that words nothing\n[cold_path, unused_argume
 let private HOT_PLAIN_NUM = "rule(\"e\", \"NUM\") <| $(t : HotToken) => t.value"
 let private HOT_REFUSING = "rule(\"e\", \"NUM\") <| $(t : HotToken) : int \{\n        bison_refuse(p, \"zero\") if (t.value == 0)\n        return t.value\n    \}"
 
-[test(description = "the driver passes the hot-path lint - plain, with end_before = true, with an on_error hook, with a refusing action, with counters, and with all of them - compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
+[test(description = "the driver passes the hot-path lint - plain, with end_before = true, with an on_error hook, with a refusing action, with a refusing action under positions = false alone and with an on_error hook, with counters, and with all of them - compiled in a module that requires bison_macro alone: with hot_path on a [bison] function over a lexer and actions that allocate nothing, the perf lint reports nothing in the generated driver - no push, pop, emplace, clear or resize per token, the failure paths cold - while it reports the allocating control beside it")]
 def test_driver_hot_path_lint(t : T?) {
     let none : array<VirtualFile>
     let issues = compile_issues("hot_driver.das", HOT_MODULE, none, true)
@@ -5020,6 +5118,9 @@ def test_driver_hot_path_lint(t : T?) {
     var inscope configs <- [
         replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook)"), "[bison(", "{HOT_HOOK}[bison("),
         replace(HOT_MODULE, HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, positions = false)"), HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, positions = false)"), "[bison(", "{HOT_HOOK}[bison("),
+                HOT_PLAIN_NUM, HOT_REFUSING),
         replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, counters = true)"),
         replace(replace(replace(HOT_MODULE, "lexer = hot_scan)", "lexer = hot_scan, on_error = hot_hook, end_before = true, counters = true)"),
                         "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING)]
@@ -5046,7 +5147,7 @@ let private LOCATED_READER = ("options gen2\nrequire daslib/ast_verify\nrequire 
     + "e : e '+' e \{ $$ = $1 + $3 \}\n  | '(' e ')' \{ $$ = $2 \}\n  | NUM \{ $$ = to_int(text(p.lexer, $1)) \}\n  ;\n%%\n\n"
     + "[export]\ndef located_main() : int \{\n    var p : Parser\n    return rd_calc(p)\n\}\n")
 
-[test(description = "every node the macro generates carries a source location: a [bison] grammar called from an export - plain, with end_before = true, an on_error hook with positions and state_items, a refusing action, counters, all of them, reclassify, a counted twin, stack_reserve, both non-default default_reduction modes, %nonassoc precedence, a value that owns heap data, and the %bison~ reader - compiles clean under daslib/ast_verify, whose post-infer walk reports a type, variable or expression with no location in the reduce functions, room_grow and the drive")]
+[test(description = "every node the macro generates carries a source location: a [bison] grammar called from an export - plain, with end_before = true, an on_error hook with positions and state_items, a refusing action, the same under positions = false alone and with an on_error hook, end_before, a counted twin, stack_reserve and state_items together, counters, all of them, reclassify, a counted twin, stack_reserve, both non-default default_reduction modes, %nonassoc precedence, a value that owns heap data, and the %bison~ reader - compiles clean under daslib/ast_verify, whose post-infer walk reports a type, variable or expression with no location in the reduce functions, room_grow and the drive")]
 def test_generated_nodes_located(t : T?) {
     let none : array<VirtualFile>
     let m = LOCATED_MODULE
@@ -5060,6 +5161,9 @@ def test_generated_nodes_located(t : T?) {
         replace(m, args, "lexer = hot_scan, end_before = true)"),
         replace(replace(m, args, "lexer = hot_scan, on_error = hot_hook, positions = true, state_items = \"hot_items\")"), "[bison(", "{HOT_HOOK}[bison("),
         replace(m, HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(replace(m, args, "lexer = hot_scan, positions = false)"), HOT_PLAIN_NUM, HOT_REFUSING),
+        replace(replace(replace(replace(m, args, "lexer = hot_scan, on_error = hot_hook, positions = false, end_before = true, counted = \"hot_counted\", stack_reserve = 64, state_items = \"hot_items\")"),
+                                "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING), "return hot_calc(p)", "return hot_calc(p) + hot_counted(p)"),
         replace(m, args, "lexer = hot_scan, counters = true)"),
         replace(replace(replace(m, args, "lexer = hot_scan, on_error = hot_hook, positions = true, end_before = true, counters = true)"),
                         "[bison(", "{HOT_HOOK}[bison("), HOT_PLAIN_NUM, HOT_REFUSING),

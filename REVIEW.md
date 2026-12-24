@@ -128,10 +128,11 @@ that parses refuses nothing, and a refusal's names are emitted once per grammar
 `test_end_before_counts`, `test_end_before_allocates_nothing`, `test_refusal_builds_no_name`).
 
 **A diff that makes the generated driver write read-time positions (`saved_at`) without an
-`on_error` hook that reads them, or with `positions = false`, is a defect** - the position stack
-itself is kept for every grammar an action of which refuses, whatever position its refusals name
-(`FOLLOWUP_LEDGER.md`, "no position stack for explicit-position refusals")
-(`ARCHITECTURE_ERRORS.md#stack-positions`, `test_positions_only_where_read`).
+`on_error` hook, or keep the position stack or write a position under `positions = false`, is a
+defect** - only a hook reads the read-time positions, and `positions = false` is a grammar's
+statement that no refusal of it reads the stack, which the macro holds by failing the compile of
+the `k` form (`ARCHITECTURE_ERRORS.md#stack-positions`, `test_positions_only_where_read`,
+`test_positions_false_drops_stack`).
 
 **A diff that makes a global the generated driver reads hold its value only after an `[init]`
 function has run is a defect** - a global initializer or an `[init]` of the grammar's module or of a
