@@ -97,7 +97,7 @@ with one integer terminal per token.
 `daslr1/_pinned/ARCHITECTURE.md` is the document its `[arch]` annotations cite, from the same commit, and
 `daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
 lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
-have a dasLR1 with declared terminals and state kernels. `bison/core_tables.das` alone requires it, by path, and `.das_module` registers no path to it.
+have a dasLR1 with declared terminals, state kernels and builds that keep no heap. `bison/core_tables.das` alone requires it, by path, and `.das_module` registers no path to it.
 `daslr1/pin.json` names the commit, and per file its path there and its git blob id.
 
 The copy is the module `lr1_core`, and the pinned commit differs from the fork's commit 2746952d8a (branch `daslr1-core`)

@@ -20,6 +20,6 @@
     "_pinned/ is an exact snapshot of the commit named here; each blob is the git blob id of source in that commit.",
     "The copy is never edited by hand; it is replaced whole, together with this record.",
     "check.py fails when a byte of the copy differs from this record, and with --repo when this record differs from the commit.",
-    "The copy is deleted when the core author's own tree has the declared terminals and the state kernels."
+    "The copy stays until the owner's A/B decision on packaging: under A it stays a pinned snapshot of the fork branch, with zero builder code of dasBison's own; under B it is deleted when a daslang with over_terms and a build that leaves no heap is the minimum version."
   ]
 }
