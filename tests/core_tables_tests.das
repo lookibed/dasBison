@@ -7,9 +7,10 @@ require dastest/testing_boost public
 require bison/core_tables
 require bison/lalr
 require bison/prec
-require ../daslr1/_pinned/lr1_core.das
 require daslib/strings_boost
 require _lalr_fixtures
+require _child_run
+require ../daslr1/_pinned/lr1/lr1_core.das
 
 //! `S: A x; A: a` - productions by `prod`, in order; the terminals of `terms` take the first ids
 def private grammar(text : string; terms : string = "") : LalrBuilder {
@@ -114,7 +115,7 @@ def test_core_refuses_the_same(t : T?) {
     t |> equal(core_most(gb, rule_of(gb, "R")).err_rule, "R")
 }
 
-[test(description = "a grammar that declares no terminal gets build_lalr's tables and refusals from build_lalr_core, the end of input its one column; with a terminal declared that no rule uses it gets them too, two columns wide")]
+[test(description = "a grammar that declares no terminal gets build_lalr's tables and refusals from build_lalr_core, the end of input its one column; with a terminal declared that no rule uses it gets them too, two columns wide; its reduce/reduce cell in the core's ascending order shows that the core built it")]
 def test_core_without_terminals(t : T?) {
     for (terms, width in ["", "unused"], [1, 2]) {
         for (text in ["S: P; S: Q; P: ; Q: ", "S: S"]) {
@@ -126,7 +127,67 @@ def test_core_without_terminals(t : T?) {
         add_production(undeclared, 0, [rule_sym(5)])
         same_tables(t, "undeclared rule", undeclared, 0)
         same_tables(t, "wrong root", undeclared, 3)
+        let cycle <- grammar("A: B; S: B; B: A; B: ", terms)
+        same_tables(t, "unit cycle, terminals '{terms}'", cycle, rule_of(cycle, "S"), true)
     }
+}
+
+[test(description = "a grammar that declares no terminal is refused with build_lalr's text for a terminal, a rule or a left side it does not declare, in a rule the root does not reach too")]
+def test_core_refuses_without_terminals(t : T?) {
+    for (lhs, sym in [0, 0, 0, 9, -1, 1, 0], [term_sym(0), term_sym(7), term_sym(256), rule_sym(0), rule_sym(0), term_sym(0), rule_sym(2)]) {
+        var gb <- grammar("S: ; D: ")
+        add_production(gb, lhs, [sym])
+        same_tables(t, "{lhs} ::= {sym}", gb, 0)
+        t |> success(find(core_most(gb, 0).err, "declared") >= 0, "{lhs} ::= {sym}: {core_most(gb, 0).err}")
+    }
+}
+
+[test(description = "empty rules that reduce in one state of a grammar without a terminal: two, three, in two states, one production twice; build_lalr_core orders the cell by production and precedence resolves both builders' tables to the same parse")]
+def test_core_orders_empty_reduces(t : T?) {
+    let none : array<int>
+    for (text, reordered in ["A: ; B: ; S: B; S: A", "C: ; A: ; B: ; S: B; S: C; S: A", "A: ; B: ; T: B; T: A; S: T T", "S: ; S: ; S: A; A: "],
+                            [true, true, true, false]) {
+        let gb <- grammar(text)
+        let root = rule_of(gb, "S")
+        same_tables(t, text, gb, root, reordered)
+        let today <- lr_parse(resolve_precedence(build_lalr(gb, root), gb).tables, none)
+        let core <- lr_parse(resolve_precedence(core_most(gb, root), gb).tables, none)
+        t |> success(core.ok, text)
+        t |> equal("{core.reductions}", "{today.reductions}", text)
+    }
+}
+
+[test(description = "tables of a grammar that derives the empty string alone take no token and refuse any, declared or not, expecting the end of input: nullable rules in a row, right recursion, doubling, 60 nullables in one production, terminals only in unreachable rules")]
+def test_core_parses_the_empty_string(t : T?) {
+    let none : array<int>
+    let row = join([for (i in range(60)); "N{i}"], " ")
+    let sixty = "S: {row}; " + join([for (i in range(60)); "N{i}: "], "; ")
+    for (text in ["S: A B A; A: ; B: ", "S: A S; S: ; A: ", "S: S S; S: ", sixty, "S: A; A: ; D: x E; E: y D"]) {
+        let gb <- grammar(text)
+        same_tables(t, text, gb, rule_of(gb, "S"))
+        let tb <- resolve_precedence(core_most(gb, rule_of(gb, "S")), gb).tables
+        t |> success(lr_parse(tb, none).ok, text)
+        for (id in [0, -1]) {
+            let r <- lr_parse(tb, [id])
+            // no reduce chain shifts a token here, the end of input alone is accepted - spec: ARCHITECTURE.md:187
+            t |> equal(r.ok, false, "{text} on {id}")
+            t |> equal("{r.expected}", "{[tb.eof]}", "{text} on {id}")
+        }
+    }
+}
+
+[test(description = "a grammar whose action or goto table passes 2147483647 cells is refused by the pinned core with the table's name and size, and one of just that many cells is not")]
+def test_core_table_size(t : T?) {
+    t |> equal(table_size_fault(47001, 1, 47001), "the goto table is too large: 47001 states by 47001 columns, at most 2147483647 cells")
+    t |> equal(table_size_fault(47002, 47001, 2), "the action table is too large: 47002 states by 47001 columns, at most 2147483647 cells")
+    t |> equal(table_size_fault(2147483647, 1, 1), "")
+}
+
+[test(description = "a program that gives itself a stack of 8192 bytes builds tables with build_lalr_core, in a process of its own: a grammar with conflicts and one without a terminal", timeout = 300)]
+def test_core_in_a_small_stack(t : T?) {
+    let run <- run_das("_core_small_stack.das")
+    t |> equal(run.rc, 0, run.output)
+    t |> success(find(run.output, "5 states, 1 conflicts\n2 states, 0 conflicts\n") >= 0, run.output)
 }
 
 [test(description = "a reduce/reduce cell of build_lalr_core lists its reduces by ascending production where build_lalr has the order its closures meet them in: a unit cycle, a later production met first, three reduces of which build_lalr's order is neither, two conflicting lookaheads and 65 and 257 of them")]
@@ -181,26 +242,9 @@ def test_core_item_order(t : T?) {
     t |> equal([for (it in state_items(tb, after_a)); describe_item(tb, it)], ["B ::= a .", "A ::= a ."])
 }
 
-[test(description = "build_lalr_core leaves no live heap of its own: 10 and then 20 calls leave what the same calls of the pinned core alone leave, on a grammar with conflicts and on one deriving no terminal string, and nothing at all on an undeclared symbol and on a grammar without a terminal")]
+[test(description = "build_lalr_core leaves no live heap, the pinned core's build under it included: after a warm-up 10 and then 20 calls leave nothing, on a grammar with conflicts, on one deriving no terminal string, on an undeclared root and on grammars without a terminal")]
 def test_core_heap(t : T?) {
-    for (text in ["S: S S; S: x", "S: S S; S: x S"]) {
-        let gb <- grammar(text)
-        var inscope cg : lr1_core::GrammarBuilder
-        lr1_core::rule_id(cg, "S")
-        lr1_core::term_id(cg, "x")
-        lr1_core::add_production(cg, 0, [sym_rule(0), sym_rule(0)])
-        lr1_core::add_production(cg, 0, text == "S: S S; S: x" ? [sym_term(0)] : [sym_term(0), sym_rule(0)])
-        for (n in [3, 10, 20]) {
-            let alone = heap_left(n) {
-                var inscope g <- lr1_core::build_grammar(cg, 0)
-            }
-            let adapted = heap_left(n) {
-                var inscope tb <- core_most(gb, 0)
-            }
-            t |> equal(adapted, alone, "{text}, {n} calls") if (n > 3)
-        }
-    }
-    for (text, root in ["S: x", "S: ", "S: S"], [9, 0, 0]) {
+    for (text, root in ["S: S S; S: x", "S: S S; S: x S", "S: x", "S: ", "S: S", "S: S x; S: ", "S: ; D: x", "S: A; A: B; B: A"], [0, 0, 9, 0, 0, 0, 0, 0]) {
         let gb <- grammar(text)
         expect_heap_flat(t, "{text}, root {root}") {
             var inscope tb <- core_most(gb, root)

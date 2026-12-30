@@ -1,14 +1,18 @@
 {
   "repository": "the fork lookibed/daScript",
-  "commit": "0273e7f7b5ec2eab76fdbe6ed3a1116e893bbc3d",
+  "commit": "c0b7cf5f72149820a1edb526f68507cfdc3ed00a",
   "files": {
+    "ARCHITECTURE.md": {
+      "source": "modules/dasLR1/ARCHITECTURE.md",
+      "blob": "7ef9ec2b162126f13c631b88e253a01bf5cbaeaa"
+    },
     "LICENSE": {
       "source": "LICENSE",
       "blob": "314e897df993e0f485ce55d6d7d862d8e3e49575"
     },
-    "lr1_core.das": {
+    "lr1/lr1_core.das": {
       "source": "modules/dasLR1/lr1/lr1.das",
-      "blob": "d562ae9d726b61ce4b44258dc5738ec7f82ddd47"
+      "blob": "e5f9e2a132adbe2a587a27b5f8c893f699b1efae"
     }
   },
   "conditions": [
@@ -16,6 +20,6 @@
     "_pinned/ is an exact snapshot of the commit named here; each blob is the git blob id of source in that commit.",
     "The copy is never edited by hand; it is replaced whole, together with this record.",
     "check.py fails when a byte of the copy differs from this record, and with --repo when this record differs from the commit.",
-    "The copy is deleted when the core author's own tree has the declared terminals and the state kernels."
+    "The copy stays until the owner's A/B decision on packaging: under A it stays a pinned snapshot of the fork branch, with zero builder code of dasBison's own; under B it is deleted when a daslang with over_terms and a build that leaves no heap is the minimum version."
   ]
 }

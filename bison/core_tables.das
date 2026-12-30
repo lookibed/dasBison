@@ -7,15 +7,15 @@ module core_tables shared public
 require bison/lalr
 require bison/prec
 require math
-require ../daslr1/_pinned/lr1_core.das
+require ../daslr1/_pinned/lr1/lr1_core.das
 
 // `build_lalr`'s tables from the pinned dasLR1 core. A function marked PRESENTATION chooses an order or a wording
-// the core leaves open; CORE-GAP marks what the core cannot do.
+// the core leaves open.
 
 //! The builder's grammar as the core's, ids unchanged. The names are copied and not declared one by one: two ids may
-//! carry one name.
+//! carry one name. The terminals are declared ones also when the builder names none.
 def private core_grammar(gb : LalrBuilder) : lr1_core::GrammarBuilder {
-    var cg : lr1_core::GrammarBuilder
+    var cg = lr1_core::GrammarBuilder(over_terms = true)
     cg.term_names := gb.term_names
     cg.rule_names := gb.rule_names
     cg.prods |> reserve(length(gb.prods))
@@ -85,9 +85,6 @@ def private count_conflicts(var t : LalrTables) {
 //! words them as it does `build_lalr`'s.
 [arch(at="../ARCHITECTURE.md#core-adapter")]
 def build_lalr_core(gb : LalrBuilder; root : int; policy : DefaultReduction) : LalrTables {
-    // CORE-GAP, TEMPORARY (lookibed/daScript issues 131 and 130): the core reads a grammar that declares no terminal as
-    // one over bytes, with a column of its own, and panics there on an undeclared symbol
-    return <- build_lalr(gb, root, policy) if (empty(gb.term_names))
     var inscope cg <- core_grammar(gb)
     var inscope g <- lr1_core::build_grammar(cg, root)
     var t = LalrTables(root = root, err = g.err, err_rule = g.err_rule)

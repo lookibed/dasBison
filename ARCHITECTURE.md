@@ -96,25 +96,23 @@ with one integer terminal per token.
 
 ## The pinned copy of the dasLR1 core {#core-snapshot}
 
-`daslr1/_pinned/lr1_core.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, and
-`daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
-lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
-have a dasLR1 with declared terminals and state kernels. `bison/core_tables.das` alone requires it, by path, and `.das_module` registers no path to it.
-`daslr1/pin.json` names the commit, and per file its path there and its git blob id.
+`daslr1/_pinned/lr1/lr1_core.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, `daslr1/_pinned/ARCHITECTURE.md` is
+the document its `[arch]` annotations cite, from the same commit, and `daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is
+redistributed. The original lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not have a
+dasLR1 with declared terminals, state kernels and builds that keep no heap. `bison/core_tables.das` alone requires it, by path, and `.das_module`
+registers no path to it. `daslr1/pin.json` names the commit, and per file its path there and its git blob id.
 
-The copy is the module `lr1_core`, and the pinned commit differs from its parent in that line alone: a daslang may ship
-its own module `lr1`, and one program cannot hold two modules of one name. The file is named after the module, since a
-require by path takes the module's name from the file's.
+The copy is the module `lr1_core`, and the pinned commit differs from the fork's commit 2746952d8a (branch `daslr1-core`) by the module line alone: a daslang may ship its own
+module `lr1`, and one program cannot hold two modules of one name. The file is named after the module, since a require by path takes the module's name from the file's.
 
-`daslr1/check.py` has two strengths. Alone it proves that the copy is what the record says, no file missing or extra;
-the suite and the workflow `.github/workflows/core-snapshot.yml` run it so, with nothing but this repository. It cannot
-see a record that names blob ids the commit does not hold. With `--repo <git dir of the fork>` it also reads the
-commit's tree and compares the record with it, and the two together say that the copy is the commit's bytes. File
-modes are not compared: a blob id holds none, and the file is read, never run.
+`daslr1/check.py` has two strengths. Alone it proves that the copy is what the record says, no file missing or extra; the suite and the workflow
+`.github/workflows/core-snapshot.yml` run it so, with nothing but this repository. It cannot see a record that names blob ids the commit does not
+hold. With `--repo <git dir of the fork>` it also reads the commit's tree and compares the record with it, and the two together say that the copy is
+the commit's bytes. File modes are not compared: a blob id holds none, and the file is read, never run.
 
-Of dasLR1's own files the snapshot holds the core file alone. The `[arch]` citations in it name dasLR1's architecture document, some of whose
-sections only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks out of it, so
-neither the citations nor the copy's style are this package's findings. `.gitattributes` keeps a checkout from changing its line ends.
+Of dasLR1's own files the snapshot holds these two, laid out as in the fork, so that the core's citations of `../ARCHITECTURE.md` resolve.
+Some sections of that document only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks
+out of it, so they are not this package's findings. `.gitattributes` keeps a checkout from changing line ends.
 
 ## Tables from the pinned core {#core-adapter}
 
@@ -127,8 +125,10 @@ reduces by ascending production; `conflicts` counts cells and `first_conflict` n
 order its walk meets the reduces and the conflicts in, so on a grammar with conflicts the raw `action`, `alt`, `defred`, `defaulted`
 and `first_conflict` of the two can differ. After `resolve_precedence`, which sorts the reduces, no field differs.
 
-A builder that declares no terminal is `build_lalr`'s: the core takes such a grammar for one over bytes. The core keeps some
-heap of every build it does; the adapter keeps none of its own. The byte layer builds with `build_lalr`, `[bison]` with the builder it is asked for.
+The core tells a grammar over declared terminals from one over bytes by `over_terms`, which the adapter always sets, so a builder that
+declares no terminal gets one column, the end of input. Neither the core
+nor the adapter keeps heap of a build once its tables are deleted. The core refuses, by text, a grammar whose action or goto table would
+pass 2147483647 cells; `build_lalr` does not count them. The byte layer builds with `build_lalr`, `[bison]` with the builder it is asked for.
 
 ## The builder option {#builder-option}
 
@@ -137,7 +137,7 @@ builds with both and compares them before the refusal and the conflict counts ar
 actions, then the resolved tables exactly. The first difference, by state and symbol, fails the compile; the tables used
 are `builder`'s. What each builder chooses for itself in raw tables, the order in a cell and `first_conflict`, is a log line and
 not a style warning, which fails a compile. Raw `defred` and `defaulted` follow that order and are compared resolved.
-A grammar without a terminal is logged as not checked. `%bison~` text has no spelling for either option.
+`%bison~` text has no spelling for either option.
 
 ## Item keys {#item-key}
 

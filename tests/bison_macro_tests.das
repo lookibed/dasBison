@@ -21,6 +21,7 @@ require daslib/fio
 require daslib/module_path
 require math
 require _compile_issues
+require _child_run
 require _bison_run
 require _helper_clash
 require _finalize_lookup
@@ -1852,42 +1853,63 @@ def test_builder_check_notes(t : T?) {
     }
 }
 
-[test(description = "builder_check over a grammar that names no token logs that it was not checked, under either builder, and the compile fails as without it")]
-def test_builder_check_without_terminals(t : T?) {
-    for (args, want in [", builder_check = true", ", builder = \"dasLR1\", builder_check = true", ""], [1, 1, 0]) {
-        let src = replace(grammar_module("    rule(\"e\", \"\") <| $() => 1\n"), "lexer = lx)", "lexer = lx{args})")
-        var issues = ""
-        let hits = logged_hits("[bison] calc: builder_check: not checked, the grammar declares no terminal") $ {
-            issues = compile_issues("none.das", src)
+[test(description = "the macro builds in daslang's default stack: bison_macro.das sets no stack of its own, and a grammar with a reduce/reduce conflict and one of 200 empty rules in a row compile under either builder, with builder_check and without")]
+def test_macro_in_default_stack(t : T?) {
+    let source = fread(path_join(dir_name(get_this_module_dir()), "bison/bison_macro.das"))
+    t |> success(find(source, "module bison_macro") >= 0, "bison_macro.das is read")
+    let own <- [for (l in split(source, "\n")); l; where starts_with(l, "options") && find(l, "stack") >= 0]
+    t |> equal(join(own, "\n"), "")
+    let body = ("    rule(\"A\", \"B\") <| $(b : int) => b\n    rule(\"S\", \"B\") <| $(b : int) => b\n"
+        + "    rule(\"B\", \"A\")\n    rule(\"B\", \"NUM\") <| $(n : FlexToken) => 1\n    root(\"S\")\n")
+    let row = join([for (i in range(200)); "n{i}"], " ")
+    let wide = ("    rule(\"s\", \"{row}\") <| $() => 1\n    rule(\"s\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + join([for (i in range(200)); "    rule(\"n{i}\", \"\")\n"], "") + "    root(\"s\")\n")
+    for (args in ["", ", builder = \"dasLR1\"", ", builder_check = true", ", builder = \"dasLR1\", builder_check = true"]) {
+        for (rules, conflicts in [body, wide], [1, 0]) {
+            let src = replace(grammar_module(rules), "lexer = lx)", "lexer = lx, expected_rr = {conflicts}{args})")
+            t |> equal(compile_issues("stack.das", src), "", "{conflicts} conflicts{args}")
         }
-        t |> has_issue(issues, "the grammar names no token")
-        t |> equal(hits, want, args)
     }
 }
 
-[test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not, and builder_check fails the compile at the [bison] function under either, with the first differing state and symbol or both refusals", timeout = 300)]
-def test_builder_check_fails(t : T?) {
-    let raw <- get_command_line_arguments()
-    var inscope args <- [get_host_binary(), "-no-module-cache", "-dasroot", get_das_root()]
-    for (i in range(length(raw) - 1)) {
-        break if (raw[i] == "--")
-        if (raw[i] == "-load_module") {
-            args |> push(raw[i])
-            args |> push(raw[i + 1])
+[test(description = "builder_check over a grammar that names no token compares the builders and logs nothing, under either builder, and the compile fails as without it; two empty rules that reduce in one state are logged as notes")]
+def test_builder_check_without_terminals(t : T?) {
+    for (args in [", builder_check = true", ", builder = \"dasLR1\", builder_check = true", ""]) {
+        let src = replace(grammar_module("    rule(\"e\", \"\") <| $() => 1\n"), "lexer = lx)", "lexer = lx{args})")
+        var issues = ""
+        let hits = logged_hits("[bison] calc: builder_check") $ {
+            issues = compile_issues("none.das", src)
         }
+        t |> has_issue(issues, "the grammar names no token")
+        t |> equal(hits, 0, args)
     }
-    args |> push(path_join(get_this_module_dir(), "_damaged_core.das"))
-    let env : array<string>
-    var output : string
-    let rc = run_and_capture(args, test_temp_dir(), env, output, 200.0)
-    t |> equal(rc, 0, output)
+    let two = ("    rule(\"a\", \"\") <| $() => 1\n    rule(\"b\", \"\") <| $() => 2\n"
+        + "    rule(\"s\", \"b\") <| $(v : int) => v\n    rule(\"s\", \"a\") <| $(v : int) => v\n    root(\"s\")\n")
+    for (needle in ["state 0 on <end>: build_lalr has reduce b ::= | reduce a ::=, the dasLR1 core has reduce a ::= | reduce b ::=",
+                    "the first conflict: "]) {
+        var issues = ""
+        let hits = logged_hits("[bison] calc: builder_check: note: {needle}") $ {
+            issues = compile_issues("two.das", replace(grammar_module(two), "lexer = lx)", "lexer = lx, builder_check = true)"))
+        }
+        t |> has_issue(issues, "the grammar names no token")
+        t |> equal(hits, 1, needle)
+    }
+}
+
+[test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not, and builder_check fails the compile at the [bison] function under either, with the first differing state and symbol or both refusals, on a grammar that names no token too", timeout = 300)]
+def test_builder_check_fails(t : T?) {
+    let run <- run_das("_damaged_core.das")
+    let output = run.output
+    t |> equal(run.rc, 0, output)
     let text = "rule 'e' derives no terminal string"
     let state = "damaged.das:14:4|[bison] calc: builder_check: state 0 after rule <start>: build_lalr has state -1, the dasLR1 core has state -2"
     let refusal = "damaged.das:14:4|[bison] calc: builder_check: the refusal: build_lalr has '{text}' about rule 'e', the dasLR1 core has '{text} (damaged)' about rule 'e'"
     let by_core = ", builder = \"dasLR1\""
     let check = ", builder_check = true"
-    for (line, want in ["built", "built{by_core}", "built{check}", "built{by_core}{check}", "refused", "refused{by_core}", "refused{check}", "refused{by_core}{check}"],
-                       ["", "", state, state, "damaged.das:15:4|[bison] {text} damaged.das", "damaged.das:15:4|[bison] {text} (damaged)", refusal, refusal]) {
+    for (line, want in ["built", "built{by_core}", "built{check}", "built{by_core}{check}", "refused", "refused{by_core}", "refused{check}", "refused{by_core}{check}",
+                        "tokenless{by_core}", "tokenless{check}", "tokenless{by_core}{check}"],
+                       ["", "", state, state, "damaged.das:15:4|[bison] {text} damaged.das", "damaged.das:15:4|[bison] {text} (damaged)", refusal, refusal,
+                        "the grammar names no token", state, state]) {
         var inscope found <- [for (l in split(output, "\n")); slice(l, length(line) + 2); where starts_with(l, "{line}: ")]
         t |> equal(length(found), 1, output)
         continue if (empty(found))
@@ -1895,6 +1917,13 @@ def test_builder_check_fails(t : T?) {
         for (part in split(want, "|")) {
             t |> has_issue(found[0], part) if (!empty(want))
         }
+    }
+    // no line of a grammar without a token shows the core's damage unless the builders are compared
+    for (line in ["tokenless", "tokenless{by_core}"]) {
+        let found = join([for (l in split(output, "\n")); l; where starts_with(l, "{line}: ")], "\n")
+        t |> has_issue(found, "damaged.das:15:4")
+        t |> has_issue(found, "[bison] the grammar names no token")
+        t |> success(find(found, "builder_check:") < 0, found)
     }
 }
 

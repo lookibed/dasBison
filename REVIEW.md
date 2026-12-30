@@ -7,14 +7,14 @@ docs: `ARCHITECTURE.md` and its companions `ARCHITECTURE_MACRO.md`, `ARCHITECTUR
 **A diff under `bison/` that adds a `require` of a module other than one under `bison/`, one under
 `daslib/`, a builtin module the daslang executable registers itself (such as `strings` or
 `math`), or - in `bison/bison_parser.das` and `bison/bison_macro.das` only - dasFlex's `flex/flex`,
-or - in `bison/core_tables.das` only - the pinned core `daslr1/_pinned/lr1_core.das`,
+or - in `bison/core_tables.das` only - the pinned core `daslr1/_pinned/lr1/lr1_core.das`,
 is a defect** - the package is installed by `daspkg` into projects that load nothing else under
 `modules/` but its one declared dependency, dasFlex.
 
 **A diff that makes `daslr1/pin.json` name a commit, a source path or a blob id that
 `python3 daslr1/check.py --repo <clone of the fork lookibed/daScript>` reports as wrong, or that
 weakens `daslr1/check.py` or a run of it, is a defect** - change the dasLR1 core in the fork, then
-replace the copy under `daslr1/_pinned/` and its record together; the suite and the workflow compare
+replace the copy under `daslr1/_pinned/`, the core and the document it cites, and its record together; the suite and the workflow compare
 the copy with the record only, never the record with the commit (`ARCHITECTURE.md#core-snapshot`).
 
 **A diff that resolves a table cell more than one action claims by keeping one action and dropping

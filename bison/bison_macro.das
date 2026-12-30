@@ -2727,10 +2727,6 @@ def private build_tables(core : bool; g : TextGrammar; policy : DefaultReduction
 def private check_builders(ba : BisonArgs; g : TextGrammar; built : LalrTables; func : FunctionPtr; var errors : das_string) : bool {
     return true if (!ba.builder_check)
     let head = "[bison] {func.name}: builder_check"
-    if (empty(g.builder.term_names)) {
-        log_line("{head}: not checked, the grammar declares no terminal and build_lalr builds it under either name", func.at)
-        return true
-    }
     let other <- build_tables(!ba.core, g, ba.default_reduction)
     let diff <- ba.core ? compare_builders(other, built, g.builder) : compare_builders(built, other, g.builder)
     for (note in diff.notes) {

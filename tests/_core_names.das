@@ -1,7 +1,7 @@
 options gen2
 options indenting = 4
 
-require ../daslr1/_pinned/lr1_core.das
+require ../daslr1/_pinned/lr1/lr1_core.das
 require lr1/lr1
 require daslib/rtti
 
