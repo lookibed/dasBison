@@ -21,6 +21,7 @@ require daslib/fio
 require daslib/module_path
 require math
 require _compile_issues
+require _child_run
 require _bison_run
 require _helper_clash
 require _finalize_lookup
@@ -1897,20 +1898,9 @@ def test_builder_check_without_terminals(t : T?) {
 
 [test(description = "over a damaged copy of the pinned core, in a process of its own: builder = dasLR1 takes the core's answer and the default does not, and builder_check fails the compile at the [bison] function under either, with the first differing state and symbol or both refusals, on a grammar that names no token too", timeout = 300)]
 def test_builder_check_fails(t : T?) {
-    let raw <- get_command_line_arguments()
-    var inscope args <- [get_host_binary(), "-no-module-cache", "-dasroot", get_das_root()]
-    for (i in range(length(raw) - 1)) {
-        break if (raw[i] == "--")
-        if (raw[i] == "-load_module") {
-            args |> push(raw[i])
-            args |> push(raw[i + 1])
-        }
-    }
-    args |> push(path_join(get_this_module_dir(), "_damaged_core.das"))
-    let env : array<string>
-    var output : string
-    let rc = run_and_capture(args, test_temp_dir(), env, output, 200.0)
-    t |> equal(rc, 0, output)
+    let run <- run_das("_damaged_core.das")
+    let output = run.output
+    t |> equal(run.rc, 0, output)
     let text = "rule 'e' derives no terminal string"
     let state = "damaged.das:14:4|[bison] calc: builder_check: state 0 after rule <start>: build_lalr has state -1, the dasLR1 core has state -2"
     let refusal = "damaged.das:14:4|[bison] calc: builder_check: the refusal: build_lalr has '{text}' about rule 'e', the dasLR1 core has '{text} (damaged)' about rule 'e'"

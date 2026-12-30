@@ -9,6 +9,7 @@ require bison/lalr
 require bison/prec
 require daslib/strings_boost
 require _lalr_fixtures
+require _child_run
 require ../daslr1/_pinned/lr1/lr1_core.das
 
 //! `S: A x; A: a` - productions by `prod`, in order; the terminals of `terms` take the first ids
@@ -131,11 +132,62 @@ def test_core_without_terminals(t : T?) {
     }
 }
 
+[test(description = "a grammar that declares no terminal is refused with build_lalr's text for a terminal, a rule or a left side it does not declare, in a rule the root does not reach too")]
+def test_core_refuses_without_terminals(t : T?) {
+    for (lhs, sym in [0, 0, 0, 9, -1, 1, 0], [term_sym(0), term_sym(7), term_sym(256), rule_sym(0), rule_sym(0), term_sym(0), rule_sym(2)]) {
+        var gb <- grammar("S: ; D: ")
+        add_production(gb, lhs, [sym])
+        same_tables(t, "{lhs} ::= {sym}", gb, 0)
+        t |> success(find(core_most(gb, 0).err, "declared") >= 0, "{lhs} ::= {sym}: {core_most(gb, 0).err}")
+    }
+}
+
+[test(description = "empty rules that reduce in one state of a grammar without a terminal: two, three, in two states, one production twice; build_lalr_core orders the cell by production and precedence resolves both builders' tables to the same parse")]
+def test_core_orders_empty_reduces(t : T?) {
+    let none : array<int>
+    for (text, reordered in ["A: ; B: ; S: B; S: A", "C: ; A: ; B: ; S: B; S: C; S: A", "A: ; B: ; T: B; T: A; S: T T", "S: ; S: ; S: A; A: "],
+                            [true, true, true, false]) {
+        let gb <- grammar(text)
+        let root = rule_of(gb, "S")
+        same_tables(t, text, gb, root, reordered)
+        let today <- lr_parse(resolve_precedence(build_lalr(gb, root), gb).tables, none)
+        let core <- lr_parse(resolve_precedence(core_most(gb, root), gb).tables, none)
+        t |> success(core.ok, text)
+        t |> equal("{core.reductions}", "{today.reductions}", text)
+    }
+}
+
+[test(description = "tables of a grammar that derives the empty string alone take no token and refuse any, declared or not, expecting the end of input: nullable rules in a row, right recursion, doubling, 60 nullables in one production, terminals only in unreachable rules")]
+def test_core_parses_the_empty_string(t : T?) {
+    let none : array<int>
+    let row = join([for (i in range(60)); "N{i}"], " ")
+    let sixty = "S: {row}; " + join([for (i in range(60)); "N{i}: "], "; ")
+    for (text in ["S: A B A; A: ; B: ", "S: A S; S: ; A: ", "S: S S; S: ", sixty, "S: A; A: ; D: x E; E: y D"]) {
+        let gb <- grammar(text)
+        same_tables(t, text, gb, rule_of(gb, "S"))
+        let tb <- resolve_precedence(core_most(gb, rule_of(gb, "S")), gb).tables
+        t |> success(lr_parse(tb, none).ok, text)
+        for (id in [0, -1]) {
+            let r <- lr_parse(tb, [id])
+            // no reduce chain shifts a token here, the end of input alone is accepted - spec: ARCHITECTURE.md:187
+            t |> equal(r.ok, false, "{text} on {id}")
+            t |> equal("{r.expected}", "{[tb.eof]}", "{text} on {id}")
+        }
+    }
+}
+
 [test(description = "a grammar whose action or goto table passes 2147483647 cells is refused by the pinned core with the table's name and size, and one of just that many cells is not")]
 def test_core_table_size(t : T?) {
     t |> equal(table_size_fault(47001, 1, 47001), "the goto table is too large: 47001 states by 47001 columns, at most 2147483647 cells")
     t |> equal(table_size_fault(47002, 47001, 2), "the action table is too large: 47002 states by 47001 columns, at most 2147483647 cells")
     t |> equal(table_size_fault(2147483647, 1, 1), "")
+}
+
+[test(description = "a program that gives itself a stack of 8192 bytes builds tables with build_lalr_core, in a process of its own: a grammar with conflicts and one without a terminal", timeout = 300)]
+def test_core_in_a_small_stack(t : T?) {
+    let run <- run_das("_core_small_stack.das")
+    t |> equal(run.rc, 0, run.output)
+    t |> success(find(run.output, "5 states, 1 conflicts\n2 states, 0 conflicts\n") >= 0, run.output)
 }
 
 [test(description = "a reduce/reduce cell of build_lalr_core lists its reduces by ascending production where build_lalr has the order its closures meet them in: a unit cycle, a later production met first, three reduces of which build_lalr's order is neither, two conflicting lookaheads and 65 and 257 of them")]
