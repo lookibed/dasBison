@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""The stand's tables: stand/cells.tsv -> the section between the stand markers of README.md.
+"""The stand's tables and notes: stand/cells.tsv and stand/notes.tsv -> the section between the stand markers of README.md.
 
 usage: gen.py [--check] [--root DIR] [--originals DIR]
 
 Without --check README.md is rewritten; with it nothing is written and the exit code is 1 when README.md differs
-from what would be written. Both refuse (exit 1, one line per finding) a cells.tsv that breaks a rule below, and a
+from what would be written. Both refuse (exit 1, one line per finding) a cells.tsv or a notes.tsv that breaks a rule below, and a
 kept record that is not what its sealed original gives, where the original is on this machine (stand/sealed.py).
+
+A row of notes.tsv is one paragraph: under its table, or under the heading words of its base when it names no table. In
+the note of a table `{record}` is the one record its filled cells come from, and `{<corpus>:<arm>/<arm>}` is the median
+seconds of one pass of the first arm over those of the second in that record, two decimals.
 """
 import argparse
 import csv
@@ -15,10 +19,14 @@ import sys
 
 import sealed
 
-BEGIN = "<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->"
+BEGIN = "<!-- stand:begin (written by stand/gen.py from stand/cells.tsv and stand/notes.tsv) -->"
 END = "<!-- stand:end -->"
-COLUMNS = ["table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
+COLUMNS = ["base", "table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
            "command", "session", "level", "missing", "note"]
+NOTE_COLUMNS = ["base", "table", "text"]
+FIELD = re.compile(r"\{([^{}]*)\}")
+RATIO = re.compile(r"([\w-]+):([\w-]+)/([\w-]+)")
+BASE, PREVIOUS = "2026-12-30", "previous"
 FILLED = ["unit", "measured", "source", "record", "record_sha256", "commits", "command", "session", "level"]
 FIGURES = {"ns/token": "ns_per_token", "ms": "build_ms", "MB": "peak_mb"}
 TABLES = {
@@ -55,12 +63,16 @@ TABLES = {
 }
 
 
-def read_cells(path):
+def read_rows(path, columns):
     with open(path, encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE, strict=True)
-        if reader.fieldnames != COLUMNS:
-            raise ValueError(f"cells.tsv: columns are {reader.fieldnames}, want {COLUMNS}")
+        if reader.fieldnames != columns:
+            raise ValueError(f"{os.path.basename(path)}: columns are {reader.fieldnames}, want {columns}")
         return list(reader)
+
+
+def read_cells(path):
+    return read_rows(path, COLUMNS)
 
 
 def recorded(records, rec):
@@ -70,7 +82,9 @@ def recorded(records, rec):
 
 
 def cell_problems(cell, records):
-    where = f"{cell['table']} / {cell['row']} / {cell['column']}"
+    where = f"{cell['base']} / {cell['table']} / {cell['row']} / {cell['column']}"
+    if cell["base"] not in (BASE, PREVIOUS):
+        return [f"{where}: no such base"]
     table = TABLES.get(cell["table"])
     if table is None or cell["column"] not in table["columns"]:
         return [f"{where}: no such table or column"]
@@ -91,8 +105,10 @@ def cell_problems(cell, records):
     record = recorded(records, cell["record"])
     if record is None or record["manifest_sha256"] != cell["record_sha256"]:
         return out + [f"{where}: record {cell['record']} with manifest {cell['record_sha256'][:12]} is not in records/"]
-    if not record.get("gate", {"counts": True})["counts"]:
-        out.append(f"{where}: the paired gate says the run of {cell['record']} does not count")
+    if not all(record[k]["counts"] for k in ("gate", "control") if k in record):
+        out.append(f"{where}: the A/A control says the run of {cell['record']} does not count")
+    if cell["base"] == BASE and "control" not in record and "gate" not in record:
+        out.append(f"{where}: the record {cell['record']} has no A/A control")
     corpus, _, arm = cell["source"].partition(":")
     figure = record["figures"].get(corpus, {"arms": {}})["arms"].get(arm, {}).get(FIGURES[table["columns"][cell["column"]]])
     if figure != cell["value"]:
@@ -104,23 +120,74 @@ def cell_problems(cell, records):
     return out
 
 
+def grid_problems(cells, base):
+    """The tables of one base: every row whole, and in the present base every table of one record."""
+    out = []
+    for name, table in TABLES.items():
+        own = [c for c in cells if (c["base"], c["table"]) == (base, name)]
+        rows, seen = {c["row"] for c in own}, {(c["row"], c["column"]) for c in own}
+        if not rows:
+            out.append(f"{base} / {name}: no rows")
+        out += [f"{base} / {name} / {r} / {c}: no cell" for r in sorted(rows) for c in table["columns"] if (r, c) not in seen]
+        used = sorted({c["record"] for c in own if c["value"]})
+        if base == BASE and len(used) > 1:
+            out.append(f"{base} / {name}: cells of {len(used)} records: {', '.join(used)}")
+    return out
+
+
 def problems(cells, records):
     out = []
-    seen = {}
+    seen = set()
     session_of = {}
+    base_of = {}
     for cell in cells:
         out += cell_problems(cell, records)
-        key = (cell["table"], cell["row"], cell["column"])
+        key = (cell["base"], cell["table"], cell["row"], cell["column"])
         if key in seen:
             out.append(f"{' / '.join(key)}: two cells")
-        seen[key] = cell
+        seen.add(key)
         if cell["value"] and session_of.setdefault(cell["session"], cell["record_sha256"]) != cell["record_sha256"]:
             out.append(f"{' / '.join(key)}: session {cell['session']} names two records")
-    for name, table in TABLES.items():
-        rows = {c["row"] for c in cells if c["table"] == name}
-        if not rows:
-            out.append(f"{name}: no rows")
-        out += [f"{name} / {r} / {c}: no cell" for r in sorted(rows) for c in table["columns"] if (name, r, c) not in seen]
+        if cell["value"] and base_of.setdefault(cell["record"], cell["base"]) != cell["base"]:
+            out.append(f"{' / '.join(key)}: record {cell['record']} is in two bases")
+    return out + grid_problems(cells, BASE) + grid_problems(cells, PREVIOUS)
+
+
+def note_text(note, cells, records):
+    """(the note as README.md shows it, its fields that name nothing in the record of its table)"""
+    used = {c["record"] for c in cells if c["value"] and (c["base"], c["table"]) == (note["base"], note["table"])}
+    rec = used.pop() if len(used) == 1 else ""
+    figures = ((recorded(records, rec) if rec else None) or {"figures": {}})["figures"]
+    lost = []
+
+    def value(field):
+        if field[1] == "record" and rec:
+            return rec
+        ratio = RATIO.fullmatch(field[1])
+        arms = figures.get(ratio[1], {"arms": {}})["arms"] if ratio else {}
+        pair = [arms[a] for a in ratio.groups()[1:] if "median_s" in arms.get(a, {})] if ratio else []
+        if len(pair) == 2:
+            return f"{pair[0]['median_s'] / pair[0]['passes'] / (pair[1]['median_s'] / pair[1]['passes']):.2f}"
+        lost.append(field[0])
+        return field[0]
+
+    return FIELD.sub(value, note["text"]), lost
+
+
+def note_problems(notes, cells, records):
+    out = []
+    seen = set()
+    for note in notes:
+        key = (note["base"], note["table"])
+        where = f"note {' / '.join(k for k in key if k)}"
+        if note["base"] not in (BASE, PREVIOUS) or note["table"] not in ("", *TABLES):
+            out.append(f"{where}: no such base or table")
+        if not note["text"]:
+            out.append(f"{where}: no text")
+        if key in seen:
+            out.append(f"{where}: two notes")
+        seen.add(key)
+        out += [f"{where}: {field} names nothing in the table's record" for field in note_text(note, cells, records)[1]]
     return out
 
 
@@ -143,33 +210,63 @@ def gate_line(record):
                      for corpus, r in sorted(ratios.items()))
 
 
-def render(cells, records):
+def control_line(record):
+    """The A/A control of a session that has one: per workload each twin's median ratio and the share of all of them."""
+    return "; ".join(f"{workload} " + ", ".join(f"`{arm}` {median:.3f}" for arm, median in sorted(c["medians"].items())) +
+                     f" ({c['share']})" if c else f"{workload} has no twin"
+                     for workload, c in sorted(record.get("control", {}).get("twins", {}).items()))
+
+
+def render_tables(cells, base, level, texts):
+    """The three tables of one base, each with its note, under headings of `level`; what a table measures is said once, in the present base."""
     lines = []
     for name, table in TABLES.items():
         rows = {}
         for c in cells:
-            if c["table"] == name:
+            if (c["base"], c["table"]) == (base, name):
                 rows.setdefault(c["row"], {})[c["column"]] = c
         heads = [f"{c}, {u}" for c, u in table["columns"].items()]
-        lines += [f"### {table['title']}", "", f"Measures: {table['is']}", "", f"Does not measure: {table['is_not']}", "",
-                  "| | " + " | ".join(heads) + " | what ran | session | evidence |",
+        lines += [f"{level} {table['title']}", ""]
+        if base == BASE:
+            lines += [f"Measures: {table['is']}", "", f"Does not measure: {table['is_not']}", ""]
+        lines += ["| | " + " | ".join(heads) + " | what ran | session | evidence |",
                   "|---" * (len(heads) + 4) + "|"]
         for row, by_col in rows.items():
             own = [by_col[c] for c in table["columns"]]
-            texts = [cell_text(c) for c in own] + [joined(c[k] for c in own) for k in ("measured", "session", "level")]
-            lines.append(f"| {row} | " + " | ".join(texts) + " |")
-        lines.append("")
-    sessions = {c["session"]: c for c in cells if c["value"]}
-    lines += ["### Sessions", "",
-              "A session is one run of one plan on one quiet machine. Two figures are compared only inside one session "
-              "and one table.", ""]
-    for session, c in sorted(sessions.items()):
+            shown = [cell_text(c) for c in own] + [joined(c[k] for c in own) for k in ("measured", "session", "level")]
+            lines.append(f"| {row} | " + " | ".join(shown) + " |")
+        lines += ["", *texts.get((base, name), [])]
+    return lines
+
+
+def render_sessions(cells, records, base):
+    lines = []
+    for session, c in sorted({c["session"]: c for c in cells if c["value"] and c["base"] == base}.items()):
         lines.append(f"- `{session}`: record `{c['record']}`, sha256 of its manifest `{c['record_sha256']}`; what it "
                      f"holds is in `stand/records/{c['record']}`.")
+        control = control_line(recorded(records, c["record"]))
+        if control:
+            lines.append(f"  A/A control, median ratio of an arm to its own twin: {control}.")
         ratio = gate_line(recorded(records, c["record"]))
         if ratio:
             lines.append(f"  Automaton only, seconds of the table drive over seconds of the direct-coded drive, median of the "
                          f"paired ratios: {ratio}.")
+    return lines or ["- none"]
+
+
+def render(cells, records, notes=()):
+    texts = {(n["base"], n["table"]): [note_text(n, cells, records)[0], ""] for n in notes}
+    lines = [f"The three tables that follow are the base `{BASE}`: one session per table. The previous base, on older "
+             "commits, has tables of its own after them.", "", *texts.get((BASE, ""), [])]
+    lines += render_tables(cells, BASE, "###", texts)
+    lines += ["### Previous base, older commits", "",
+              "The same three tables, measured earlier on older commits: each measures what its namesake above does. A "
+              f"figure here forms no ratio with one of the base `{BASE}`, whose sessions are others.", "", *texts.get((PREVIOUS, ""), [])]
+    lines += render_tables(cells, PREVIOUS, "####", texts)
+    lines += ["### Sessions", "",
+              "A session is one run of one plan on one quiet machine. Two figures are compared only inside one session "
+              "and one table.", "", f"Base `{BASE}`:", ""]
+    lines += render_sessions(cells, records, BASE) + ["", "Previous base:", ""] + render_sessions(cells, records, PREVIOUS)
     lines += ["", "Each cell's commits, command, record and evidence level are its row of `stand/cells.tsv`."]
     return "\n".join(lines)
 
@@ -190,23 +287,24 @@ def main():
     path = os.path.join(args.root, "README.md")
     try:
         cells = read_cells(os.path.join(stand, "cells.tsv"))
+        notes = read_rows(os.path.join(stand, "notes.tsv"), NOTE_COLUMNS)
         records = os.path.join(stand, "records")
-        found, notes = sealed.problems(records, args.originals)
-        found += problems(cells, records)
+        found, skipped = sealed.problems(records, args.originals)
+        found += problems(cells, records) + note_problems(notes, cells, records)
         with open(path, encoding="utf-8", newline="") as f:
             readme = f.read()
-        want = with_section(readme, render(cells, records)) if not found else readme
+        want = with_section(readme, render(cells, records, notes)) if not found else readme
     except (ValueError, csv.Error) as e:
         print(e)
         return 1
-    if notes:
-        print("\n".join(notes))
+    if skipped:
+        print("\n".join(skipped))
     if found:
         print("\n".join(found))
         return 1
     if args.check:
         if want != readme:
-            print("README.md: the stand section is not what stand/cells.tsv gives; run python3 stand/gen.py")
+            print("README.md: the stand section is not what stand/cells.tsv and stand/notes.tsv give; run python3 stand/gen.py")
             return 1
         print(f"stand: {sum(1 for c in cells if c['value'])} of {len(cells)} cells filled, README.md up to date")
         return 0

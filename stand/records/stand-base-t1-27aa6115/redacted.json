@@ -1,0 +1,307 @@
+{
+ "arms": {
+  "stand-bison-tree": {
+   "build": [
+    "mkdir -p {work}/bt && <path>/clang -O2 -std=gnu17 -I <path>/bison_actions -I <path>/tree -c <path>/c_grammar_tree.tab.c -o {work}/bt/tab.o && <path>/clang -O2 -std=gnu17 -DE5_CHECK -De5_cur=e5_cur_chk -Dyyparse=e5c_yyparse -I <path>/bison -I <path>/check -c <path>/c_grammar.tab.c -o {work}/bt/check.o && <path>/clang -O2 -std=gnu17 -Wall -I <path>/bison_actions -I <path>/tree -I <path>/bison <path>/st_bench.c {work}/bt/tab.o {work}/bt/check.o -o {work}/bt/st_bench"
+   ],
+   "cmd": [
+    "{work}/bt/st_bench",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "stand-bison-tree-aa": {
+   "build": [
+    "mkdir -p {work}/bt && <path>/clang -O2 -std=gnu17 -I <path>/bison_actions -I <path>/tree -c <path>/c_grammar_tree.tab.c -o {work}/bt/tab.o && <path>/clang -O2 -std=gnu17 -DE5_CHECK -De5_cur=e5_cur_chk -Dyyparse=e5c_yyparse -I <path>/bison -I <path>/check -c <path>/c_grammar.tab.c -o {work}/bt/check.o && <path>/clang -O2 -std=gnu17 -Wall -I <path>/bison_actions -I <path>/tree -I <path>/bison <path>/st_bench.c {work}/bt/tab.o {work}/bt/check.o -o {work}/bt/st_bench"
+   ],
+   "cmd": [
+    "{work}/bt/st_bench",
+    "{reps}",
+    "<path>/replay",
+    "{args}"
+   ],
+   "vars": {
+    "reps": "30"
+   }
+  },
+  "stand-clang-start": {
+   "build": [
+    "mkdir -p {work}/cl && <path>/clang -O2 -std=gnu17 -Wall <path>/clang_loop.c -o {work}/cl/clang_loop"
+   ],
+   "cmd": [
+    "{work}/cl/clang_loop",
+    "<path>/i",
+    "start",
+    "{args}",
+    "--",
+    "<path>/clang",
+    "-target",
+    "x86_64-unknown-linux-gnu",
+    "-funsigned-char",
+    "-w",
+    "-undef",
+    "-fsyntax-only"
+   ],
+   "vars": {}
+  },
+  "stand-clang-syntax": {
+   "build": [
+    "mkdir -p {work}/cl && <path>/clang -O2 -std=gnu17 -Wall <path>/clang_loop.c -o {work}/cl/clang_loop"
+   ],
+   "cmd": [
+    "{work}/cl/clang_loop",
+    "<path>/i",
+    "syntax",
+    "{args}",
+    "--",
+    "<path>/clang",
+    "-target",
+    "x86_64-unknown-linux-gnu",
+    "-funsigned-char",
+    "-w",
+    "-undef",
+    "-fsyntax-only"
+   ],
+   "vars": {}
+  },
+  "stand-lr-live-jit": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive bcffd74e frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive ab1fab2 | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "lr",
+    "reps": "30"
+   }
+  },
+  "stand-rd-jit": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive bcffd74e frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive ab1fab2 | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "rd",
+    "reps": "30"
+   }
+  },
+  "stand-rd-jit-aa": {
+   "build": [
+    "mkdir -p {work}/m/dasBison {work}/m/a/b/c && git -C {tree} archive bcffd74e frontend | tar -x -C {work}/m && git -C {tree} archive fce86e7d frontend/include | tar -x -C {work}/m && git -C <path>/dasBison archive ab1fab2 | tar -x -C {work}/m/dasBison && cp <path>/parser_bench_fe.das {work}/m/a/b/c/parser_bench_fe.das"
+   ],
+   "cmd": [
+    "<path>/daslang",
+    "-load_module",
+    "<path>/dasCRuntime",
+    "-load_module",
+    "<path>/c_runtime",
+    "-load_module",
+    "<path>/dasFlex",
+    "-load_module",
+    "{work}/m/dasBison",
+    "-jit",
+    "{work}/m/a/b/c/parser_bench_fe.das",
+    "--",
+    "{kind}",
+    "{reps}",
+    "{args}"
+   ],
+   "vars": {
+    "kind": "rd",
+    "reps": "30"
+   }
+  }
+ },
+ "busy_percent": 1,
+ "commits": {
+  "das_root": "d1a56bff29ca57cfa496471101bee57a02879810",
+  "flex_root": "a1cd8ca43c0ef189e203eb899628e6f22cb4defb",
+  "tree": "bcffd74e2c16c724a0d1c5b28fa7a1d75debc8d8"
+ },
+ "control": {
+  "counts": true,
+  "reasons": [],
+  "twins": {
+   "doom": {
+    "medians": {
+     "stand-bison-tree": 0.9993,
+     "stand-rd-jit": 1.0002
+    },
+    "share": "14 of 14 A/A ratios within 1.00 +- 0.05"
+   },
+   "doom-clang": null,
+   "lua": {
+    "medians": {
+     "stand-bison-tree": 0.9988,
+     "stand-rd-jit": 1.0114
+    },
+    "share": "14 of 14 A/A ratios within 1.00 +- 0.05"
+   },
+   "lua-clang": null
+  }
+ },
+ "figures": {
+  "doom": {
+   "arms": {
+    "stand-bison-tree": {
+     "max_s": 0.6518365,
+     "median_s": 0.642651704,
+     "min_s": 0.638361101,
+     "ns_per_token": "34.78",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-bison-tree-aa": {
+     "max_s": 0.650775902,
+     "median_s": 0.643882704,
+     "min_s": 0.639135804,
+     "ns_per_token": "34.85",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-clang-net": {
+     "median_s": 0.26304559299999997,
+     "ns_per_token": "427.1",
+     "passes": 1
+    },
+    "stand-lr-live-jit": {
+     "max_s": 1.850052,
+     "median_s": 1.796712,
+     "min_s": 1.777262,
+     "ns_per_token": "97.24",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-rd-jit": {
+     "max_s": 0.318447,
+     "median_s": 0.312523,
+     "min_s": 0.309739,
+     "ns_per_token": "16.91",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-rd-jit-aa": {
+     "max_s": 0.318469,
+     "median_s": 0.312471,
+     "min_s": 0.311189,
+     "ns_per_token": "16.91",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 615904
+  },
+  "lua": {
+   "arms": {
+    "stand-bison-tree": {
+     "max_s": 0.462099001,
+     "median_s": 0.457033399,
+     "min_s": 0.4527541,
+     "ns_per_token": "37.64",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-bison-tree-aa": {
+     "max_s": 0.461103202,
+     "median_s": 0.458384,
+     "min_s": 0.452389501,
+     "ns_per_token": "37.75",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-clang-net": {
+     "median_s": 0.17841429799999997,
+     "ns_per_token": "440.8",
+     "passes": 1
+    },
+    "stand-lr-live-jit": {
+     "max_s": 1.277328,
+     "median_s": 1.26393,
+     "min_s": 1.259486,
+     "ns_per_token": "104.1",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-rd-jit": {
+     "max_s": 0.257149,
+     "median_s": 0.254414,
+     "min_s": 0.250655,
+     "ns_per_token": "20.95",
+     "passes": 30,
+     "runs": 7
+    },
+    "stand-rd-jit-aa": {
+     "max_s": 0.257279,
+     "median_s": 0.250812,
+     "min_s": 0.250529,
+     "ns_per_token": "20.66",
+     "passes": 30,
+     "runs": 7
+    }
+   },
+   "tokens": 404732
+  }
+ },
+ "manifest_sha256": "e55b5da4d721dd4ccbe6746cdbc4937196066c358016626cce6bb937d428f109",
+ "measured": "П1 BASE RE-SEAL, table 1, FULL PARSE WITH TREE, on c2das-re bcffd74e, dasBison ab1fab2, dasFlex a1cd8ca, daslang d1a56bff29, clang 22.1.8, GNU Bison 3.8.2. doom / lua: in-process parse seconds SUMMED over 30 passes, per unit; doom-clang / lua-clang: wall seconds of the whole command. The das parsers read the corpora with frontend/include of fce86e7d, the commit the recorded streams come from, so every doom / lua arm parses the same tokens. stand-rd-jit (twin -aa) = the hand-written parser building the AST, -jit; stand-lr-live-jit = the dasBison LR parser building the AST, -jit; stand-bison-tree (twin -aa) = GNU Bison's C parser of the same grammar over the recorded token kinds, clang -O2, one generic node per reduction and one leaf per token: not our AST, no types, no positions, no semantic checks, no lexer; stand-clang-syntax = one `clang -fsyntax-only` process per preprocessed unit; stand-clang-start = as many clang processes on an empty unit. PREDICTION_BASE.md sha256 2128a31606bcac6bfd914a573f63e1eab5dedd8bd636a4f4a2f901823e65ee74.",
+ "metric": {
+  "kind": "stdout_regex",
+  "pattern": "^parse_s=([0-9.]+)$"
+ },
+ "plan_id": "stand-base-t1",
+ "plan_sha256": "27aa6115bb101062a4888a1622f55e2d2aa47fe9949752e62e92942ca38e6382",
+ "quiet": true,
+ "run_dates": [
+  "2026-12-30T08:28:38+0300",
+  "2026-12-30T08:35:11+0300"
+ ],
+ "runs": {
+  "invalid": 0,
+  "total": 98,
+  "valid": 98
+ },
+ "samples": 7,
+ "tools": {
+  "bench-ab sha256": "d79b559cebf96d29c87c8b66658feba0cf25d77a184772122c5fd6efc4136214",
+  "cc": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0",
+  "clang": "Ubuntu clang version 18.1.8 (++20240731024944+3b5b5c1ec4a3-1~exp1~20240731145000.144)",
+  "cpu": "AMD Ryzen 7 7435HS",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "python": "3.10.12"
+ }
+}
