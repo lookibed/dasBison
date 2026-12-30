@@ -5,8 +5,8 @@ MANIFEST.sha256 is the record's own listing, the sha256 of each of its files. re
 record: the figures, the commands, the commits and the tool versions, with every absolute path cut to its last part and
 no host name. redacted.sha256 is the sha256 of redacted.json, so a figure edited in the kept summary is refused on a
 machine that has no originals. A record whose metric is build_ms is a table build: its figures are the milliseconds of
-the builder's call and the peak memory of each arm, and it has no tokens. <id> is the
-record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
+the builder's call and the peak memory of each arm, and it has no tokens. `gate` or `control` says whether the run counts
+(stand/pairs.py). <id> is the record's path under the folder of the originals, which --originals or STAND_ORIGINALS names.
 
 usage: sealed.py --originals DIR <id>...      writes stand/records/<id>/ from DIR/<id>
 """
@@ -16,12 +16,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 
 import pairs
 
 ABSOLUTE = re.compile(r"(?<![\w.}/])/(?:[^\s/'\"`;:,()]+/)+([^\s/'\"`;:,()]*)")
 LEFT = re.compile(r"/(?:root|home|mnt|Users)\b")
+NO_CONTROL = ("parser-refs", "kc-rerun", "stand-t3")  # plans whose kept summaries do not judge their twins
 BUILD_METRIC = "^build_ms="
 UNITS = re.compile(r"^units=([0-9]+) toks=([0-9]+) reps=([0-9]+)$", re.M)
 KEPT = ("MANIFEST.sha256", "redacted.json", "redacted.sha256")
@@ -76,8 +78,9 @@ def figures(rec, cells):
                      "ns_per_token": figure(c["median"] / passes, tokens)} for arm, c in arms.items()}
         clang = cells.get(workload + "-clang")
         if clang:
-            net = clang["clang-syntax"]["median"] - clang["clang-start"]["median"]
-            own["clang-net"] = {"median_s": net, "passes": 1, "ns_per_token": figure(net, tokens)}
+            prefix = "stand-" if "stand-clang-syntax" in clang else ""
+            net = clang[prefix + "clang-syntax"]["median"] - clang[prefix + "clang-start"]["median"]
+            own[prefix + "clang-net"] = {"median_s": net, "passes": 1, "ns_per_token": figure(net, tokens)}
         out[workload] = {"tokens": tokens, "arms": own}
     return out
 
@@ -97,7 +100,6 @@ def redacted(rec):
     plan, env, summary = (read_json(os.path.join(rec, n)) for n in ("plan.json", "env.json", "summary.json"))
     prep, host = env["prep"], env["prep"]["host"]
     busy = re.search(r"busy=([0-9]+)%", summary["quiet"])
-    names = {a["name"] for a in plan["arms"]}
     figures_of = build_figures if plan["metric"].get("pattern", "").startswith(BUILD_METRIC) else figures
     out = {
         "manifest_sha256": sha256(os.path.join(rec, "MANIFEST.sha256")),
@@ -118,9 +120,12 @@ def redacted(rec):
                              "vars": a.get("vars", {})} for a in plan["arms"]},
         "figures": figures_of(rec, summary["cells"]),
     }
-    if {pairs.T, pairs.T_AA, pairs.D, pairs.D_AA} <= names:
+    if pairs.paired(plan):
         _, reasons, ratios = pairs.judge(rec)
         out["gate"] = {"counts": not reasons, "reasons": [redact(r, host) for r in reasons], "table / direct-coded": ratios}
+    elif plan["id"] not in NO_CONTROL:
+        _, reasons, twins = pairs.judge_twins(rec)
+        out["control"] = {"counts": not reasons, "reasons": [redact(r, host) for r in reasons], "twins": twins}
     text = json.dumps(out, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
     if LEFT.search(text) or host in text:
         raise ValueError(f"{plan['id']}: a path or the host name is left after the redaction")
@@ -131,6 +136,16 @@ def write_sum(folder):
     """Writes redacted.sha256 of a kept record."""
     with open(os.path.join(folder, "redacted.sha256"), "w", encoding="utf-8", newline="") as f:
         f.write(f"{sha256(os.path.join(folder, 'redacted.json'))}  redacted.json\n")
+
+
+def keep(original, folder):
+    """Writes the three kept files of the record at `original`; nothing is written when its summary cannot be made."""
+    text = redacted(original)
+    os.makedirs(folder, exist_ok=True)
+    shutil.copyfile(os.path.join(original, "MANIFEST.sha256"), os.path.join(folder, "MANIFEST.sha256"))
+    with open(os.path.join(folder, "redacted.json"), "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    write_sum(folder)
 
 
 def original_problems(rec):
@@ -192,15 +207,7 @@ def main():
         if broken:
             print("\n".join(f"{rec}: {p}" for p in broken))
             return 1
-        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "records", rec)
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(original, "MANIFEST.sha256"), "rb") as f:
-            manifest = f.read()
-        with open(os.path.join(folder, "MANIFEST.sha256"), "wb") as f:
-            f.write(manifest)
-        with open(os.path.join(folder, "redacted.json"), "w", encoding="utf-8", newline="") as f:
-            f.write(redacted(original))
-        write_sum(folder)
+        keep(original, os.path.join(os.path.dirname(os.path.abspath(__file__)), "records", rec))
     return 0
 
 

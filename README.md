@@ -269,15 +269,21 @@ checkout beside the dasBison one (`<dir>/dasBison`, `<dir>/dasFlex`).
 ## Stand
 
 Speed figures of the C grammar, by kind: a full parse, the automaton alone and the table build are three tables, and no
-figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv`; `python3 stand/gen.py
---check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
+figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv` and the notes beside them from
+`stand/notes.tsv`; `python3 stand/gen.py --check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
 value the record holds. An empty cell says what is missing. `stand/records` holds the sha256 of each sealed file and a
 generated summary with its own sha256, so a figure edited in a summary is refused anywhere; `--originals <dir>` or
 `STAND_ORIGINALS` names the folder of the sealed records, and the check then compares both with them - only that
-comparison shows a summary and its sha256 rewritten together. `python3 stand/pairs.py <record>` reads the paired ratio of the table drive to the direct-coded
-drive out of one sealed run, and says whether that run counts.
+comparison shows a summary and its sha256 rewritten together. `python3 stand/pairs.py <record>` says whether a sealed run
+counts - each arm that has a twin is in step with it - and reads the paired ratio of the table drive to the direct-coded drive
+out of a run that has both with their twins. `python3 stand/fill_base.py <record> <record> <record>` fills the present base from
+its three sealed records, one per table, and writes nothing when one of them does not count.
 
-<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
+<!-- stand:begin (written by stand/gen.py from stand/cells.tsv and stand/notes.tsv) -->
+The three tables that follow are the base `2026-12-30`: one session per table. The previous base, on older commits, has tables of its own after them.
+
+Note: between the two bases the same code reads about 9 % slower on this machine, cause UNKNOWN (probe: the plan of record `parser-refs-86abb7f5` rerun unchanged on a quiet machine); ratios are read only inside one run. This is an indication, level E2: in record `stand-ab-t1-5413b6a8` the recursive-descent parser at the previous base's commits (c2das-re fce86e7d, dasBison 30d895e) reads 16.26 ns/token on doom, where record `parser-refs-86abb7f5` reads 14.94. Record `stand-ab-t1-5413b6a8` is not sealed for quoting: the machine is not quiet during its run, and its doom A/A twin reads 1.046 of its arm. No table cell holds a figure of it.
+
 ### Full parse with tree
 
 Measures: nanoseconds per preprocessed token of one pass over a corpus (PureDOOM, Lua): the parser reads the preprocessed tokens and builds its tree. Every daslang parser runs under `-jit`.
@@ -286,11 +292,13 @@ Does not measure: an automaton without its actions, the building of tables, prep
 
 | | doom, ns/token | lua, ns/token | what ran | session | evidence |
 |---|---|---|---|---|---|
-| RD (hand-written recursive descent) | 14.94 | 18.65 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-table (dasBison) | 85.95 | 90.59 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-code (direct-coded) | not measured: a direct-coded driver of the C grammar with its actions | not measured: a direct-coded driver of the C grammar with its actions | - | - | - |
-| GNU Bison with actions | not measured: a GNU Bison parser of the C grammar whose actions build the tree | not measured: a GNU Bison parser of the C grammar whose actions build the tree | - | - | - |
-| clang `-fsyntax-only` | 416.6 | 439.7 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | parser-refs-86abb7f5 | E3 PROPERTY |
+| RD (hand-written recursive descent) | 16.91 | 20.95 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | stand-base-t1-27aa6115 | E3 PROPERTY |
+| LR-table (dasBison) | 97.24 | 104.1 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | stand-base-t1-27aa6115 | E3 PROPERTY |
+| LR-code (direct-coded) | not measured: a direct-coded driver of the C grammar with its actions - filled by item П5 | not measured: a direct-coded driver of the C grammar with its actions - filled by item П5 | - | - | - |
+| GNU Bison with actions | 34.78 | 37.64 | other scope: reference row - Bison 3.8.2's C parser of our C grammar, clang -O2, over the recorded token kinds; its tree is one generic node per reduction (production number, pointers to its children) and one leaf per token (kind, index in the stream), one separate tree per recorded parse. It is NOT our parsers' AST: no node kinds or types, no source positions, no symbols, no semantic checks, and no lexer or typedef-name lookup runs (the recording already holds their answers) | stand-base-t1-27aa6115 | E3 PROPERTY |
+| clang `-fsyntax-only` | 427.1 | 440.8 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | stand-base-t1-27aa6115 | E3 PROPERTY |
+
+Reference line for the speed goal, inside the sealed run `stand-base-t1-27aa6115`, each figure the median seconds of an arm over the median seconds of RD: GNU Bison's C parser of the same grammar, building a generic tree, reads 2.06 x RD on doom and 1.80 x RD on lua; our LR-table parser reads 5.75 x RD on doom and 4.97 x RD on lua. The Bison tree is NOT our parsers' tree: it has no node kinds or types, no positions and no symbols, and its parser runs no semantic checks, no lexer and no typedef lookup, so its ratio is no like-for-like bound for ours.
 
 ### Automaton only
 
@@ -300,17 +308,47 @@ Does not measure: a parse - there is no lexer and no tree. The replay drive move
 
 | | doom, ns/token | lua, ns/token | what ran | session | evidence |
 |---|---|---|---|---|---|
-| LR-table (dasBison, replay drive) | 40.59 | 43.31 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-code (direct-coded) | 18.81 | 21.14 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-td-9cadaa18 | E3 PROPERTY |
-| GNU Bison | 29.50 | 32.26 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | parser-refs-86abb7f5 | E3 PROPERTY |
-| GNU Bison, `most` | 26.50 | 28.78 | automaton only: the same with `lr.default-reduction=most` | parser-refs-86abb7f5 | E3 PROPERTY |
-| dasLR1 executor | not measured: a run of dasLR1's own executor over the recorded kinds | not measured: a run of dasLR1's own executor over the recorded kinds | - | - | - |
+| LR-table (dasBison, replay drive) | 42.21 | 44.87 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | stand-base-t2-b03e9339 | E3 PROPERTY |
+| LR-code (direct-coded) | 19.00 | 22.02 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-base-t2-b03e9339 | E3 PROPERTY |
+| GNU Bison | 30.12 | 32.88 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | stand-base-t2-b03e9339 | E3 PROPERTY |
+| GNU Bison, `most` | 27.17 | 29.46 | automaton only: the same with `lr.default-reduction=most` | stand-base-t2-b03e9339 | E3 PROPERTY |
+| dasLR1 executor | 160.3 | 155.6 | automaton only: dasLR1's own acceptor over the resolved tables (dasBison's precedence and defaults applied, no conflict left to fork at), from the pinned core (fork commit 0273e7f7b5), recorded kinds, `-jit` | stand-base-t2-b03e9339 | E3 PROPERTY |
 
 ### Table build
 
 Measures: one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy scope peak of the arm's one prep run. Shown to one decimal; `stand/cells.tsv` holds the record's figure.
 
 Does not measure: the speed of a parser over those tables, or the memory of the builder alone: the scope also holds daslang, the compiled program and the runner that starts it.
+
+| | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
+|---|---|---|---|---|---|---|---|
+| dasBison | 548.2 | 88.9 | 63.4 | 131.4 | table build: one call of dasBison's `build_lalr` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-base-t3-2da21fed | E3 PROPERTY |
+| dasLR1 | 6408.6 | 1186.2 | 466.9 | 531.6 | table build: one call of dasLR1's `build_grammar` on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-base-t3-2da21fed | E3 PROPERTY |
+| dasLR1 + fork PR 121 | 551.3 | 72.3 | 66.8 | 134.5 | table build: one call of dasLR1's `build_grammar` with `lr1.das` of fork PR 121 on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-base-t3-2da21fed | E3 PROPERTY |
+| dasLR1 pinned core (fork commit 0273e7f7b5, the copy dasBison carries) | 556.4 | 73.4 | 67.4 | 134.4 | table build: one call of `build_grammar` of the pinned core on the C grammar (812 states), table build only; table build: whole-process heavy scope peak from prep of one builder call on the C grammar (812 states), not builder-only | stand-base-t3-2da21fed | E3 PROPERTY |
+
+### Previous base, older commits
+
+The same three tables, measured earlier on older commits: each measures what its namesake above does. A figure here forms no ratio with one of the base `2026-12-30`, whose sessions are others.
+
+#### Full parse with tree
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| RD (hand-written recursive descent) | 14.94 | 18.65 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-table (dasBison) | 85.95 | 90.59 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| clang `-fsyntax-only` | 416.6 | 439.7 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | parser-refs-86abb7f5 | E3 PROPERTY |
+
+#### Automaton only
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| LR-table (dasBison, replay drive) | 40.59 | 43.31 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-code (direct-coded) | 18.81 | 21.14 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-td-9cadaa18 | E3 PROPERTY |
+| GNU Bison | 29.50 | 32.26 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | parser-refs-86abb7f5 | E3 PROPERTY |
+| GNU Bison, `most` | 26.50 | 28.78 | automaton only: the same with `lr.default-reduction=most` | parser-refs-86abb7f5 | E3 PROPERTY |
+
+#### Table build
 
 | | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
 |---|---|---|---|---|---|---|---|
@@ -321,6 +359,17 @@ Does not measure: the speed of a parser over those tables, or the memory of the 
 ### Sessions
 
 A session is one run of one plan on one quiet machine. Two figures are compared only inside one session and one table.
+
+Base `2026-12-30`:
+
+- `stand-base-t1-27aa6115`: record `stand-base-t1-27aa6115`, sha256 of its manifest `e55b5da4d721dd4ccbe6746cdbc4937196066c358016626cce6bb937d428f109`; what it holds is in `stand/records/stand-base-t1-27aa6115`.
+  A/A control, median ratio of an arm to its own twin: doom `stand-bison-tree` 0.999, `stand-rd-jit` 1.000 (14 of 14 A/A ratios within 1.00 +- 0.05); doom-clang has no twin; lua `stand-bison-tree` 0.999, `stand-rd-jit` 1.011 (14 of 14 A/A ratios within 1.00 +- 0.05); lua-clang has no twin.
+- `stand-base-t2-b03e9339`: record `stand-base-t2-b03e9339`, sha256 of its manifest `58ce798dac45f7e8690fd9521e134d2b51886debc489afe296fa5b9fa36767c8`; what it holds is in `stand/records/stand-base-t2-b03e9339`.
+  A/A control, median ratio of an arm to its own twin: doom `stand-daslr1-exec` 0.991, `stand-lr-replay-jit` 1.005 (14 of 14 A/A ratios within 1.00 +- 0.05); lua `stand-daslr1-exec` 1.002, `stand-lr-replay-jit` 1.009 (14 of 14 A/A ratios within 1.00 +- 0.05).
+- `stand-base-t3-2da21fed`: record `stand-base-t3-2da21fed`, sha256 of its manifest `d18d8905a17d38bf80beaf74bbe9d84a77666847f9c49a32fc8d99557ed391e1`; what it holds is in `stand/records/stand-base-t3-2da21fed`.
+  A/A control, median ratio of an arm to its own twin: cgrammar `stand-daslr1-core-interp` 1.016, `stand-daslr1-core-jit` 1.000, `stand-daslr1-jit` 0.996, `stand-daslr1-pr121-jit` 0.997 (27 of 28 A/A ratios within 1.00 +- 0.05).
+
+Previous base:
 
 - `parser-refs-86abb7f5`: record `parser-refs-86abb7f5`, sha256 of its manifest `9bdac18478cfed63e25ceac858a047dbd1658288e73c7212dee73527d42bcf9e`; what it holds is in `stand/records/parser-refs-86abb7f5`.
 - `stand-t3-c7a0ed39`: record `stand-t3-c7a0ed39`, sha256 of its manifest `72ccec1a26593fde1fb467e45915dd4e9a338c29aed19cd96685cd55524f4283`; what it holds is in `stand/records/stand-t3-c7a0ed39`.
