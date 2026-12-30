@@ -274,8 +274,10 @@ figure of one belongs in another. `python3 stand/gen.py` writes them from `stand
 value the record holds. An empty cell says what is missing. `stand/records` holds the sha256 of each sealed file and a
 generated summary with its own sha256, so a figure edited in a summary is refused anywhere; `--originals <dir>` or
 `STAND_ORIGINALS` names the folder of the sealed records, and the check then compares both with them - only that
-comparison shows a summary and its sha256 rewritten together. `python3 stand/pairs.py <record>` reads the paired ratio of the table drive to the direct-coded
-drive out of one sealed run, and says whether that run counts.
+comparison shows a summary and its sha256 rewritten together. `python3 stand/pairs.py <record>` says whether a sealed run
+counts - each arm that has a twin is in step with it - and reads the paired ratio of the table drive to the direct-coded drive
+out of a run that has both with their twins. `python3 stand/fill_base.py <record> <record> <record>` fills the present base from
+its three sealed records, one per table, and writes nothing when one of them does not count.
 
 <!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
 The three tables that follow are the base `2026-12-30`: one session per table. The previous base, on older commits, has tables of its own after them.

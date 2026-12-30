@@ -94,8 +94,10 @@ def cell_problems(cell, records):
     record = recorded(records, cell["record"])
     if record is None or record["manifest_sha256"] != cell["record_sha256"]:
         return out + [f"{where}: record {cell['record']} with manifest {cell['record_sha256'][:12]} is not in records/"]
-    if not record.get("gate", {"counts": True})["counts"]:
-        out.append(f"{where}: the paired gate says the run of {cell['record']} does not count")
+    if not all(record[k]["counts"] for k in ("gate", "control") if k in record):
+        out.append(f"{where}: the A/A control says the run of {cell['record']} does not count")
+    if cell["base"] == BASE and "control" not in record and "gate" not in record:
+        out.append(f"{where}: the record {cell['record']} has no A/A control")
     corpus, _, arm = cell["source"].partition(":")
     figure = record["figures"].get(corpus, {"arms": {}})["arms"].get(arm, {}).get(FIGURES[table["columns"][cell["column"]]])
     if figure != cell["value"]:
@@ -159,6 +161,13 @@ def gate_line(record):
                      for corpus, r in sorted(ratios.items()))
 
 
+def control_line(record):
+    """The A/A control of a session that has one: per workload each twin's median ratio and the share of all of them."""
+    return "; ".join(f"{workload} " + ", ".join(f"`{arm}` {median:.3f}" for arm, median in sorted(c["medians"].items())) +
+                     f" ({c['share']})" if c else f"{workload} has no twin"
+                     for workload, c in sorted(record.get("control", {}).get("twins", {}).items()))
+
+
 def render_tables(cells, base, level):
     """The three tables of one base under headings of `level`; what a table measures is said once, in the present base."""
     lines = []
@@ -186,6 +195,9 @@ def render_sessions(cells, records, base):
     for session, c in sorted({c["session"]: c for c in cells if c["value"] and c["base"] == base}.items()):
         lines.append(f"- `{session}`: record `{c['record']}`, sha256 of its manifest `{c['record_sha256']}`; what it "
                      f"holds is in `stand/records/{c['record']}`.")
+        control = control_line(recorded(records, c["record"]))
+        if control:
+            lines.append(f"  A/A control, median ratio of an arm to its own twin: {control}.")
         ratio = gate_line(recorded(records, c["record"]))
         if ratio:
             lines.append(f"  Automaton only, seconds of the table drive over seconds of the direct-coded drive, median of the "

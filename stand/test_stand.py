@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The stand's own tests: README.md against cells.tsv, the refusals of gen.py, and pairs.py on synthetic records."""
+"""The stand's own tests: README.md against cells.tsv, the refusals of gen.py, and pairs.py and fill_base.py on synthetic
+records."""
 import csv
 import hashlib
 import json
@@ -16,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
+import fill_base  # noqa: E402
 import gen  # noqa: E402
 import pairs  # noqa: E402
 import sealed  # noqa: E402
@@ -146,6 +148,7 @@ class Tables(unittest.TestCase):
         kept = dict(present)
         present.update({k: v for k, v in cell.items() if k not in ("base", "row")})
         self.refused(f"record {RECORD} is in two bases")
+        self.refused(f"the record {RECORD} has no A/A control")
         present.update(kept)
         cells = [dict.fromkeys(gen.COLUMNS, "") | {"base": gen.BASE, "table": "T1", "row": "r", "column": c, "value": "1",
                                                    "record": c} for c in ("doom", "lua")]
@@ -384,7 +387,7 @@ class Build(Synthetic):
 
     def build_record(self, metric="build_ms", question="one builder call", variables=None):
         self.record()
-        plan = {"id": "synthetic", "samples": 7, "question": question, "workloads": [{"name": "cgrammar"}],
+        plan = {"id": sealed.NO_CONTROL[-1], "samples": 7, "question": question, "workloads": [{"name": "cgrammar"}],
                 "metric": {"kind": "stdout_regex", "pattern": f"^{metric}=([0-9.]+)$"},
                 "arms": [{"name": a, "cmd": [BOX + "/bin/daslang", *mode, "{args}"], "vars": variables or {}}
                          for a, (mode, _, _) in self.ARMS.items()]}
@@ -412,7 +415,7 @@ class Build(Synthetic):
         self.assertEqual(kept["figures"], {"cgrammar": {"arms": {
             "b-interp": {"build_ms": "549.433", "min_ms": 548.433, "max_ms": 550.433, "runs": 7, "peak_mb": "63.127552"},
             "b-jit": {"build_ms": "88.139", "min_ms": 87.139, "max_ms": 89.139, "runs": 7, "peak_mb": "130.879488"}}}})
-        self.assertNotIn("gate", kept)
+        self.assertFalse({"gate", "control"} & set(kept))
         self.assertEqual(kept["arms"]["b-jit"]["cmd"], ["<path>/daslang", "-jit", "{args}"])
         self.assertEqual(sealed.problems(self.records, self.originals), ([], []))
         self.write("prep/arm-b-jit.json", json.dumps({"arm": "b-jit", "scope_memory_peak": 1}))
@@ -453,6 +456,190 @@ class Build(Synthetic):
                 self.build_record(**leak)
                 with self.assertRaises(ValueError):
                     sealed.redacted(self.rec)
+
+
+class Base(unittest.TestCase):
+    """fill_base.py on three synthetic records of made-up seconds, in a copy of the stand."""
+
+    PLAN_SHA = {"T1": "11aa" * 16, "T2": "22bb" * 16, "T3": "33cc" * 16}
+    ARMS = {"T1": ["stand-rd-jit", "stand-rd-jit-aa", "stand-lr-live-jit", "stand-bison-tree", "stand-bison-tree-aa",
+                   "stand-clang-start", "stand-clang-syntax"],
+            "T2": ["stand-lr-replay-jit", "stand-lr-replay-jit-aa", "stand-t", "stand-d", "stand-bison-c", "stand-bison-c-most",
+                   "stand-daslr1-exec", "stand-daslr1-exec-aa"],
+            "T3": ["stand-dasbison-interp", "stand-dasbison-jit", "stand-daslr1-interp", "stand-daslr1-jit", "stand-daslr1-jit-aa",
+                   "stand-daslr1-pr121-interp", "stand-daslr1-pr121-jit", "stand-daslr1-core-interp", "stand-daslr1-core-interp-aa",
+                   "stand-daslr1-core-jit"]}
+    QUESTION = "on " + ", ".join(f"{name} {commit}" for name, commit in fill_base.HEADS.items())
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.join(tmp.name, "repo")
+        self.originals = os.path.join(tmp.name, "originals")
+        shutil.copytree(HERE, os.path.join(self.root, "stand"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(os.path.join(ROOT, "README.md"), self.root)
+        self.folders = [self.record(t) for t in ("T1", "T2", "T3")]
+
+    def record(self, table, quiet="quiet: test busy=1%", rough=False, change=None, twin=1.0, question=QUESTION, name=None,
+               without=(), das_root=fill_base.HEADS["daslang"]):
+        """Writes the record of one table; arm k takes k + 1 seconds, a twin 1 / twin of its arm."""
+        plan_id = f"stand-base-{table.lower()}"
+        folder = os.path.join(self.originals, name or f"{plan_id}-{self.PLAN_SHA[table][:8]}")
+        arms = [a for a in self.ARMS[table] if a not in without]
+        loads = {"T1": ["doom", "lua", "doom-clang", "lua-clang"], "T2": ["doom", "lua"], "T3": ["cgrammar"]}[table]
+        plan_arms = []
+        for a in arms:
+            of = [w for w in loads if w.endswith("-clang") == ("-clang-" in a)]
+            plan_arms.append({"name": a, "cmd": [BOX + "/bin/tool"] + ["-jit"] * a.replace("-aa", "").endswith("-jit"), "workloads": of})
+        seconds = {a: float(self.ARMS[table].index(a) + 1) for a in arms}
+        seconds.update({a: seconds[a[:-3]] / twin for a in arms if a.endswith("-aa")})
+        runs = []
+        for w in loads:
+            own = [a["name"] for a in plan_arms if w in a["workloads"]]
+            for s in range(1, 8):
+                for pos, a in enumerate(own):
+                    runs.append({"workload": w, "sample": s, "position": pos, "arm": a, "metric": seconds[a], "valid": True,
+                                 "start_ns": len(runs)})
+        order = [{k: r[k] for k in ("workload", "sample", "position", "arm")} for r in runs]
+        if change:
+            change(runs)
+        cells = {w: {a["name"]: Synthetic.cell([seconds[a["name"]]] * 7) for a in plan_arms if w in a["workloads"]} for w in loads}
+        metric = "build_ms" if table == "T3" else "parse_s"
+        roots = {f"{arms[0]}:das_root": {"commit": das_root + "0" * 30, "path": BOX}}
+        prep = {"host": "somebox", "roots": roots, "tree_commit": "c1", "tool_sha256": "t" * 64, "cc": "", "clang": "",
+                "python": "", "kernel": "", "cpu": ""}
+        files = {
+            "plan.json": {"id": plan_id, "samples": 7, "question": question, "workloads": [{"name": w} for w in loads],
+                          "metric": {"kind": "stdout_regex", "pattern": f"^{metric}=([0-9.]+)$"}, "arms": plan_arms},
+            "order.json": order, "artifacts.json": {f"{BOX}/stream_{c}.txt": {"sha256": c * 16} for c in ("doom", "lua")},
+            "summary.json": {"cells": cells, "plan_sha256": self.PLAN_SHA[table], "quiet": quiet, "runs": {"total": len(runs)}},
+            "env.json": {"prep": prep, "run": {"rough": rough, "start_date": "a", "end_date": "b"}},
+            **{f"prep/arm-{a}.json": {"arm": a, "scope_memory_peak": 1000000 * (i + 50)} for i, a in enumerate(arms)}}
+        texts = {n: json.dumps(v) for n, v in files.items()}
+        texts["report.md"] = quiet + "\n"
+        texts["raw/samples.jsonl"] = "".join(json.dumps(r) + "\n" for r in runs)
+        if table != "T3":
+            texts.update({f"prep/out/{w}__{arms[0]}.txt": "units=2 toks=1000002 reps=30\n" for w in ("doom", "lua")})
+        for n, text in texts.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, n)), exist_ok=True)
+            with open(os.path.join(folder, n), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+        with open(os.path.join(folder, "MANIFEST.sha256"), "w", encoding="utf-8", newline="") as f:
+            f.writelines(f"{sealed.sha256(os.path.join(folder, n))}  {n}\n" for n in sorted(texts))
+        return folder
+
+    def fill(self, *folders):
+        return run("fill_base.py", "--root", self.root, *(folders or self.folders))
+
+    def tree(self):
+        """Every file of the copy with its sha256."""
+        return {os.path.join(d, n): sealed.sha256(os.path.join(d, n)) for d, _, names in os.walk(self.root) for n in names}
+
+    def refused(self, *texts):
+        before = self.tree()
+        code, out = self.fill()
+        self.assertEqual(code, 1, out)
+        for text in texts:
+            self.assertIn(text, out)
+        self.assertEqual(self.tree(), before)
+
+    def test_filled(self):
+        before = gen.read_cells(os.path.join(self.root, "stand", "cells.tsv"))
+        self.assertEqual(self.fill(), (0, "the base is filled; now run python3 stand/gen.py\n"))
+        code, out = run("gen.py", "--root", self.root, "--originals", self.originals)
+        self.assertEqual(code, 0, out)
+        cells = gen.read_cells(os.path.join(self.root, "stand", "cells.tsv"))
+        self.assertEqual([c for c in cells if c["base"] == gen.PREVIOUS], [c for c in before if c["base"] == gen.PREVIOUS])
+        own = {(c["table"], c["row"], c["column"]): c for c in cells if c["base"] == gen.BASE}
+        self.assertEqual([k for k, c in own.items() if not c["value"]],
+                         [("T1", "LR-code (direct-coded)", "doom"), ("T1", "LR-code (direct-coded)", "lua")])
+        for key, value in {("T1", "RD (hand-written recursive descent)", "doom"): "33.33",
+                           ("T1", "GNU Bison with actions", "lua"): "133.3",
+                           ("T1", "clang `-fsyntax-only`", "doom"): "1000.",
+                           ("T2", "dasLR1 executor", "doom"): "233.3",
+                           ("T3", fill_base.CORE_ROW, "time, interpreter"): "8.0",
+                           ("T3", fill_base.CORE_ROW, "peak memory, -jit"): "59.0"}.items():
+            self.assertEqual(own[key]["value"], value, key)
+        executor = own["T2", "dasLR1 executor", "doom"]
+        rec = os.path.basename(self.folders[1])
+        self.assertEqual((executor["record"], executor["session"], executor["source"], executor["unit"], executor["level"]),
+                         (rec, rec, "doom:stand-daslr1-exec", "ns/token", "E3 PROPERTY"))
+        self.assertEqual(executor["record_sha256"], sealed.sha256(os.path.join(self.folders[1], "MANIFEST.sha256")))
+        self.assertIn("over the resolved tables", executor["measured"])
+        self.assertIn("token-kind streams sha256 doom doomdoomdoom, lua lualualualua", executor["commits"])
+        self.assertIn(f"the plan of sha256 {self.PLAN_SHA['T2']}", executor["command"])
+        with open(os.path.join(self.root, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        self.assertIn("A/A control, median ratio of an arm to its own twin: doom `stand-daslr1-exec` 1.000, `stand-lr-replay-jit` "
+                      "1.000 (14 of 14 A/A ratios within 1.00 +- 0.05)", readme)
+        self.assertIn("doom-clang has no twin", readme)
+        after = self.tree()
+        self.assertEqual(self.fill()[0], 0)
+        self.assertEqual(self.tree(), after)
+
+    def test_not_quiet_or_not_exclusive(self):
+        for quiet in ("NOT quiet: heavy exclusive log: busy=9%", "quiet state unknown: run was given no --heavy-label",
+                      "ROUGH - not exclusive or reduced; these numbers are not a result"):
+            with self.subTest(quiet=quiet):
+                self.record("T2", quiet=quiet)
+                self.refused(f"stand-base-t2-22bb22bb: refused: the run is not a quiet exclusive one: {quiet}")
+        self.record("T2", rough=True)
+        self.refused("refused: a rough run")
+
+    def test_control_fails(self):
+        self.record("T1", twin=1.03)
+        self.refused("stand-base-t1-11aa11aa: refused: doom: median of stand-rd-jit / stand-rd-jit-aa 1.0300 is not within",
+                     "lua: median of stand-bison-tree / stand-bison-tree-aa 1.0300")
+        self.record("T1", twin=1.02)
+        self.record("T3", change=lambda runs: [r.update(metric=r["metric"] * 2) for r in runs
+                                               if r["arm"].endswith("-aa") and r["sample"] < 3])
+        self.refused("stand-base-t3-33cc33cc: refused: cgrammar: 10 of 14 A/A ratios within 1.00 +- 0.05, fewer than 80 %")
+        self.record("T3", without=("stand-daslr1-jit-aa", "stand-daslr1-core-interp-aa"))
+        self.refused("no workload has an A/A control")
+
+    def test_runs(self):
+        for change, text in [(lambda runs: runs[-1].update(valid=False), "lua-clang: a run is missing or invalid"),
+                             (lambda runs: runs.pop(), "lua-clang: a run is missing or invalid"),
+                             (lambda runs: runs[0].update(start_ns=1.5), "did not start in the order")]:
+            with self.subTest(text=text):
+                self.record("T1", change=change)
+                self.refused(text)
+
+    def test_seal(self):
+        with open(os.path.join(self.folders[2], "summary.json"), "a", encoding="utf-8") as f:
+            f.write("\n")
+        self.refused("stand-base-t3-33cc33cc: refused: summary.json is not the sealed file")
+        os.remove(os.path.join(self.folders[2], "report.md"))
+        self.refused("not a sealed run: no report.md")
+
+    def test_another_plan(self):
+        self.record("T1", question=self.QUESTION.replace(fill_base.HEADS["c2das-re"], "00000000"))
+        self.refused("the plan does not name c2das-re " + fill_base.HEADS["c2das-re"])
+        self.record("T1", das_root="0123456789")
+        self.refused("stand-rd-jit:das_root is at 0123456789, not at daslang")
+        self.record("T1", without=("stand-lr-live-jit",))
+        self.refused("no ns_per_token of stand-lr-live-jit on doom")
+        self.folders[0] = self.record("T1", name="stand-base-t1-11aa11aa-rough-1")
+        self.refused("the folder of this run is named stand-base-t1-11aa11aa")
+        self.folders[0] = self.folders[1]
+        self.refused("a second record of T2")
+
+    def test_pairs_reads_the_twins(self):
+        code, out = run("pairs.py", self.folders[0])
+        self.assertEqual(code, 0, out)
+        self.assertIn("doom: stand-rd-jit / stand-rd-jit-aa median 1.0000", out)
+        self.assertIn("lua-clang: no arm has a twin", out)
+        code, out = run("pairs.py", self.record("T1", twin=1.03))
+        self.assertEqual(code, 3, out)
+
+    def test_control_and_the_cell(self):
+        self.fill()
+        self.record("T2", twin=1.5)
+        folder = os.path.join(self.root, "stand", "records", os.path.basename(self.folders[1]))
+        sealed.keep(self.folders[1], folder)
+        cell = next(c for c in gen.read_cells(os.path.join(self.root, "stand", "cells.tsv")) if c["table"] == "T2")
+        cell["record_sha256"] = sealed.sha256(os.path.join(folder, "MANIFEST.sha256"))
+        self.assertIn("the A/A control says the run of", "".join(gen.cell_problems(cell, os.path.dirname(folder))))
 
 
 if __name__ == "__main__":
