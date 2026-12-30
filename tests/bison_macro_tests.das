@@ -1852,6 +1852,25 @@ def test_builder_check_notes(t : T?) {
     }
 }
 
+[test(description = "the macro builds in daslang's default stack: bison_macro.das sets no stack of its own, and a grammar with a reduce/reduce conflict and one of 200 empty rules in a row compile under either builder, with builder_check and without")]
+def test_macro_in_default_stack(t : T?) {
+    let source = fread(path_join(dir_name(get_this_module_dir()), "bison/bison_macro.das"))
+    t |> success(find(source, "module bison_macro") >= 0, "bison_macro.das is read")
+    let own <- [for (l in split(source, "\n")); l; where starts_with(l, "options") && find(l, "stack") >= 0]
+    t |> equal(join(own, "\n"), "")
+    let body = ("    rule(\"A\", \"B\") <| $(b : int) => b\n    rule(\"S\", \"B\") <| $(b : int) => b\n"
+        + "    rule(\"B\", \"A\")\n    rule(\"B\", \"NUM\") <| $(n : FlexToken) => 1\n    root(\"S\")\n")
+    let row = join([for (i in range(200)); "n{i}"], " ")
+    let wide = ("    rule(\"s\", \"{row}\") <| $() => 1\n    rule(\"s\", \"NUM\") <| $(n : FlexToken) => 1\n"
+        + join([for (i in range(200)); "    rule(\"n{i}\", \"\")\n"], "") + "    root(\"s\")\n")
+    for (args in ["", ", builder = \"dasLR1\"", ", builder_check = true", ", builder = \"dasLR1\", builder_check = true"]) {
+        for (rules, conflicts in [body, wide], [1, 0]) {
+            let src = replace(grammar_module(rules), "lexer = lx)", "lexer = lx, expected_rr = {conflicts}{args})")
+            t |> equal(compile_issues("stack.das", src), "", "{conflicts} conflicts{args}")
+        }
+    }
+}
+
 [test(description = "builder_check over a grammar that names no token logs that it was not checked, under either builder, and the compile fails as without it")]
 def test_builder_check_without_terminals(t : T?) {
     for (args, want in [", builder_check = true", ", builder = \"dasLR1\", builder_check = true", ""], [1, 1, 0]) {

@@ -7,9 +7,9 @@ require dastest/testing_boost public
 require bison/core_tables
 require bison/lalr
 require bison/prec
-require ../daslr1/_pinned/lr1_core.das
 require daslib/strings_boost
 require _lalr_fixtures
+require ../daslr1/_pinned/lr1/lr1_core.das
 
 //! `S: A x; A: a` - productions by `prod`, in order; the terminals of `terms` take the first ids
 def private grammar(text : string; terms : string = "") : LalrBuilder {
@@ -129,6 +129,13 @@ def test_core_without_terminals(t : T?) {
     }
 }
 
+[test(description = "a grammar whose action or goto table passes 2147483647 cells is refused by the pinned core with the table's name and size, and one of just that many cells is not")]
+def test_core_table_size(t : T?) {
+    t |> equal(table_size_fault(47001, 1, 47001), "the goto table is too large: 47001 states by 47001 columns, at most 2147483647 cells")
+    t |> equal(table_size_fault(47002, 47001, 2), "the action table is too large: 47002 states by 47001 columns, at most 2147483647 cells")
+    t |> equal(table_size_fault(2147483647, 1, 1), "")
+}
+
 [test(description = "a reduce/reduce cell of build_lalr_core lists its reduces by ascending production where build_lalr has the order its closures meet them in: a unit cycle, a later production met first, three reduces of which build_lalr's order is neither, two conflicting lookaheads and 65 and 257 of them")]
 def test_core_orders_reduces(t : T?) {
     for (text, cell, today, core in ["A: B; S: B; B: A; B: x", "S: A y; S: B y; B: x; A: x", "A: B; S: B z; S: B; B: A; B: x",
@@ -181,26 +188,9 @@ def test_core_item_order(t : T?) {
     t |> equal([for (it in state_items(tb, after_a)); describe_item(tb, it)], ["B ::= a .", "A ::= a ."])
 }
 
-[test(description = "build_lalr_core leaves no live heap of its own: 10 and then 20 calls leave what the same calls of the pinned core alone leave, on a grammar with conflicts and on one deriving no terminal string, and nothing at all on an undeclared symbol and on a grammar without a terminal")]
+[test(description = "build_lalr_core leaves no live heap, the pinned core's build under it included: after a warm-up 10 and then 20 calls leave nothing, on a grammar with conflicts, on one deriving no terminal string, on an undeclared root and on grammars without a terminal")]
 def test_core_heap(t : T?) {
-    for (text in ["S: S S; S: x", "S: S S; S: x S"]) {
-        let gb <- grammar(text)
-        var inscope cg : lr1_core::GrammarBuilder
-        lr1_core::rule_id(cg, "S")
-        lr1_core::term_id(cg, "x")
-        lr1_core::add_production(cg, 0, [sym_rule(0), sym_rule(0)])
-        lr1_core::add_production(cg, 0, text == "S: S S; S: x" ? [sym_term(0)] : [sym_term(0), sym_rule(0)])
-        for (n in [3, 10, 20]) {
-            let alone = heap_left(n) {
-                var inscope g <- lr1_core::build_grammar(cg, 0)
-            }
-            let adapted = heap_left(n) {
-                var inscope tb <- core_most(gb, 0)
-            }
-            t |> equal(adapted, alone, "{text}, {n} calls") if (n > 3)
-        }
-    }
-    for (text, root in ["S: x", "S: ", "S: S"], [9, 0, 0]) {
+    for (text, root in ["S: S S; S: x", "S: S S; S: x S", "S: x", "S: ", "S: S", "S: S x; S: ", "S: ; D: x", "S: A; A: B; B: A"], [0, 0, 9, 0, 0, 0, 0, 0]) {
         let gb <- grammar(text)
         expect_heap_flat(t, "{text}, root {root}") {
             var inscope tb <- core_most(gb, root)

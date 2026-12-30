@@ -19,7 +19,7 @@ def edited(text, from, to : string) : string {
 //! loaded it whole keeps it.
 [export]
 def main() {
-    let core = path_join(dir_name(get_this_module_dir()), "daslr1/_pinned/lr1_core.das")
+    let core = path_join(dir_name(get_this_module_dir()), "daslr1/_pinned/lr1/lr1_core.das")
     let gotos = edited(fread(core), "        g.goto_nt[i] = -1\n", "        g.goto_nt[i] = -2\n")
     let text = edited(gotos, "derives no terminal string\"\n", "derives no terminal string (damaged)\"\n")
     let head = ("options gen2\nrequire flex/flex_macro\nrequire bison/bison_macro\nenum Tok \{\n    NUM = 256\n\}\n"

@@ -41,7 +41,7 @@ def test_core_beside_shipped_lr1(t : T?) {
         t |> equal(rc, 0, "{run}: {output}")
         let pinned = line_value(output, "lr1_core")
         let shipped = line_value(output, "lr1")
-        t |> success(ends_with(pinned, "daslr1/_pinned/lr1_core.das"), "{run}: {output}")
+        t |> success(ends_with(pinned, "daslr1/_pinned/lr1/lr1_core.das"), "{run}: {output}")
         t |> success(ends_with(shipped, "/lr1.das"), "{run}: {output}")
     }
     t |> success(stat(path_join(test_temp_dir(), ".cache")).is_dir, "the runs without the switch use the module cache")

@@ -23,12 +23,12 @@ class Snapshot(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = os.path.join(tmp.name, "daslr1")
-        self.core = os.path.join(self.root, "_pinned", "lr1_core.das")
+        self.core = os.path.join(self.root, "_pinned", "lr1", "lr1_core.das")
         self.repo = os.path.join(tmp.name, "repo")
         shutil.copytree(HERE, self.root, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
         with open(os.path.join(self.root, "pin.json"), encoding="utf-8") as f:
             self.pin = json.load(f)
-        self.entry = self.pin["files"]["lr1_core.das"]
+        self.entry = self.pin["files"]["lr1/lr1_core.das"]
 
     def write_pin(self):
         with open(os.path.join(self.root, "pin.json"), "w", encoding="utf-8") as f:
@@ -51,12 +51,21 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_changed_bytes(self):
-        self.append(b"\n")
-        self.red("_pinned/lr1_core.das: blob ")
+        for name in self.pin["files"]:
+            with self.subTest(name=name):
+                path = os.path.join(self.root, "_pinned", name)
+                with open(path, "rb") as f:
+                    kept = f.read()
+                with open(path, "ab") as f:
+                    f.write(b"\n")
+                self.red(f"_pinned/{name}: blob ")
+                with open(path, "wb") as f:
+                    f.write(kept)
+        self.green()
 
     def test_missing_file(self):
         os.unlink(self.core)
-        self.red("_pinned/lr1_core.das: in the record, not in the snapshot")
+        self.red("_pinned/lr1/lr1_core.das: in the record, not in the snapshot")
 
     def test_extra_file(self):
         os.mkdir(os.path.join(self.root, "_pinned", "sub"))
@@ -70,8 +79,8 @@ class Snapshot(unittest.TestCase):
         self.red("_pinned/up: not a regular file")
         os.unlink(up)
         os.rename(self.core, os.path.join(self.root, "elsewhere"))
-        os.symlink("../elsewhere", self.core)
-        self.red("_pinned/lr1_core.das: not a regular file")
+        os.symlink("../../elsewhere", self.core)
+        self.red("_pinned/lr1/lr1_core.das: not a regular file")
 
     def test_broken_records(self):
         commit = self.pin["commit"]

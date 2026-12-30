@@ -93,15 +93,16 @@ with one integer terminal per token.
 
 ## The pinned copy of the dasLR1 core {#core-snapshot}
 
-`daslr1/_pinned/lr1_core.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it, and
+`daslr1/_pinned/lr1/lr1_core.das` is the shared dasLR1 core as one commit of the fork lookibed/daScript holds it,
+`daslr1/_pinned/ARCHITECTURE.md` is the document its `[arch]` annotations cite, from the same commit, and
 `daslr1/_pinned/LICENSE` is the license of that tree, under which the copy is redistributed. The original
 lives and changes only in the fork; the copy exists because the daslang a user installs the package into need not
 have a dasLR1 with declared terminals and state kernels. `bison/core_tables.das` alone requires it, by path, and `.das_module` registers no path to it.
 `daslr1/pin.json` names the commit, and per file its path there and its git blob id.
 
-The copy is the module `lr1_core`, and the pinned commit differs from its parent in that line alone: a daslang may ship
-its own module `lr1`, and one program cannot hold two modules of one name. The file is named after the module, since a
-require by path takes the module's name from the file's.
+The copy is the module `lr1_core`, and the pinned commit differs from the fork's commit 2746952d8a (branch `daslr1-core`)
+by the module line alone: a daslang may ship its own module `lr1`, and one program cannot hold two modules of one name.
+The file is named after the module, since a require by path takes the module's name from the file's.
 
 `daslr1/check.py` has two strengths. Alone it proves that the copy is what the record says, no file missing or extra;
 the suite and the workflow `.github/workflows/core-snapshot.yml` run it so, with nothing but this repository. It cannot
@@ -109,9 +110,9 @@ see a record that names blob ids the commit does not hold. With `--repo <git dir
 commit's tree and compares the record with it, and the two together say that the copy is the commit's bytes. File
 modes are not compared: a blob id holds none, and the file is read, never run.
 
-Of dasLR1's own files the snapshot holds the core file alone. The `[arch]` citations in it name dasLR1's architecture document, some of whose
-sections only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks out of it, so
-neither the citations nor the copy's style are this package's findings. `.gitattributes` keeps a checkout from changing its line ends.
+Of dasLR1's own files the snapshot holds these two, laid out as in the fork, so that the core's citations of `../ARCHITECTURE.md` resolve.
+Some sections of that document only files outside the copy cite; the `_` that starts the folder's name keeps the lint's folder walks
+out of it, so they are not this package's findings. `.gitattributes` keeps a checkout from changing line ends.
 
 ## Tables from the pinned core {#core-adapter}
 

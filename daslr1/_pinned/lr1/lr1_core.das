@@ -7,20 +7,21 @@ module lr1_core shared public
 require daslib/strings_boost
 require math
 
-// An LALR(1) parser generator over BYTE terminals or declared ones, built at run time
-// from a grammar a program assembles (`GrammarBuilder`) or reads from
-// text (`lr1/gbnf`), and an incremental acceptor over its tables:
-// feed one byte or one terminal, ask which bytes may come next, probe a whole byte
-// string with the state unmoved. The acceptor has the viable-prefix
-// property - a byte or a terminal is refused the moment no sentence of the grammar
-// extends the prefix - so a sampler masking tokens through it never
-// emits a prefix it must later undo.
+// An LALR(1) parser generator over BYTE terminals or declared ones,
+// built at run time from a grammar a program assembles
+// (`GrammarBuilder`) or reads from text (`lr1/gbnf`), and an
+// incremental acceptor over its tables: feed one byte or one
+// terminal, ask which bytes may come next, probe a whole byte string
+// with the state unmoved. The acceptor has the viable-prefix
+// property - a byte or a terminal is refused the moment no sentence
+// of the grammar extends the prefix - so a sampler masking tokens
+// through it never emits a prefix it must later undo.
 
 //! A set of bytes: one flag per byte value.
 typedef ByteSet = bool[256]
 
-//! A symbol on a production's right-hand side before the grammar is finalized: a byte set, a declared
-//! terminal, or a rule.
+//! A symbol on a production's right-hand side before the grammar is
+//! finalized: a byte set, a declared terminal, or a rule.
 struct GrammarSym {
     is_rule : bool
     is_term : bool
@@ -29,37 +30,48 @@ struct GrammarSym {
     bytes : ByteSet     //!< the terminal's byte set otherwise
 }
 
-//! One production over finalized symbols: terminals are ids `0 .. nclasses-1`, of byte classes or of
-//! declared terminals, rules are encoded `-(1 + rule)`.
+//! One production over finalized symbols: terminals are ids
+//! `0 .. nclasses-1`, of byte classes or of declared terminals, rules
+//! are encoded `-(1 + rule)`.
 struct Production {
     lhs : int
     rhs : array<int>
 }
 
-//! A finalized grammar with its LALR(1) tables. `action[state * (nclasses + 1) + cls]`: 0 = error,
-//! `1 + s` = shift to state s, `-(1 + p)` = reduce by production p; the EOF column is `cls == nclasses`,
-//! where `ACCEPT` marks acceptance. `goto_nt[state * nrules + rule]` = the state after a reduce, or -1. A
-//! cell with more than one action keeps the others in `alt` (keyed by the cell index): the grammar is not
-//! LALR(1) there and the acceptor forks its stack, so an ambiguous grammar still accepts exactly its
-//! language; `conflicts` counts such cells and `first_conflict` names the first. State `s` has the kernel items
-//! `kernel_items[kernel_at[s] .. kernel_at[s + 1]]`, each (production, dot); `lr_state_items` reads them.
+//! A finalized grammar with its LALR(1) tables.
+//! `action[state * (nclasses + 1) + cls]`: 0 = error, `1 + s` = shift
+//! to state s, `-(1 + p)` = reduce by production p; the EOF column is
+//! `cls == nclasses`, where `ACCEPT` marks acceptance.
+//! `goto_nt[state * nrules + rule]` = the state after a reduce, or
+//! -1. A cell with more than one action keeps the others in `alt`
+//! (keyed by the cell index): the grammar is not LALR(1) there and
+//! the acceptor forks its stack, so an ambiguous grammar still
+//! accepts exactly its language; `conflicts` counts such cells and
+//! `first_conflict` names the first. State `s` has the kernel items
+//! `kernel_items[kernel_at[s] .. kernel_at[s + 1]]`, each
+//! (production, dot); `lr_state_items` reads them.
 struct Grammar {
     rule_names : array<string>
     prods : array<Production>
-    term_names : array<string>  //!< the declared terminals by id; empty when the terminals are byte classes
-    byte_class : array<int>     //!< 256 entries: byte -> terminal class; empty over declared terminals
+    term_names : array<string>  //!< the declared terminals by id; none over byte classes
+    byte_class : array<int>     //!< 256 entries: byte -> terminal class; empty over declared
+                                //!< terminals
     nclasses : int              //!< the terminal count: byte classes, or declared terminals
     nstates : int
     action : array<int>
     alt : table<int; array<int>>
     goto_nt : array<int>
-    kernel_at : array<int>      //!< nstates + 1 offsets into `kernel_items`; empty when the build was refused
+    kernel_at : array<int>      //!< nstates + 1 offsets into `kernel_items`; empty when the build
+                                //!< was refused
     kernel_items : array<int2>
     root : int                  //!< the rule the augmented start produces
     conflicts : int
     first_conflict : string
-    err : string                //!< "" when the build succeeded, else why not (a reachable rule that derives no terminal string, an undeclared symbol)
-    err_rule : string           //!< the rule that derives no terminal string when `err` is about one, else ""
+    err : string                //!< "" when the build succeeded, else why not (a reachable rule
+                                //!< that derives no terminal string, an undeclared symbol, tables
+                                //!< past the size limit)
+    err_rule : string           //!< the rule that derives no terminal string when `err` is about
+                                //!< one, else ""
 }
 
 let ACCEPT = 2147483647   //!< the EOF-column action that marks acceptance
@@ -108,17 +120,21 @@ let LR_MAX_STACKS = 256
 
 // ===== building =====
 
-//! Assembles a grammar: rules by name, productions as sequences of rule references and either
-//! byte sets or declared terminals, never both.
+//! Assembles a grammar: rules by name, productions as sequences of
+//! rule references and either byte sets or declared terminals, never
+//! both. A grammar that names no terminal is over bytes unless
+//! `over_terms` is set.
 struct GrammarBuilder {
     rule_names : array<string>
     rule_index : table<string; int>
     term_names : array<string>
     term_index : table<string; int>
     prods : array<tuple<lhs : int; rhs : array<GrammarSym>>>
+    over_terms : bool           //!< the terminals are declared ones, also when none is
 }
 
-def private name_id(var names : array<string>; var index : table<string; int>; name : string) : int {
+def private name_id(var names : array<string>; var index : table<string; int>;
+                    name : string) : int {
     if (index |> key_exists(name)) {
         return index[name]
     }
@@ -129,10 +145,13 @@ def private name_id(var names : array<string>; var index : table<string; int>; n
 }
 
 //! The id of rule `name`, declared on first mention.
-def rule_id(var gb : GrammarBuilder; name : string) : int => name_id(gb.rule_names, gb.rule_index, name)
+def rule_id(var gb : GrammarBuilder; name : string) : int =>
+    name_id(gb.rule_names, gb.rule_index, name)
 
-//! The id of terminal `name`, declared on first mention: the token `lr_step_term` takes. Rules have names of their own.
-def term_id(var gb : GrammarBuilder; name : string) : int => name_id(gb.term_names, gb.term_index, name)
+//! The id of terminal `name`, declared on first mention: the token
+//! `lr_step_term` takes. Rules have names of their own.
+def term_id(var gb : GrammarBuilder; name : string) : int =>
+    name_id(gb.term_names, gb.term_index, name)
 
 def sym_rule(rule : int) : GrammarSym => GrammarSym(is_rule = true, rule = rule)
 
@@ -199,7 +218,7 @@ def private byte_classes(gb : GrammarBuilder; var cls : array<int>) : int {
         }
     }
     // the classes are numbered by first appearance; compact them to 0..n-1 in byte order
-    var seen : table<int; int>
+    var inscope seen : table<int; int>
     var next = 0
     for (b in range(256)) {
         if (!(seen |> key_exists(cls[b]))) {
@@ -305,7 +324,7 @@ def private first_of_tail(b : Builder; syms : array<int>; from : int; la : int; 
 // LR(0) closure of a kernel: the kernel items plus every `B -> .gamma` for a rule B after a dot
 def private closure0(b : Builder; kernel : array<Item>) : array<Item> {
     var items := kernel
-    var seen : table<int>
+    var inscope seen : table<int>
     for (it in items) {
         seen |> insert(item_id(b, it))
     }
@@ -328,7 +347,7 @@ def private closure0(b : Builder; kernel : array<Item>) : array<Item> {
 }
 
 def private kernel_key(b : Builder; kernel : array<Item>) : string {
-    var keys : array<int>
+    var inscope keys : array<int>
     keys |> reserve(length(kernel))
     for (it in kernel) {
         keys |> push(item_id(b, it))
@@ -384,7 +403,7 @@ def private build_lr0(var b : Builder) {
             }
         }
         for (s in syms) {
-            var k <- goto_kernel(b, closure, s)
+            var inscope k <- goto_kernel(b, closure, s)
             let to = state_of(b, k)
             b.states[i].trans[s] = to
         }
@@ -410,11 +429,14 @@ def private kernel_item_index(st : LrState; it : Item) : int {
     return -1
 }
 
-// LR(1) closure of one item with lookahead `la`: (item, lookahead) pairs
-def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>) : array<tuple<it : Item; la : int>> {
+// LR(1) closure of one item with lookahead `la`: (item, lookahead)
+// pairs. `seen` is empty on entry and on return
+def private closure1(b : Builder; it0 : Item; la0 : int;
+                     var seen : table<int64>) : array<tuple<it : Item; la : int>> {
     var items : array<tuple<it : Item; la : int>>
-    seen |> clear()
     items |> push((it = it0, la = la0))
+    let p0 & = unsafe(b.prods[it0.prod])
+    return <- items if (it0.dot >= length(p0.rhs) || !sym_is_rule(p0.rhs[it0.dot]))
     seen |> insert(item_la_key(b, it0, la0))
     var i = 0
     while (i < length(items)) {
@@ -435,13 +457,18 @@ def private closure1(b : Builder; it0 : Item; la0 : int; var seen : table<int64>
         }
         i++
     }
+    // not clear: it zeroes every slot of the table, which stays the size
+    // of the largest closure
+    for (c in items) {
+        seen |> erase(item_la_key(b, c.it, c.la))
+    }
     return <- items
 }
 
 let private HASH_LA = -2   //!< the propagation marker lookahead (the dragon book's #)
 
 def private compute_lookaheads(var b : Builder) {
-    var props : array<Prop>
+    var inscope props : array<Prop>
     var inscope seen : table<int64>
     let eof = b.nclasses
     b.states[0].la[0] |> insert(eof)
@@ -483,7 +510,8 @@ def private describe_terminal(g : Grammar; term : int) : string =>
 
 let private NO_DOT = -1
 
-//! `prods` is an argument because `g.prods` is still empty while the tables are built
+//! `prods` is an argument because `g.prods` is still empty while the
+//! tables are built
 def private describe_prod(g : Grammar; prods : array<Production>; p, dot : int) : string {
     let pr & = unsafe(prods[p])
     return build_string() $(var w) {
@@ -518,7 +546,8 @@ def private add_reduce_action(b : Builder; var g : Grammar; si, prod, la : int) 
         if (g.conflicts == 0) {
             let kind = have > 0 && have != ACCEPT ? "shift/reduce" : "reduce/reduce"
             let on = la == b.nclasses ? "end of input" : describe_terminal(g, la)
-            g.first_conflict = "{kind} conflict in state {si} on {on}: {describe_prod(g, b.prods, prod, NO_DOT)}"
+            g.first_conflict = (
+                "{kind} conflict in state {si} on {on}: {describe_prod(g, b.prods, prod, NO_DOT)}")
         }
         g.conflicts++
         g.alt[cell] |> push(want)
@@ -527,7 +556,8 @@ def private add_reduce_action(b : Builder; var g : Grammar; si, prod, la : int) 
     g.action[cell] = want
 }
 
-// a kernel item with more than MARKER_AFTER lookaheads takes one marker closure in place of a closure per lookahead
+// a kernel item with more than MARKER_AFTER lookaheads takes one
+// marker closure in place of a closure per lookahead
 let private MARKER_AFTER = 1
 
 def private has_marker_item(b : Builder; si : int) : bool {
@@ -537,10 +567,13 @@ def private has_marker_item(b : Builder; si : int) : bool {
     return false
 }
 
-// writes the reduce actions of state `si` into cells that hold no action yet: a kernel item with at most
-// MARKER_AFTER lookaheads takes the closure of each, a larger one the marker closure. On a cell that would hold
-// two actions it clears what it wrote and answers false
-def private reduce_once(b : Builder; var g : Grammar; si : int; var written : array<int>; var seen : table<int64>) : bool {
+// writes the reduce actions of state `si` into cells that hold no
+// action yet: a kernel item with at most MARKER_AFTER lookaheads
+// takes the closure of each, a larger one the marker closure. On a
+// cell that would hold two actions it clears what it wrote and
+// answers false
+def private reduce_once(b : Builder; var g : Grammar; si : int; var written : array<int>;
+                        var seen : table<int64>) : bool {
     written |> clear()
     let width = b.nclasses + 1
     for (ki in range(length(b.states[si].kernel))) {
@@ -588,8 +621,9 @@ def private write_once(var g : Grammar; var written : array<int>; cell, want : i
     return false
 }
 
-// a state with a cell of two actions takes one closure per (kernel item, lookahead): that order decides which
-// action stays in `action`, the order of `alt` and `first_conflict`
+// a state with a cell of two actions takes one closure per (kernel
+// item, lookahead): that order decides which action stays in
+// `action`, the order of `alt` and `first_conflict`
 def private reduce_by_lookahead(b : Builder; var g : Grammar; si : int; var seen : table<int64>) {
     for (ki in range(length(b.states[si].kernel))) {
         for (la0 in keys(b.states[si].la[ki])) {
@@ -601,6 +635,25 @@ def private reduce_by_lookahead(b : Builder; var g : Grammar; si : int; var seen
             }
         }
     }
+}
+
+//! the most cells a table may have: `length` and an index of an array
+//! are `int`
+let private MAX_TABLE_CELLS = 2147483647l
+
+def table_size_fault(nstates, terminal_columns, nrules : int) : string {
+    //! Why the tables of `nstates` states cannot be built, or "": the
+    //! action table has `terminal_columns` columns, the end of input
+    //! included, the goto table `nrules`, and neither may have more than
+    //! 2147483647 cells. This is the size check `build_grammar` uses.
+    for (table_name, columns in fixed_array("action", "goto"),
+                                fixed_array(terminal_columns, nrules)) {
+        if (int64(nstates) * int64(columns) > MAX_TABLE_CELLS) {
+            return ("the {table_name} table is too large: {nstates} states by {columns} columns, "
+                    + "at most {MAX_TABLE_CELLS} cells")
+        }
+    }
+    return ""
 }
 
 [arch(at="../ARCHITECTURE.md#state-kernels")]
@@ -626,7 +679,10 @@ def private build_tables(var b : Builder; var g : Grammar) {
     var inscope seen : table<int64>
     g.nstates = length(b.states)
     keep_kernels(b, g)
+    // a resize with no reserve before it panics past max_unreserved_size
+    g.action |> reserve(g.nstates * width)
     g.action |> resize(g.nstates * width)
+    g.goto_nt |> reserve(g.nstates * b.nrules)
     g.goto_nt |> resize(g.nstates * b.nrules)
     for (i in range(length(g.goto_nt))) {
         g.goto_nt[i] = -1
@@ -649,7 +705,7 @@ def private build_tables(var b : Builder; var g : Grammar) {
 // every rule the start reaches derives some terminal string - the condition under which the
 // viable-prefix property means "every accepted prefix completes"
 def private check_well_formed(b : Builder; var g : Grammar) {
-    var productive : array<bool>
+    var inscope productive : array<bool>
     productive |> resize(b.nrules)
     var changed = true
     while (changed) {
@@ -669,9 +725,9 @@ def private check_well_formed(b : Builder; var g : Grammar) {
             }
         }
     }
-    var reach : array<bool>
+    var inscope reach : array<bool>
     reach |> resize(b.nrules)
-    var todo : array<int>
+    var inscope todo : array<int>
     todo |> push(b.prods[0].lhs)
     reach[b.prods[0].lhs] = true
     while (!empty(todo)) {
@@ -696,7 +752,7 @@ def private check_well_formed(b : Builder; var g : Grammar) {
 }
 
 def private is_over_terms(gb : GrammarBuilder) : bool {
-    return true if (!empty(gb.term_names))
+    return true if (gb.over_terms || !empty(gb.term_names))
     for (p in gb.prods) {
         for (s in p.rhs) {
             return true if (s.is_term)
@@ -705,18 +761,20 @@ def private is_over_terms(gb : GrammarBuilder) : bool {
     return false
 }
 
-def private symbol_fault(gb : GrammarBuilder; s : GrammarSym) : string {
+def private symbol_fault(gb : GrammarBuilder; s : GrammarSym; over_terms : bool) : string {
     if (s.is_rule) {
-        return s.rule >= 0 && s.rule < length(gb.rule_names) ? "" : "rule {s.rule}, which is not declared"
+        return (s.rule >= 0 && s.rule < length(gb.rule_names)
+                   ? "" : "rule {s.rule}, which is not declared")
     }
     if (s.is_term) {
-        return s.term >= 0 && s.term < length(gb.term_names) ? "" : "terminal {s.term}, which is not declared"
+        return (s.term >= 0 && s.term < length(gb.term_names)
+                   ? "" : "terminal {s.term}, which is not declared")
     }
-    return "a byte set in a grammar over declared terminals"
+    return over_terms ? "a byte set in a grammar over declared terminals" : ""
 }
 
-//! why a grammar over declared terminals cannot be built, or ""
-def private check_symbols(gb : GrammarBuilder; root : int) : string {
+//! why a grammar with a symbol out of place cannot be built, or ""
+def private check_symbols(gb : GrammarBuilder; root : int; over_terms : bool) : string {
     let nrules = length(gb.rule_names)
     return "root rule {root} is not a declared rule" if (root < 0 || root >= nrules)
     for (i, p in count(), gb.prods) {
@@ -724,7 +782,7 @@ def private check_symbols(gb : GrammarBuilder; root : int) : string {
             return "production {i} has left-hand side {p.lhs}, not a declared rule"
         }
         for (s in p.rhs) {
-            let what = symbol_fault(gb, s)
+            let what = symbol_fault(gb, s, over_terms)
             return "production {i} of '{gb.rule_names[p.lhs]}' uses {what}" if (!empty(what))
         }
     }
@@ -733,19 +791,25 @@ def private check_symbols(gb : GrammarBuilder; root : int) : string {
 
 [arch(at="../ARCHITECTURE.md#declared-terminals")]
 def private number_terminals(gb : GrammarBuilder; var g : Grammar) {
-    if (is_over_terms(gb)) {
+    let over_terms = is_over_terms(gb)
+    g.err = check_symbols(gb, g.root, over_terms)
+    if (over_terms) {
         g.term_names := gb.term_names
         g.nclasses = length(g.term_names)
-        g.err = check_symbols(gb, g.root)
     } else {
         g.nclasses = byte_classes(gb, g.byte_class)
     }
 }
 
-//! Finalize `gb` with `root` as the start rule: terminals, productions, LALR(1) tables. The result's
-//! `err` is non-empty for a grammar with a reachable rule that derives no terminal string, and for one over
-//! declared terminals that uses an undeclared symbol or a byte set; such a grammar accepts nothing. A table
-//! conflict is not an error: the acceptor forks its stack there.
+//! Finalize `gb` with `root` as the start rule: terminals,
+//! productions, LALR(1) tables. The result's `err` is non-empty for a
+//! grammar with a reachable rule that derives no terminal string, for
+//! one whose root, a left-hand side or a symbol is not declared, for
+//! one over declared terminals that uses a byte set, and for one
+//! whose tables would pass `table_size_fault`'s limit; such a grammar
+//! accepts nothing. A table conflict is not an error: the acceptor
+//! forks its stack there.
+[arch(at="../ARCHITECTURE.md#build-stack")]
 def build_grammar(var gb : GrammarBuilder; root : int) : Grammar {
     var g : Grammar
     g.rule_names := gb.rule_names
@@ -802,6 +866,7 @@ def build_grammar(var gb : GrammarBuilder; root : int) : Grammar {
         }
         b.prods |> emplace(p)
     }
+    delete set_rules
     b.nrules = length(g.rule_names)
     b.by_lhs |> resize(b.nrules)
     b.item_base |> reserve(length(b.prods))
@@ -812,31 +877,37 @@ def build_grammar(var gb : GrammarBuilder; root : int) : Grammar {
         next_item += length(p.rhs) + 1
     }
     check_well_formed(b, g)
-    if (!empty(g.err)) {
-        g.prods <- b.prods
-        return <- g
+    if (empty(g.err)) {
+        compute_first(b)
+        build_lr0(b)
+        g.err = table_size_fault(length(b.states), b.nclasses + 1, b.nrules)
+        if (empty(g.err)) {
+            compute_lookaheads(b)
+            build_tables(b, g)
+        }
     }
-    compute_first(b)
-    build_lr0(b)
-    compute_lookaheads(b)
-    build_tables(b, g)
     g.prods <- b.prods
+    delete b
     return <- g
 }
 
 [arch(at="../ARCHITECTURE.md#state-kernels")]
 def lr_state_items(g : Grammar; s : int) : array<int2> {
-    //! The kernel items of state `s`, each (production, dot): what the grammar is reading there. Empty for a
-    //! number that is no state, so for every number on a grammar whose build was refused.
+    //! The kernel items of state `s`, each (production, dot): what the
+    //! grammar is reading there. Empty for a number that is no state, so
+    //! for every number on a grammar whose build was refused.
     var items : array<int2>
     return <- items if (s < 0 || s >= g.nstates)
     return <- [for (i in range(g.kernel_at[s], g.kernel_at[s + 1])); g.kernel_items[i]]
 }
 
 def describe_item(g : Grammar; it : int2) : string {
-    //! The text of an item, of a kernel or not: `sum ::= sum . [terminal PLUS] [terminal ID]`, a byte class as
-    //! `[class 3]`. Empty when the grammar has no such production or the production no such dot.
-    return "" if (it.x < 0 || it.x >= length(g.prods) || it.y < 0 || it.y > length(g.prods[it.x].rhs))
+    //! The text of an item, of a kernel or not:
+    //! `sum ::= sum . [terminal PLUS] [terminal ID]`, a byte class as
+    //! `[class 3]`. Empty when the grammar has no such production or the
+    //! production no such dot.
+    return "" if (it.x < 0 || it.x >= length(g.prods) || it.y < 0
+                  || it.y > length(g.prods[it.x].rhs))
     return describe_prod(g, g.prods, it.x, it.y)
 }
 
@@ -1153,10 +1224,13 @@ def private commit(var stacks : array<array<int>>; var prefix_hashes : array<arr
     prefix_hashes <- next_hashes
 }
 
-//! the action column of byte `b`, or -1: a grammar over declared terminals has none
-def private byte_column(g : Grammar; b : uint8) : int => empty(g.byte_class) ? -1 : g.byte_class[int(b)]
+//! the action column of byte `b`, or -1: a grammar over declared
+//! terminals has none
+def private byte_column(g : Grammar; b : uint8) : int =>
+    empty(g.byte_class) ? -1 : g.byte_class[int(b)]
 
-//! the action column of a declared terminal, or a negative number for any other id
+//! the action column of a declared terminal, or a negative number for
+//! any other id
 def private term_column(g : Grammar; term : int) : int => term < length(g.term_names) ? term : -1
 
 def private step_column(g : Grammar; var st : LrStack; cls : int) : bool {
@@ -1175,15 +1249,18 @@ def lr_step(g : Grammar; var st : LrStack; b : uint8) : bool {
 }
 
 def lr_step_term(g : Grammar; var st : LrStack; term : int) : bool {
-    //! Feed one declared terminal: true and the state advanced, or false and
-    //! the state unchanged (the terminal is refused, or `term` names none).
+    //! Feed one declared terminal: true and the state advanced, or false
+    //! and the state unchanged (the terminal is refused, or `term` names
+    //! none).
     return step_column(g, st, term_column(g, term))
 }
 
 [arch(at="../ARCHITECTURE.md#state-kernels")]
 def lr_top_states(st : LrStack) : array<int> {
-    //! The top state of each live stack, in stack order, a state once per stack it tops. After a byte or a
-    //! terminal is refused these are the states it was refused in; `lr_state_items` says what each was reading.
+    //! The top state of each live stack, in stack order, a state once per
+    //! stack it tops. After a byte or a terminal is refused these are the
+    //! states it was refused in; `lr_state_items` says what each was
+    //! reading.
     return <- [for (stack in st.stacks); stack[length(stack) - 1]]
 }
 
@@ -1194,7 +1271,8 @@ def lr_probe_start(st : LrStack; var fr : LrFrontier) : range {
     return frontier_reset(fr, st.stacks)
 }
 
-def private probe_column(g : Grammar; st : LrStack; var fr : LrFrontier; at : range; cls : int) : range {
+def private probe_column(g : Grammar; st : LrStack; var fr : LrFrontier; at : range;
+                         cls : int) : range {
     let first = length(fr.live.base)
     return range(first, first) if (cls < 0 || !empty(g.err) || at.x == at.y)
     let n = frontier_step(g, st.stacks, st.prefix_hashes, fr, at, cls)
@@ -1212,7 +1290,8 @@ def lr_probe_step(g : Grammar; st : LrStack; var fr : LrFrontier; at : range; b 
     return probe_column(g, st, fr, at, byte_column(g, b))
 }
 
-def lr_probe_step_term(g : Grammar; st : LrStack; var fr : LrFrontier; at : range; term : int) : range {
+def lr_probe_step_term(g : Grammar; st : LrStack; var fr : LrFrontier; at : range;
+                       term : int) : range {
     //! `lr_probe_step` for one declared terminal.
     return probe_column(g, st, fr, at, term_column(g, term))
 }
@@ -1273,7 +1352,8 @@ def lr_accepts_bytes(g : Grammar; st : LrStack; var fr : LrFrontier; s : string)
     return after.x != after.y
 }
 
-//! The set of bytes that may come next; no byte on a grammar over declared terminals.
+//! The set of bytes that may come next; no byte on a grammar over
+//! declared terminals.
 def lr_next_bytes(g : Grammar; st : LrStack) : ByteSet {
     var out : ByteSet
     return out if (!empty(g.err) || empty(g.byte_class))

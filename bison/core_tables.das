@@ -7,7 +7,7 @@ module core_tables shared public
 require bison/lalr
 require bison/prec
 require math
-require ../daslr1/_pinned/lr1_core.das
+require ../daslr1/_pinned/lr1/lr1_core.das
 
 // `build_lalr`'s tables from the pinned dasLR1 core. A function marked PRESENTATION chooses an order or a wording
 // the core leaves open; CORE-GAP marks what the core cannot do.
