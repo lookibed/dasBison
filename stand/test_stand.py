@@ -55,7 +55,7 @@ class Tables(unittest.TestCase):
         self.assertIn(text, out)
 
     def filled(self):
-        return next(c for c in self.cells if c["value"])
+        return next(c for c in self.cells if c["value"] and c["base"] == gen.PREVIOUS)
 
     def empty(self):
         return next(c for c in self.cells if not c["value"])
@@ -115,12 +115,12 @@ class Tables(unittest.TestCase):
                 cell[field] = kept
 
     def test_table_build_cells(self):
-        cells = [c for c in self.cells if c["table"] == "T3"]
+        cells = [c for c in self.cells if (c["base"], c["table"]) == (gen.PREVIOUS, "T3")]
         self.assertEqual(len(cells), 12)
         for cell in cells:
             with self.subTest(row=cell["row"], column=cell["column"]):
                 kept, cell["value"] = cell["value"], cell["value"] + "1"
-                self.refused(f"T3 / {cell['row']} / {cell['column']}: value {kept}1, the record says {kept}")
+                self.refused(f"previous / T3 / {cell['row']} / {cell['column']}: value {kept}1, the record says {kept}")
                 cell["value"] = kept
 
     def test_empty_cell_says_what_is_missing(self):
@@ -132,16 +132,33 @@ class Tables(unittest.TestCase):
         self.refused(f"{first['row']} / {first['column']}: no cell")
         self.cells += [first, first]
         self.refused("two cells")
-        self.cells = [c for c in self.cells if c["table"] != "T3"]
-        self.refused("T3: no rows")
+        for base in (gen.BASE, gen.PREVIOUS):
+            with self.subTest(base=base):
+                self.cells = [c for c in self.cells if (c["base"], c["table"]) != (base, "T3")]
+                self.refused(f"{base} / T3: no rows")
+
+    def test_bases(self):
+        cell = self.filled()
+        cell["base"] = "2020"
+        self.refused("2020 / T1 / RD (hand-written recursive descent) / doom: no such base")
+        cell["base"] = gen.PREVIOUS
+        present = next(c for c in self.cells if (c["base"], c["table"], c["column"]) == (gen.BASE, "T1", "doom"))
+        kept = dict(present)
+        present.update({k: v for k, v in cell.items() if k not in ("base", "row")})
+        self.refused(f"record {RECORD} is in two bases")
+        present.update(kept)
+        cells = [dict.fromkeys(gen.COLUMNS, "") | {"base": gen.BASE, "table": "T1", "row": "r", "column": c, "value": "1",
+                                                   "record": c} for c in ("doom", "lua")]
+        self.assertIn(f"{gen.BASE} / T1: cells of 2 records: doom, lua", gen.grid_problems(cells, gen.BASE))
+        self.assertNotIn("cells of", "".join(gen.grid_problems([dict(c, base=gen.PREVIOUS) for c in cells], gen.PREVIOUS)))
 
     def test_one_session_is_one_record(self):
-        cell = {"table": "T1", "row": "r", "value": "1", "session": "s"}
+        cell = {"base": gen.BASE, "table": "T1", "row": "r", "value": "1", "session": "s"}
         cells = [dict(cell, column="doom", record_sha256="a"), dict(cell, column="lua", record_sha256="b")]
         for c in cells:
             c.update((k, "") for k in gen.COLUMNS if k not in c)
         found = gen.problems(cells, os.path.join(HERE, "records"))
-        self.assertIn("T1 / r / lua: session s names two records", found)
+        self.assertIn(f"{gen.BASE} / T1 / r / lua: session s names two records", found)
 
     def test_columns(self):
         self.edit("stand/cells.tsv", "record_sha256", "record_sha")
@@ -346,7 +363,7 @@ class Sealed(Synthetic):
     def test_gate_and_the_cell(self):
         def cell():
             kept = sealed.read_json(os.path.join(self.records, "set/synthetic/redacted.json"))
-            return dict(dict.fromkeys(gen.COLUMNS, "x"), table="T2", row="r", column="doom", value="11.00", unit="ns/token",
+            return dict(dict.fromkeys(gen.COLUMNS, "x"), base=gen.BASE, table="T2", row="r", column="doom", value="11.00", unit="ns/token",
                         measured="automaton only: x", source="doom:stand-d", record="set/synthetic", session="s", level="E3",
                         record_sha256=kept["manifest_sha256"], missing="")
         self.assertEqual(gen.cell_problems(cell(), self.records), [])
@@ -383,7 +400,7 @@ class Build(Synthetic):
 
     def build_cell(self, column, **changed):
         arm = "b-jit" if column.endswith("-jit") else "b-interp"
-        return {**dict.fromkeys(gen.COLUMNS, "x"), "table": "T3", "row": "r", "column": column, "value": self.VALUES[column],
+        return {**dict.fromkeys(gen.COLUMNS, "x"), "base": gen.PREVIOUS, "table": "T3", "row": "r", "column": column, "value": self.VALUES[column],
                 "unit": gen.TABLES["T3"]["columns"][column], "measured": "table build: x", "source": f"cgrammar:{arm}",
                 "record": "set/synthetic", "level": "E3", "missing": "",
                 "record_sha256": sealed.sha256(os.path.join(self.rec, "MANIFEST.sha256")), **changed}
@@ -420,7 +437,7 @@ class Build(Synthetic):
     def test_wrong_cells(self):
         self.build_record()
         self.keep()
-        where = "T3 / r / time, -jit: "
+        where = "previous / T3 / r / time, -jit: "
         for changed, finding in [({"value": "88.1"}, "value 88.1, the record says 88.139"),
                                  ({"value": "130.879488"}, "value 130.879488, the record says 88.139"),
                                  ({"value": "549.433", "source": "cgrammar:b-interp"}, "arm b-interp does not run in the column's mode"),

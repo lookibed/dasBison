@@ -17,8 +17,9 @@ import sealed
 
 BEGIN = "<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->"
 END = "<!-- stand:end -->"
-COLUMNS = ["table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
+COLUMNS = ["base", "table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
            "command", "session", "level", "missing", "note"]
+BASE, PREVIOUS = "2026-12-30", "previous"
 FILLED = ["unit", "measured", "source", "record", "record_sha256", "commits", "command", "session", "level"]
 FIGURES = {"ns/token": "ns_per_token", "ms": "build_ms", "MB": "peak_mb"}
 TABLES = {
@@ -70,7 +71,9 @@ def recorded(records, rec):
 
 
 def cell_problems(cell, records):
-    where = f"{cell['table']} / {cell['row']} / {cell['column']}"
+    where = f"{cell['base']} / {cell['table']} / {cell['row']} / {cell['column']}"
+    if cell["base"] not in (BASE, PREVIOUS):
+        return [f"{where}: no such base"]
     table = TABLES.get(cell["table"])
     if table is None or cell["column"] not in table["columns"]:
         return [f"{where}: no such table or column"]
@@ -104,24 +107,37 @@ def cell_problems(cell, records):
     return out
 
 
+def grid_problems(cells, base):
+    """The tables of one base: every row whole, and in the present base every table of one record."""
+    out = []
+    for name, table in TABLES.items():
+        own = [c for c in cells if (c["base"], c["table"]) == (base, name)]
+        rows, seen = {c["row"] for c in own}, {(c["row"], c["column"]) for c in own}
+        if not rows:
+            out.append(f"{base} / {name}: no rows")
+        out += [f"{base} / {name} / {r} / {c}: no cell" for r in sorted(rows) for c in table["columns"] if (r, c) not in seen]
+        used = sorted({c["record"] for c in own if c["value"]})
+        if base == BASE and len(used) > 1:
+            out.append(f"{base} / {name}: cells of {len(used)} records: {', '.join(used)}")
+    return out
+
+
 def problems(cells, records):
     out = []
-    seen = {}
+    seen = set()
     session_of = {}
+    base_of = {}
     for cell in cells:
         out += cell_problems(cell, records)
-        key = (cell["table"], cell["row"], cell["column"])
+        key = (cell["base"], cell["table"], cell["row"], cell["column"])
         if key in seen:
             out.append(f"{' / '.join(key)}: two cells")
-        seen[key] = cell
+        seen.add(key)
         if cell["value"] and session_of.setdefault(cell["session"], cell["record_sha256"]) != cell["record_sha256"]:
             out.append(f"{' / '.join(key)}: session {cell['session']} names two records")
-    for name, table in TABLES.items():
-        rows = {c["row"] for c in cells if c["table"] == name}
-        if not rows:
-            out.append(f"{name}: no rows")
-        out += [f"{name} / {r} / {c}: no cell" for r in sorted(rows) for c in table["columns"] if (name, r, c) not in seen]
-    return out
+        if cell["value"] and base_of.setdefault(cell["record"], cell["base"]) != cell["base"]:
+            out.append(f"{' / '.join(key)}: record {cell['record']} is in two bases")
+    return out + grid_problems(cells, BASE) + grid_problems(cells, PREVIOUS)
 
 
 def cell_text(cell):
@@ -143,33 +159,52 @@ def gate_line(record):
                      for corpus, r in sorted(ratios.items()))
 
 
-def render(cells, records):
+def render_tables(cells, base, level):
+    """The three tables of one base under headings of `level`; what a table measures is said once, in the present base."""
     lines = []
     for name, table in TABLES.items():
         rows = {}
         for c in cells:
-            if c["table"] == name:
+            if (c["base"], c["table"]) == (base, name):
                 rows.setdefault(c["row"], {})[c["column"]] = c
         heads = [f"{c}, {u}" for c, u in table["columns"].items()]
-        lines += [f"### {table['title']}", "", f"Measures: {table['is']}", "", f"Does not measure: {table['is_not']}", "",
-                  "| | " + " | ".join(heads) + " | what ran | session | evidence |",
+        lines += [f"{level} {table['title']}", ""]
+        if base == BASE:
+            lines += [f"Measures: {table['is']}", "", f"Does not measure: {table['is_not']}", ""]
+        lines += ["| | " + " | ".join(heads) + " | what ran | session | evidence |",
                   "|---" * (len(heads) + 4) + "|"]
         for row, by_col in rows.items():
             own = [by_col[c] for c in table["columns"]]
             texts = [cell_text(c) for c in own] + [joined(c[k] for c in own) for k in ("measured", "session", "level")]
             lines.append(f"| {row} | " + " | ".join(texts) + " |")
         lines.append("")
-    sessions = {c["session"]: c for c in cells if c["value"]}
-    lines += ["### Sessions", "",
-              "A session is one run of one plan on one quiet machine. Two figures are compared only inside one session "
-              "and one table.", ""]
-    for session, c in sorted(sessions.items()):
+    return lines
+
+
+def render_sessions(cells, records, base):
+    lines = []
+    for session, c in sorted({c["session"]: c for c in cells if c["value"] and c["base"] == base}.items()):
         lines.append(f"- `{session}`: record `{c['record']}`, sha256 of its manifest `{c['record_sha256']}`; what it "
                      f"holds is in `stand/records/{c['record']}`.")
         ratio = gate_line(recorded(records, c["record"]))
         if ratio:
             lines.append(f"  Automaton only, seconds of the table drive over seconds of the direct-coded drive, median of the "
                          f"paired ratios: {ratio}.")
+    return lines or ["- none"]
+
+
+def render(cells, records):
+    lines = [f"The three tables that follow are the base `{BASE}`: one session per table. The previous base, on older "
+             "commits, has tables of its own after them.", ""]
+    lines += render_tables(cells, BASE, "###")
+    lines += ["### Previous base, older commits", "",
+              "The same three tables, measured earlier on older commits: each measures what its namesake above does. A "
+              f"figure here forms no ratio with one of the base `{BASE}`, whose sessions are others.", ""]
+    lines += render_tables(cells, PREVIOUS, "####")
+    lines += ["### Sessions", "",
+              "A session is one run of one plan on one quiet machine. Two figures are compared only inside one session "
+              "and one table.", "", f"Base `{BASE}`:", ""]
+    lines += render_sessions(cells, records, BASE) + ["", "Previous base:", ""] + render_sessions(cells, records, PREVIOUS)
     lines += ["", "Each cell's commits, command, record and evidence level are its row of `stand/cells.tsv`."]
     return "\n".join(lines)
 

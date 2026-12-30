@@ -278,6 +278,8 @@ comparison shows a summary and its sha256 rewritten together. `python3 stand/pai
 drive out of one sealed run, and says whether that run counts.
 
 <!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
+The three tables that follow are the base `2026-12-30`: one session per table. The previous base, on older commits, has tables of its own after them.
+
 ### Full parse with tree
 
 Measures: nanoseconds per preprocessed token of one pass over a corpus (PureDOOM, Lua): the parser reads the preprocessed tokens and builds its tree. Every daslang parser runs under `-jit`.
@@ -286,11 +288,11 @@ Does not measure: an automaton without its actions, the building of tables, prep
 
 | | doom, ns/token | lua, ns/token | what ran | session | evidence |
 |---|---|---|---|---|---|
-| RD (hand-written recursive descent) | 14.94 | 18.65 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-table (dasBison) | 85.95 | 90.59 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-code (direct-coded) | not measured: a direct-coded driver of the C grammar with its actions | not measured: a direct-coded driver of the C grammar with its actions | - | - | - |
-| GNU Bison with actions | not measured: a GNU Bison parser of the C grammar whose actions build the tree | not measured: a GNU Bison parser of the C grammar whose actions build the tree | - | - | - |
-| clang `-fsyntax-only` | 416.6 | 439.7 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | parser-refs-86abb7f5 | E3 PROPERTY |
+| RD (hand-written recursive descent) | not measured: a counted run of the plan stand-base-t1 | not measured: a counted run of the plan stand-base-t1 | - | - | - |
+| LR-table (dasBison) | not measured: a counted run of the plan stand-base-t1 | not measured: a counted run of the plan stand-base-t1 | - | - | - |
+| LR-code (direct-coded) | not measured: a direct-coded driver of the C grammar with its actions - filled by item П5 | not measured: a direct-coded driver of the C grammar with its actions - filled by item П5 | - | - | - |
+| GNU Bison with actions | not measured: a counted run of the plan stand-base-t1 | not measured: a counted run of the plan stand-base-t1 | - | - | - |
+| clang `-fsyntax-only` | not measured: a counted run of the plan stand-base-t1 | not measured: a counted run of the plan stand-base-t1 | - | - | - |
 
 ### Automaton only
 
@@ -300,17 +302,47 @@ Does not measure: a parse - there is no lexer and no tree. The replay drive move
 
 | | doom, ns/token | lua, ns/token | what ran | session | evidence |
 |---|---|---|---|---|---|
-| LR-table (dasBison, replay drive) | 40.59 | 43.31 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | parser-refs-86abb7f5 | E3 PROPERTY |
-| LR-code (direct-coded) | 18.81 | 21.14 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-td-9cadaa18 | E3 PROPERTY |
-| GNU Bison | 29.50 | 32.26 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | parser-refs-86abb7f5 | E3 PROPERTY |
-| GNU Bison, `most` | 26.50 | 28.78 | automaton only: the same with `lr.default-reduction=most` | parser-refs-86abb7f5 | E3 PROPERTY |
-| dasLR1 executor | not measured: a run of dasLR1's own executor over the recorded kinds | not measured: a run of dasLR1's own executor over the recorded kinds | - | - | - |
+| LR-table (dasBison, replay drive) | not measured: a counted run of the plan stand-base-t2 | not measured: a counted run of the plan stand-base-t2 | - | - | - |
+| LR-code (direct-coded) | not measured: a counted run of the plan stand-base-t2 | not measured: a counted run of the plan stand-base-t2 | - | - | - |
+| GNU Bison | not measured: a counted run of the plan stand-base-t2 | not measured: a counted run of the plan stand-base-t2 | - | - | - |
+| GNU Bison, `most` | not measured: a counted run of the plan stand-base-t2 | not measured: a counted run of the plan stand-base-t2 | - | - | - |
+| dasLR1 executor | not measured: a counted run of the plan stand-base-t2 | not measured: a counted run of the plan stand-base-t2 | - | - | - |
 
 ### Table build
 
 Measures: one builder call on the C grammar (812 states), the table build only, one call per process: the milliseconds of the call (median of the runs), and the peak memory (MB of 10^6 bytes) of the whole process, the heavy scope peak of the arm's one prep run. Shown to one decimal; `stand/cells.tsv` holds the record's figure.
 
 Does not measure: the speed of a parser over those tables, or the memory of the builder alone: the scope also holds daslang, the compiled program and the runner that starts it.
+
+| | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
+|---|---|---|---|---|---|---|---|
+| dasBison | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | - | - | - |
+| dasLR1 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | - | - | - |
+| dasLR1 + fork PR 121 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | - | - | - |
+| dasLR1 pinned core (fork commit 0273e7f7b5, the copy dasBison carries) | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | not measured: a counted run of the plan stand-base-t3 | - | - | - |
+
+### Previous base, older commits
+
+The same three tables, measured earlier on older commits: each measures what its namesake above does. A figure here forms no ratio with one of the base `2026-12-30`, whose sessions are others.
+
+#### Full parse with tree
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| RD (hand-written recursive descent) | 14.94 | 18.65 | full parse with tree: the recursive-descent C parser, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-table (dasBison) | 85.95 | 90.59 | full parse with tree: the `[bison]` C grammar with its lexer adapter and actions, `-jit`; preprocessing before the clock | parser-refs-86abb7f5 | E3 PROPERTY |
+| clang `-fsyntax-only` | 416.6 | 439.7 | other scope: lexing + parsing + semantic analysis, net of process start; one process per unit | parser-refs-86abb7f5 | E3 PROPERTY |
+
+#### Automaton only
+
+| | doom, ns/token | lua, ns/token | what ran | session | evidence |
+|---|---|---|---|---|---|
+| LR-table (dasBison, replay drive) | 40.59 | 43.31 | automaton only: the generated table drive, empty actions, recorded kinds, `-jit` | parser-refs-86abb7f5 | E3 PROPERTY |
+| LR-code (direct-coded) | 18.81 | 21.14 | automaton only: the generated direct-coded drive of the same tables, empty actions, recorded kinds, `-jit` | stand-td-9cadaa18 | E3 PROPERTY |
+| GNU Bison | 29.50 | 32.26 | automaton only: Bison's C parser, `lr.default-reduction=consistent`, empty actions, recorded kinds, clang -O2 | parser-refs-86abb7f5 | E3 PROPERTY |
+| GNU Bison, `most` | 26.50 | 28.78 | automaton only: the same with `lr.default-reduction=most` | parser-refs-86abb7f5 | E3 PROPERTY |
+
+#### Table build
 
 | | time, interpreter, ms | time, -jit, ms | peak memory, interpreter, MB | peak memory, -jit, MB | what ran | session | evidence |
 |---|---|---|---|---|---|---|---|
@@ -321,6 +353,12 @@ Does not measure: the speed of a parser over those tables, or the memory of the 
 ### Sessions
 
 A session is one run of one plan on one quiet machine. Two figures are compared only inside one session and one table.
+
+Base `2026-12-30`:
+
+- none
+
+Previous base:
 
 - `parser-refs-86abb7f5`: record `parser-refs-86abb7f5`, sha256 of its manifest `9bdac18478cfed63e25ceac858a047dbd1658288e73c7212dee73527d42bcf9e`; what it holds is in `stand/records/parser-refs-86abb7f5`.
 - `stand-t3-c7a0ed39`: record `stand-t3-c7a0ed39`, sha256 of its manifest `72ccec1a26593fde1fb467e45915dd4e9a338c29aed19cd96685cd55524f4283`; what it holds is in `stand/records/stand-t3-c7a0ed39`.
