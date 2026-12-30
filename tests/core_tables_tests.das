@@ -114,7 +114,7 @@ def test_core_refuses_the_same(t : T?) {
     t |> equal(core_most(gb, rule_of(gb, "R")).err_rule, "R")
 }
 
-[test(description = "a grammar that declares no terminal gets build_lalr's tables and refusals from build_lalr_core, the end of input its one column; with a terminal declared that no rule uses it gets them too, two columns wide")]
+[test(description = "a grammar that declares no terminal gets build_lalr's tables and refusals from build_lalr_core, the end of input its one column; with a terminal declared that no rule uses it gets them too, two columns wide; its reduce/reduce cell in the core's ascending order shows that the core built it")]
 def test_core_without_terminals(t : T?) {
     for (terms, width in ["", "unused"], [1, 2]) {
         for (text in ["S: P; S: Q; P: ; Q: ", "S: S"]) {
@@ -126,6 +126,8 @@ def test_core_without_terminals(t : T?) {
         add_production(undeclared, 0, [rule_sym(5)])
         same_tables(t, "undeclared rule", undeclared, 0)
         same_tables(t, "wrong root", undeclared, 3)
+        let cycle <- grammar("A: B; S: B; B: A; B: ", terms)
+        same_tables(t, "unit cycle, terminals '{terms}'", cycle, rule_of(cycle, "S"), true)
     }
 }
 

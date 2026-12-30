@@ -125,8 +125,10 @@ reduces by ascending production; `conflicts` counts cells and `first_conflict` n
 order its walk meets the reduces and the conflicts in, so on a grammar with conflicts the raw `action`, `alt`, `defred`, `defaulted`
 and `first_conflict` of the two can differ. After `resolve_precedence`, which sorts the reduces, no field differs.
 
-A builder that declares no terminal is `build_lalr`'s: the core takes such a grammar for one over bytes. The core keeps some
-heap of every build it does; the adapter keeps none of its own. The byte layer builds with `build_lalr`, `[bison]` with the builder it is asked for.
+The core tells a grammar over declared terminals from one over bytes by `over_terms`, which the adapter always sets, so a builder that
+declares no terminal gets one column, the end of input. Neither the core
+nor the adapter keeps heap of a build once its tables are deleted. The core refuses, by text, a grammar whose action or goto table would
+pass 2147483647 cells; `build_lalr` does not count them. The byte layer builds with `build_lalr`, `[bison]` with the builder it is asked for.
 
 ## The builder option {#builder-option}
 
@@ -135,7 +137,7 @@ builds with both and compares them before the refusal and the conflict counts ar
 actions, then the resolved tables exactly. The first difference, by state and symbol, fails the compile; the tables used
 are `builder`'s. What each builder chooses for itself in raw tables, the order in a cell and `first_conflict`, is a log line and
 not a style warning, which fails a compile. Raw `defred` and `defaulted` follow that order and are compared resolved.
-A grammar without a terminal is logged as not checked. `%bison~` text has no spelling for either option.
+`%bison~` text has no spelling for either option.
 
 ## Item keys {#item-key}
 
