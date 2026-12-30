@@ -282,7 +282,7 @@ its three sealed records, one per table, and writes nothing when one of them doe
 <!-- stand:begin (written by stand/gen.py from stand/cells.tsv and stand/notes.tsv) -->
 The three tables that follow are the base `2026-12-30`: one session per table. The previous base, on older commits, has tables of its own after them.
 
-Note: between the two bases the same code reads about 9 % slower on this machine, cause UNKNOWN; ratios are read only inside one run. This is an indication, level E2: in record `stand-ab-t1-5413b6a8` the recursive-descent parser at the previous base's commits (c2das-re fce86e7d, dasBison 30d895e) reads 16.26 ns/token on doom, where record `parser-refs-86abb7f5` reads 14.94. Record `stand-ab-t1-5413b6a8` is not sealed for quoting: the machine is not quiet during its run, and its doom A/A twin reads 1.046 of its arm. No table cell holds a figure of it.
+Note: between the two bases the same code reads about 9 % slower on this machine, cause UNKNOWN (probe: the plan of record `parser-refs-86abb7f5` rerun unchanged on a quiet machine); ratios are read only inside one run. This is an indication, level E2: in record `stand-ab-t1-5413b6a8` the recursive-descent parser at the previous base's commits (c2das-re fce86e7d, dasBison 30d895e) reads 16.26 ns/token on doom, where record `parser-refs-86abb7f5` reads 14.94. Record `stand-ab-t1-5413b6a8` is not sealed for quoting: the machine is not quiet during its run, and its doom A/A twin reads 1.046 of its arm. No table cell holds a figure of it.
 
 ### Full parse with tree
 
