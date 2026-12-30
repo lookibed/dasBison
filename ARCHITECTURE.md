@@ -57,15 +57,15 @@ also requires the pinned dasLR1 core, a file of this package (`#core-snapshot`).
   `_bison_run`, `_lalr_fixtures`, `_python_check`, which runs a python script of the package).
 - `stand/` - the speed figures of the C grammar and what they rest on, for no parser to load. `cells.tsv`
   holds one row per table cell of two bases: the present one, each of whose tables is one session, and the
-  previous one, on older commits, whose tables the README keeps apart. `gen.py` writes the README's stand
-  section from it and refuses a filled cell that lacks its evidence or differs from its record;
-  `fill_base.py` fills the present base from its three sealed records and refuses a run that does not
-  count; `pairs.py` says whether a sealed run counts - quiet, whole, each arm with a twin in step with
-  it - and reads the paired ratio of two drives out of one. `records/<id>/` holds three files of a sealed
-  record: its manifest, the sha256 of each original file, `redacted.json`, which `sealed.py` generates
-  from the original without the paths and the host name of the machine that ran it, and the sha256 of
-  that summary; the check compares them with the original where that is present. The scripts
-  are python3 with its standard library; `test_stand.py` holds them, and `tests/stand_tests.das` runs it.
+  previous one, on older commits, whose tables the README keeps apart; `notes.tsv` holds a note per base or table.
+  `gen.py` writes the README's stand section from both and refuses a filled cell that lacks its evidence or
+  differs from its record, and a note that names no arm of its table's record; `fill_base.py` fills the present base
+  from its three sealed records and refuses a run that does not count; `pairs.py` says whether a sealed run counts -
+  quiet, whole, each arm with a twin in step with it - and reads the paired ratio of two drives out of one.
+  `records/<id>/` holds three files of a sealed record: its manifest, the sha256 of each original file, `redacted.json`, which `sealed.py` generates from the
+  original without the paths and the host name of the machine that ran it, and the sha256 of that summary; the check
+  compares them with the original where that is present. The scripts are python3 with its standard library;
+  `test_stand.py` holds them, and `tests/stand_tests.das` runs it.
 - `daslr1/` - a pinned copy of the shared dasLR1 core and what holds it to its commit (`#core-snapshot`). `_pinned/`
   holds the copied files and nothing else; `pin.json` is the record; `check.py` compares them (python3 with its standard
   library); `test_check.py` holds the check, and `tests/daslr1_snapshot_tests.das` runs it.

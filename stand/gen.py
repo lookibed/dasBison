@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""The stand's tables: stand/cells.tsv -> the section between the stand markers of README.md.
+"""The stand's tables and notes: stand/cells.tsv and stand/notes.tsv -> the section between the stand markers of README.md.
 
 usage: gen.py [--check] [--root DIR] [--originals DIR]
 
 Without --check README.md is rewritten; with it nothing is written and the exit code is 1 when README.md differs
-from what would be written. Both refuse (exit 1, one line per finding) a cells.tsv that breaks a rule below, and a
+from what would be written. Both refuse (exit 1, one line per finding) a cells.tsv or a notes.tsv that breaks a rule below, and a
 kept record that is not what its sealed original gives, where the original is on this machine (stand/sealed.py).
+
+A row of notes.tsv is one paragraph: under its table, or under the heading words of its base when it names no table. In
+the note of a table `{record}` is the one record its filled cells come from, and `{<corpus>:<arm>/<arm>}` is the median
+seconds of one pass of the first arm over those of the second in that record, two decimals.
 """
 import argparse
 import csv
@@ -15,10 +19,13 @@ import sys
 
 import sealed
 
-BEGIN = "<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->"
+BEGIN = "<!-- stand:begin (written by stand/gen.py from stand/cells.tsv and stand/notes.tsv) -->"
 END = "<!-- stand:end -->"
 COLUMNS = ["base", "table", "row", "column", "value", "unit", "measured", "source", "record", "record_sha256", "commits",
            "command", "session", "level", "missing", "note"]
+NOTE_COLUMNS = ["base", "table", "text"]
+FIELD = re.compile(r"\{([^{}]*)\}")
+RATIO = re.compile(r"([\w-]+):([\w-]+)/([\w-]+)")
 BASE, PREVIOUS = "2026-12-30", "previous"
 FILLED = ["unit", "measured", "source", "record", "record_sha256", "commits", "command", "session", "level"]
 FIGURES = {"ns/token": "ns_per_token", "ms": "build_ms", "MB": "peak_mb"}
@@ -56,12 +63,16 @@ TABLES = {
 }
 
 
-def read_cells(path):
+def read_rows(path, columns):
     with open(path, encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE, strict=True)
-        if reader.fieldnames != COLUMNS:
-            raise ValueError(f"cells.tsv: columns are {reader.fieldnames}, want {COLUMNS}")
+        if reader.fieldnames != columns:
+            raise ValueError(f"{os.path.basename(path)}: columns are {reader.fieldnames}, want {columns}")
         return list(reader)
+
+
+def read_cells(path):
+    return read_rows(path, COLUMNS)
 
 
 def recorded(records, rec):
@@ -142,6 +153,44 @@ def problems(cells, records):
     return out + grid_problems(cells, BASE) + grid_problems(cells, PREVIOUS)
 
 
+def note_text(note, cells, records):
+    """(the note as README.md shows it, its fields that name nothing in the record of its table)"""
+    used = {c["record"] for c in cells if c["value"] and (c["base"], c["table"]) == (note["base"], note["table"])}
+    rec = used.pop() if len(used) == 1 else ""
+    figures = ((recorded(records, rec) if rec else None) or {"figures": {}})["figures"]
+    lost = []
+
+    def value(field):
+        if field[1] == "record" and rec:
+            return rec
+        ratio = RATIO.fullmatch(field[1])
+        arms = figures.get(ratio[1], {"arms": {}})["arms"] if ratio else {}
+        pair = [arms[a] for a in ratio.groups()[1:] if "median_s" in arms.get(a, {})] if ratio else []
+        if len(pair) == 2:
+            return f"{pair[0]['median_s'] / pair[0]['passes'] / (pair[1]['median_s'] / pair[1]['passes']):.2f}"
+        lost.append(field[0])
+        return field[0]
+
+    return FIELD.sub(value, note["text"]), lost
+
+
+def note_problems(notes, cells, records):
+    out = []
+    seen = set()
+    for note in notes:
+        key = (note["base"], note["table"])
+        where = f"note {' / '.join(k for k in key if k)}"
+        if note["base"] not in (BASE, PREVIOUS) or note["table"] not in ("", *TABLES):
+            out.append(f"{where}: no such base or table")
+        if not note["text"]:
+            out.append(f"{where}: no text")
+        if key in seen:
+            out.append(f"{where}: two notes")
+        seen.add(key)
+        out += [f"{where}: {field} names nothing in the table's record" for field in note_text(note, cells, records)[1]]
+    return out
+
+
 def cell_text(cell):
     """The cell as README.md shows it: a table-build figure to one decimal, the others as cells.tsv has them."""
     if not cell["value"]:
@@ -168,8 +217,8 @@ def control_line(record):
                      for workload, c in sorted(record.get("control", {}).get("twins", {}).items()))
 
 
-def render_tables(cells, base, level):
-    """The three tables of one base under headings of `level`; what a table measures is said once, in the present base."""
+def render_tables(cells, base, level, texts):
+    """The three tables of one base, each with its note, under headings of `level`; what a table measures is said once, in the present base."""
     lines = []
     for name, table in TABLES.items():
         rows = {}
@@ -184,9 +233,9 @@ def render_tables(cells, base, level):
                   "|---" * (len(heads) + 4) + "|"]
         for row, by_col in rows.items():
             own = [by_col[c] for c in table["columns"]]
-            texts = [cell_text(c) for c in own] + [joined(c[k] for c in own) for k in ("measured", "session", "level")]
-            lines.append(f"| {row} | " + " | ".join(texts) + " |")
-        lines.append("")
+            shown = [cell_text(c) for c in own] + [joined(c[k] for c in own) for k in ("measured", "session", "level")]
+            lines.append(f"| {row} | " + " | ".join(shown) + " |")
+        lines += ["", *texts.get((base, name), [])]
     return lines
 
 
@@ -205,14 +254,15 @@ def render_sessions(cells, records, base):
     return lines or ["- none"]
 
 
-def render(cells, records):
+def render(cells, records, notes=()):
+    texts = {(n["base"], n["table"]): [note_text(n, cells, records)[0], ""] for n in notes}
     lines = [f"The three tables that follow are the base `{BASE}`: one session per table. The previous base, on older "
-             "commits, has tables of its own after them.", ""]
-    lines += render_tables(cells, BASE, "###")
+             "commits, has tables of its own after them.", "", *texts.get((BASE, ""), [])]
+    lines += render_tables(cells, BASE, "###", texts)
     lines += ["### Previous base, older commits", "",
               "The same three tables, measured earlier on older commits: each measures what its namesake above does. A "
-              f"figure here forms no ratio with one of the base `{BASE}`, whose sessions are others.", ""]
-    lines += render_tables(cells, PREVIOUS, "####")
+              f"figure here forms no ratio with one of the base `{BASE}`, whose sessions are others.", "", *texts.get((PREVIOUS, ""), [])]
+    lines += render_tables(cells, PREVIOUS, "####", texts)
     lines += ["### Sessions", "",
               "A session is one run of one plan on one quiet machine. Two figures are compared only inside one session "
               "and one table.", "", f"Base `{BASE}`:", ""]
@@ -237,23 +287,24 @@ def main():
     path = os.path.join(args.root, "README.md")
     try:
         cells = read_cells(os.path.join(stand, "cells.tsv"))
+        notes = read_rows(os.path.join(stand, "notes.tsv"), NOTE_COLUMNS)
         records = os.path.join(stand, "records")
-        found, notes = sealed.problems(records, args.originals)
-        found += problems(cells, records)
+        found, skipped = sealed.problems(records, args.originals)
+        found += problems(cells, records) + note_problems(notes, cells, records)
         with open(path, encoding="utf-8", newline="") as f:
             readme = f.read()
-        want = with_section(readme, render(cells, records)) if not found else readme
+        want = with_section(readme, render(cells, records, notes)) if not found else readme
     except (ValueError, csv.Error) as e:
         print(e)
         return 1
-    if notes:
-        print("\n".join(notes))
+    if skipped:
+        print("\n".join(skipped))
     if found:
         print("\n".join(found))
         return 1
     if args.check:
         if want != readme:
-            print("README.md: the stand section is not what stand/cells.tsv gives; run python3 stand/gen.py")
+            print("README.md: the stand section is not what stand/cells.tsv and stand/notes.tsv give; run python3 stand/gen.py")
             return 1
         print(f"stand: {sum(1 for c in cells if c['value'])} of {len(cells)} cells filled, README.md up to date")
         return 0

@@ -269,8 +269,8 @@ checkout beside the dasBison one (`<dir>/dasBison`, `<dir>/dasFlex`).
 ## Stand
 
 Speed figures of the C grammar, by kind: a full parse, the automaton alone and the table build are three tables, and no
-figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv`; `python3 stand/gen.py
---check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
+figure of one belongs in another. `python3 stand/gen.py` writes them from `stand/cells.tsv` and the notes beside them from
+`stand/notes.tsv`; `python3 stand/gen.py --check` fails when they differ, or when a filled cell lacks its commits, its command or its sealed record, or is not the
 value the record holds. An empty cell says what is missing. `stand/records` holds the sha256 of each sealed file and a
 generated summary with its own sha256, so a figure edited in a summary is refused anywhere; `--originals <dir>` or
 `STAND_ORIGINALS` names the folder of the sealed records, and the check then compares both with them - only that
@@ -279,7 +279,7 @@ counts - each arm that has a twin is in step with it - and reads the paired rati
 out of a run that has both with their twins. `python3 stand/fill_base.py <record> <record> <record>` fills the present base from
 its three sealed records, one per table, and writes nothing when one of them does not count.
 
-<!-- stand:begin (written by stand/gen.py from stand/cells.tsv) -->
+<!-- stand:begin (written by stand/gen.py from stand/cells.tsv and stand/notes.tsv) -->
 The three tables that follow are the base `2026-12-30`: one session per table. The previous base, on older commits, has tables of its own after them.
 
 ### Full parse with tree

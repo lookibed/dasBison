@@ -167,6 +167,41 @@ class Tables(unittest.TestCase):
         self.edit("stand/cells.tsv", "record_sha256", "record_sha")
         self.assertEqual(self.check("--check")[0], 1)
 
+    def write_notes(self, *notes):
+        with open(os.path.join(self.root, "stand", "notes.tsv"), "w", encoding="utf-8") as f:
+            f.writelines("\t".join(n) + "\n" for n in (gen.NOTE_COLUMNS, *notes))
+
+    def test_notes(self):
+        self.write_notes((gen.PREVIOUS, "", "Of the old base."), (gen.BASE, "", "Of the base."),
+                         (gen.PREVIOUS, "T1", "In `{record}`: {doom:lr-live-jit/rd-jit}, {lua:lr-live-jit/rd-jit}, "
+                                              "{doom:clang-net/rd-jit}."))
+        self.refused("README.md: the stand section")
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check("--check")[0], 0)
+        with open(os.path.join(self.root, "README.md"), encoding="utf-8") as f:
+            present, previous = f.read().split("### Previous base, older commits\n")
+        self.assertIn("has tables of its own after them.\n\nOf the base.\n\n### Full parse with tree\n", present)
+        self.assertIn("whose sessions are others.\n\nOf the old base.\n\n#### Full parse with tree\n", previous)
+        self.assertIn(f" |\n\nIn `{RECORD}`: 5.75, 4.86, 27.89.\n\n#### Automaton only\n", previous)
+
+    def test_wrong_notes(self):
+        for note, text in [(("2020", "", "x"), "note 2020: no such base or table"),
+                           ((gen.BASE, "T9", "x"), f"note {gen.BASE} / T9: no such base or table"),
+                           ((gen.BASE, "T1", ""), f"note {gen.BASE} / T1: no text"),
+                           ((gen.BASE, "", "{record}"), f"note {gen.BASE}: {{record}} names nothing"),
+                           ((gen.PREVIOUS, "T2", "{record}"), "note previous / T2: {record} names nothing"),
+                           ((gen.PREVIOUS, "T1", "{speed}"), "{speed} names nothing"),
+                           ((gen.PREVIOUS, "T1", "{doom:none/rd-jit}"), "{doom:none/rd-jit} names nothing"),
+                           ((gen.PREVIOUS, "T1", "{none:rd-jit/rd-jit}"), "{none:rd-jit/rd-jit} names nothing"),
+                           ((gen.PREVIOUS, "T3", "{cgrammar:stand-dasbison-jit/stand-daslr1-jit}"), "names nothing")]:
+            with self.subTest(note=note):
+                self.write_notes(note)
+                self.refused(text)
+        self.write_notes((gen.BASE, "", "x"), (gen.BASE, "", "y"))
+        self.refused(f"note {gen.BASE}: two notes")
+        self.edit("stand/notes.tsv", "text", "words")
+        self.refused("notes.tsv: columns are")
+
     def test_kept_files(self):
         folder = os.path.join(self.root, "stand", "records", RECORD)
         self.edit(f"stand/records/{RECORD}/MANIFEST.sha256", "report.md", "report.txt")
